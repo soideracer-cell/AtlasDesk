@@ -10,6 +10,7 @@ import { temporaryBoard } from '../fixtures/temporary-board.js';
 
 const host = '127.0.0.1';
 const entryPoint = fileURLToPath(new URL('../../server/dist/main.js', import.meta.url));
+const offlinePreload = new URL('../fixtures/block-server-egress.mjs', import.meta.url).href;
 
 export async function findPort() {
   const socket = createServer();
@@ -24,12 +25,21 @@ export async function findPort() {
   return address.port;
 }
 
-export async function startBoard(directory: string) {
+export async function startBoard(directory: string, { init = false, offline = false } = {}) {
   const port = await findPort();
   const origin = `http://${host}:${port}`;
   const child = spawn(
     process.execPath,
-    [entryPoint, '--port', String(port), '--data-dir', directory],
+    [
+      ...(offline ? ['--import', offlinePreload] : []),
+      entryPoint,
+      '--port',
+      String(port),
+      '--data-dir',
+      directory,
+      ...(init ? ['--init'] : []),
+      ...(offline ? ['--enable-link-preview'] : []),
+    ],
     { windowsHide: true },
   );
   const exited = once(child, 'close');

@@ -1,0 +1,4 @@
+export const fixturePng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAAQUlEQVR4nJXCoRGAMAAEwSsCiUQikchIZGQkkvlKrmhq+J1li1X2WOWIVc5Y5YpV7lhlxCpPrDJjlRWrvLHKF6s/nczrgU4tGVQAAAAASUVORK5CYII=',
+  'base64',
+);

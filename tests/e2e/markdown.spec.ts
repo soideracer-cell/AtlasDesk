@@ -1,0 +1,160 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, type Locator } from '@playwright/test';
+import { clearTestLock, connect, startBoard, test } from './board-fixture.js';
+
+async function doubleClickNote(note: Locator) {
+  await note.dblclick({ position: { x: 100, y: 90 } });
+}
+
+test('creates, previews, discards, saves, reopens exact Markdown after restart, and deletes it', async ({
+  page,
+  request,
+  fixtureBoard,
+}) => {
+  const { app, root } = fixtureBoard;
+  const noteHeading = 'Windows 重启验证';
+  const initial = `# ${noteHeading}\n\n首版 🗺️\n`;
+  const saved = `# ${noteHeading}\n\n- 保存后的中文与 Emoji 🎉\n- **实时预览**\n\n[参考网页](https://example.test/reference)\n\n![外部图](https://preview-test.invalid/image.png)\n\n<aside>隐藏的原始 HTML</aside>\n`;
+  let imageRequests = 0;
+  await page.route('https://preview-test.invalid/**', async (route) => {
+    imageRequests++;
+    await route.abort();
+  });
+  const initialPage = await page.goto(app.origin);
+  expect(initialPage?.headers()['content-security-policy']).toContain("object-src 'none'");
+  await connect(page, app.token);
+
+  await page.getByRole('button', { name: '新建便签' }).click();
+  const dialog = page.getByRole('dialog');
+  const source = dialog.getByLabel('Markdown 原文');
+  const preview = dialog.getByRole('region', { name: '实时预览' });
+  await source.fill(initial);
+  await expect(preview.getByRole('heading', { name: noteHeading })).toBeVisible();
+  const beforeCreation = await request.get(`${app.origin}/api/v1/board`, {
+    headers: { Authorization: `Bearer ${app.token}` },
+  });
+  expect((await beforeCreation.json()).revision).toBe(0);
+  const creation = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' && response.url().endsWith('/nodes/markdown'),
+  );
+  await dialog.getByRole('button', { name: '保存便签' }).click();
+  const created = await (await creation).json();
+  expect(created).toMatchObject({ revision: 1, changed: true });
+  const id: string = created.node.id;
+  const card = page
+    .getByRole('article', { name: 'Markdown 便签' })
+    .filter({ has: page.getByRole('heading', { name: noteHeading }) });
+  await expect(card.getByText('首版 🗺️')).toBeVisible();
+
+  await doubleClickNote(card);
+  await expect(source).toHaveValue(initial);
+  await source.fill('# 准备放弃的改动');
+  await expect(preview.getByRole('heading', { name: '准备放弃的改动' })).toBeVisible();
+  await dialog.getByRole('button', { name: '放弃' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(card.getByText('首版 🗺️')).toBeVisible();
+
+  await doubleClickNote(card);
+  await source.fill(saved);
+  await expect(preview.getByText('保存后的中文与 Emoji 🎉')).toBeVisible();
+  await expect(preview.getByRole('link', { name: '参考网页' })).toHaveAttribute(
+    'rel',
+    'noopener noreferrer',
+  );
+  await expect(preview.locator('img, aside')).toHaveCount(0);
+  const save = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PUT' && response.url().endsWith(`/nodes/${id}/markdown`),
+  );
+  await dialog.getByRole('button', { name: '保存便签' }).click();
+  const edited = await (await save).json();
+  expect(edited).toMatchObject({ revision: 2, changed: true, node: { id } });
+  expect(edited.node.contentId).not.toBe(created.node.contentId);
+  const savedFile = join(root, 'notes', `${edited.node.contentId}.md`);
+  expect(await readFile(savedFile)).toEqual(Buffer.from(saved));
+  expect(await readFile(join(root, 'notes', `${created.node.contentId}.md`))).toEqual(
+    Buffer.from(initial),
+  );
+  expect(imageRequests).toBe(0);
+
+  await app.stop('SIGKILL');
+  await clearTestLock(root);
+  const restarted = await startBoard(root);
+  try {
+    await page.goto(restarted.origin);
+    await connect(page, restarted.token);
+    await expect(card.getByText('保存后的中文与 Emoji 🎉')).toBeVisible();
+    const diskResponse = await request.get(`${restarted.origin}/api/v1/nodes/${id}/markdown`, {
+      headers: { Authorization: `Bearer ${restarted.token}` },
+    });
+    expect(await diskResponse.json()).toEqual({
+      contentId: edited.node.contentId,
+      markdown: saved,
+    });
+    await doubleClickNote(card);
+    await expect(source).toHaveValue(saved);
+
+    await dialog.getByRole('button', { name: '删除便签' }).click();
+    const deletion = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'DELETE' && response.url().endsWith(`/nodes/${id}`),
+    );
+    await dialog.getByRole('button', { name: '确认删除' }).click();
+    expect(await (await deletion).json()).toEqual({ revision: 3, changed: true });
+    await expect(card).toHaveCount(0);
+    expect(await readFile(savedFile)).toEqual(Buffer.from(saved));
+    expect(
+      (
+        await request.get(`${restarted.origin}/api/v1/nodes/${id}/markdown`, {
+          headers: { Authorization: `Bearer ${restarted.token}` },
+        })
+      ).status(),
+    ).toBe(404);
+  } finally {
+    await restarted.stop();
+  }
+});
+
+test('keeps an edit draft after another tab saves and retries only after comparing the latest source', async ({
+  page,
+  fixtureBoard,
+}) => {
+  const { app } = fixtureBoard;
+  await page.goto(app.origin);
+  await connect(page, app.token);
+  const card = page.getByRole('article', { name: 'Markdown 便签' });
+  await doubleClickNote(card);
+  const draft = page.getByLabel('Markdown 原文');
+  await draft.fill('# 我的未保存草稿');
+
+  const otherPage = await page.context().newPage();
+  try {
+    await otherPage.goto(app.origin);
+    await connect(otherPage, app.token);
+    await doubleClickNote(otherPage.getByRole('article', { name: 'Markdown 便签' }));
+    await otherPage.getByLabel('Markdown 原文').fill('# 另一窗口的版本');
+    const winning = otherPage.waitForResponse((response) => response.request().method() === 'PUT');
+    await otherPage.getByRole('button', { name: '保存便签' }).click();
+    expect((await winning).status()).toBe(200);
+
+    await page.bringToFront();
+    const conflicting = page.waitForResponse((response) => response.request().method() === 'PUT');
+    await page.getByRole('button', { name: '保存便签' }).click();
+    expect((await conflicting).status()).toBe(409);
+    await expect(page.getByRole('alert')).toHaveText('画布已被其他窗口更新，草稿仍保留。');
+    await expect(draft).toHaveValue('# 我的未保存草稿');
+    await expect(page.getByRole('button', { name: '保存草稿到当前版本' })).toHaveCount(0);
+    await page.getByRole('button', { name: '查看最新原文' }).click();
+    await expect(page.getByLabel('最新原文')).toHaveText('# 另一窗口的版本');
+    await expect(draft).toHaveValue('# 我的未保存草稿');
+
+    const retry = page.waitForResponse((response) => response.request().method() === 'PUT');
+    await page.getByRole('button', { name: '保存草稿到当前版本' }).click();
+    expect(await (await retry).json()).toMatchObject({ revision: 2, changed: true });
+    await expect(card.getByRole('heading', { name: '我的未保存草稿' })).toBeVisible();
+  } finally {
+    await otherPage.close();
+  }
+});

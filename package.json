@@ -1,0 +1,41 @@
+{
+  "name": "atlasdesk",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "dev": "pnpm build:shared && concurrently --kill-others --names shared,api,web \"pnpm --filter @atlasdesk/shared dev\" \"pnpm --filter @atlasdesk/server dev\" \"pnpm --filter @atlasdesk/frontend dev\"",
+    "start": "pnpm --filter @atlasdesk/server start",
+    "build:shared": "pnpm --filter @atlasdesk/shared build",
+    "build": "pnpm build:shared && pnpm --filter @atlasdesk/server --filter @atlasdesk/frontend --parallel build",
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm build:shared && pnpm --filter @atlasdesk/server --filter @atlasdesk/frontend -r typecheck && tsc --noEmit",
+    "test:unit": "pnpm build:shared && vitest run --project unit --project component",
+    "test:integration": "pnpm build:shared && vitest run --project integration",
+    "test:watch": "pnpm build:shared && vitest",
+    "test:e2e": "playwright test",
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck && vitest run"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "^24.19.4",
+    "concurrently": "10.0.7",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "17.14.0",
+    "jsdom": "^29.1.1",
+    "prettier": "^3.10.1",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

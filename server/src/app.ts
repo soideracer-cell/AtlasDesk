@@ -1,0 +1,121 @@
+import { HEALTH_PATH, type HealthResponse } from '@atlasdesk/shared';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import Fastify from 'fastify';
+import { LinkPreview, type PreviewOptions } from './media/link-preview.js';
+import { RasterError, RasterSlots } from './media/raster.js';
+import { boardRoutes } from './routes/board.js';
+import { BoardError, type BoardStore } from './storage/board-store.js';
+
+const boardStatus = {
+  REVISION_CONFLICT: 409,
+  ID_EXISTS: 409,
+  NOT_FOUND: 404,
+  PAYLOAD_TOO_LARGE: 413,
+  BAD_REQUEST: 400,
+  UNSUPPORTED_MEDIA: 415,
+  BUSY: 503,
+  VALIDATION_ERROR: 422,
+  BOARD_LIMIT_EXCEEDED: 422,
+  STORAGE_UNAVAILABLE: 503,
+  COMMIT_UNCERTAIN: 503,
+} as const;
+
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' blob:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join('; ');
+
+interface AppOptions {
+  allowedHosts: readonly string[];
+  staticRoot?: string;
+  store: BoardStore;
+  uiToken: string;
+  agentToken: string;
+  preview?: PreviewOptions;
+}
+
+export function buildApp({
+  allowedHosts,
+  staticRoot,
+  store,
+  uiToken,
+  agentToken,
+  preview = {},
+}: AppOptions) {
+  const app = Fastify();
+  const allowedOrigins = new Set(allowedHosts.map((host) => `http://${host}`));
+
+  app.addHook('onRequest', async (request, reply) => {
+    const { host, origin } = request.headers;
+    if (
+      !host ||
+      !allowedHosts.includes(host) ||
+      (origin !== undefined && !allowedOrigins.has(origin))
+    ) {
+      return reply.code(403).send({
+        error: { code: 'FORBIDDEN', message: 'Host or origin is not allowed' },
+      });
+    }
+  });
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof BoardError || error instanceof RasterError) {
+      return reply.code(boardStatus[error.code]).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          currentRevision: error instanceof BoardError ? error.currentRevision : undefined,
+        },
+      });
+    }
+    switch ((error as { statusCode?: number }).statusCode) {
+      case 400:
+        return reply
+          .code(400)
+          .send({ error: { code: 'BAD_REQUEST', message: 'Invalid request body' } });
+      case 413:
+        return reply
+          .code(413)
+          .send({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } });
+      case 415:
+        return reply.code(415).send({
+          error: { code: 'UNSUPPORTED_MEDIA', message: 'Unsupported request media type' },
+        });
+      default:
+        return reply
+          .code(500)
+          .send({ error: { code: 'INTERNAL_ERROR', message: 'Unexpected server error' } });
+    }
+  });
+
+  app.get(HEALTH_PATH, (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!store.ready) throw new BoardError('STORAGE_UNAVAILABLE', 'Board storage is not ready');
+    return reply.send({ status: 'ok' } satisfies HealthResponse);
+  });
+
+  const slots = new RasterSlots();
+  app.register(multipart);
+  boardRoutes(app, store, uiToken, agentToken, new LinkPreview(preview, slots), slots);
+  app.addHook('onClose', async () => {
+    await store.close();
+  });
+
+  if (staticRoot) {
+    app.addHook('onSend', async (_request, reply) => {
+      reply.header('Content-Security-Policy', contentSecurityPolicy);
+    });
+    app.register(fastifyStatic, { root: staticRoot });
+  }
+
+  return app;
+}

@@ -1,0 +1,10 @@
+packages:
+  - shared
+  - server
+  - frontend
+
+engineStrict: true
+strictPeerDependencies: true
+allowBuilds:
+  esbuild: true
+  sharp: true

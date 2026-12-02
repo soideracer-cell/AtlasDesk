@@ -1,0 +1,25 @@
+import { z } from 'zod';
+import { Axis, Id, MarkdownNode, MutationResult, Revision } from './board.js';
+
+export const MAX_MARKDOWN_BYTES = 128 * 1024;
+export const MARKDOWN_NODE_SIZE = { width: 320, height: 220 } as const;
+export const NODES_PATH = '/api/v1/nodes';
+export const CREATE_MARKDOWN_PATH = `${NODES_PATH}/markdown`;
+
+export const NodeParams = z.strictObject({ id: Id });
+export const RevisionRequest = z.strictObject({ expectedRevision: Revision });
+const MarkdownText = z
+  .string()
+  .refine((value) => !/[\uD800-\uDFFF]/u.test(value), 'Invalid Unicode text');
+
+export const UpdateMarkdownRequest = RevisionRequest.extend({ markdown: MarkdownText });
+export type UpdateMarkdownRequest = z.infer<typeof UpdateMarkdownRequest>;
+
+export const CreateMarkdownRequest = UpdateMarkdownRequest.extend({ id: Id, x: Axis, y: Axis });
+export type CreateMarkdownRequest = z.infer<typeof CreateMarkdownRequest>;
+
+export const MarkdownContent = z.strictObject({ contentId: Id, markdown: MarkdownText });
+export type MarkdownContent = z.infer<typeof MarkdownContent>;
+
+export const MarkdownMutationResult = MutationResult.extend({ node: MarkdownNode });
+export type MarkdownMutationResult = z.infer<typeof MarkdownMutationResult>;

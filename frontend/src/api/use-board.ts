@@ -1,0 +1,263 @@
+import {
+  ARRANGE_PATH,
+  ASSETS_PATH,
+  BOARD_PATH,
+  BoardState,
+  CREATE_MARKDOWN_PATH,
+  CREATE_IMAGE_PATH,
+  CREATE_LINK_PATH,
+  ImageMutationResult,
+  LinkMutationResult,
+  LinkPreviewResult,
+  MarkdownContent,
+  MarkdownMutationResult,
+  MutationResult,
+  NODES_PATH,
+  type CreateMarkdownRequest,
+  type CreateLinkRequest,
+  type ImageMeta,
+  type NodeMove,
+  type PreviewOutcome,
+} from '@atlasdesk/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+export type SaveResult =
+  | { kind: 'saved'; revision: number; outcome?: PreviewOutcome }
+  | { kind: 'conflict'; revision: number }
+  | { kind: 'failed'; message: string };
+
+export interface NoteActions {
+  loadMarkdown: (id: string, contentId: string, signal?: AbortSignal) => Promise<MarkdownContent>;
+  createMarkdown: (request: CreateMarkdownRequest) => Promise<SaveResult>;
+  updateMarkdown: (id: string, markdown: string, expectedRevision: number) => Promise<SaveResult>;
+  deleteNode: (id: string, expectedRevision: number) => Promise<SaveResult>;
+}
+
+export interface BoardActions extends NoteActions {
+  saveMove: (move: NodeMove, expectedRevision: number) => Promise<SaveResult>;
+  loadAsset: (id: string, signal: AbortSignal) => Promise<Blob>;
+  createImage: (meta: ImageMeta, file: File) => Promise<SaveResult>;
+  createLink: (request: CreateLinkRequest) => Promise<SaveResult>;
+  refreshLink: (id: string, expectedRevision: number) => Promise<SaveResult>;
+}
+
+type Connection = 'connecting' | 'ready' | 'unavailable';
+const refreshInterval = 750;
+
+export function useBoard(token: string, onExpired: () => void) {
+  const [board, setBoard] = useState<BoardState | null>(null);
+  const [connection, setConnection] = useState<Connection>('connecting');
+  const refresh = useRef<() => void>(() => undefined);
+  const minimumRevision = useRef(0);
+  const writing = useRef(false);
+  const notes = useRef(new Map<string, MarkdownContent>());
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let etag: string | null = null;
+    let revision = -1;
+    let boardId: string | undefined;
+    let delay = refreshInterval;
+    let timeout: number | undefined;
+    let inFlight = false;
+    let needsRefresh = false;
+
+    async function poll() {
+      window.clearTimeout(timeout);
+      if (controller.signal.aborted || document.hidden) return;
+      if (inFlight) {
+        needsRefresh = true;
+        return;
+      }
+      inFlight = true;
+      try {
+        const headers = new Headers({ Authorization: `Bearer ${token}` });
+        if (etag) headers.set('If-None-Match', etag);
+        const response = await fetch(BOARD_PATH, {
+          headers,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (response.status === 401) {
+          controller.abort();
+          onExpired();
+          return;
+        }
+        if (response.status !== 304) {
+          if (!response.ok) throw new Error('Board unavailable');
+          const next = BoardState.parse(await response.json());
+          if (controller.signal.aborted) return;
+          if (
+            boardId === next.boardId &&
+            next.revision < Math.max(minimumRevision.current, revision)
+          )
+            return;
+          boardId = next.boardId;
+          revision = next.revision;
+          etag = response.headers.get('ETag');
+          setBoard(next);
+        }
+        if (controller.signal.aborted) return;
+        delay = refreshInterval;
+        setConnection('ready');
+      } catch {
+        if (!controller.signal.aborted) {
+          delay = Math.min(delay * 2, 8_000);
+          setConnection('unavailable');
+        }
+      } finally {
+        inFlight = false;
+        if (!controller.signal.aborted && !document.hidden) {
+          const nextDelay = needsRefresh ? 0 : delay;
+          needsRefresh = false;
+          timeout = window.setTimeout(kick, nextDelay);
+        }
+      }
+    }
+
+    const kick = () => {
+      void poll();
+    };
+    refresh.current = kick;
+    document.addEventListener('visibilitychange', kick);
+    kick();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+      document.removeEventListener('visibilitychange', kick);
+    };
+  }, [token, onExpired]);
+
+  const loadMarkdown = useCallback(
+    async (id: string, contentId: string, signal?: AbortSignal) => {
+      const cached = notes.current.get(contentId);
+      if (cached) return cached;
+      const response = await fetch(`${NODES_PATH}/${id}/markdown`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        signal,
+      });
+      if (response.status === 401 && !signal?.aborted) onExpired();
+      if (response.status === 404) refresh.current();
+      if (!response.ok) throw new Error('Could not load Markdown');
+      const content = MarkdownContent.parse(await response.json());
+      if (!signal?.aborted) {
+        const oldest = notes.current.keys().next().value;
+        if (notes.current.size >= 64 && oldest) notes.current.delete(oldest);
+        notes.current.set(content.contentId, content);
+        if (content.contentId !== contentId) refresh.current();
+      }
+      return content;
+    },
+    [token, onExpired],
+  );
+
+  const loadAsset = useCallback(
+    async (id: string, signal: AbortSignal) => {
+      const response = await fetch(`${ASSETS_PATH}/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        signal,
+      });
+      if (response.status === 401 && !signal.aborted) onExpired();
+      if (response.status === 404 && !signal.aborted) refresh.current();
+      if (!response.ok) throw new Error('Could not load local asset');
+      return response.blob();
+    },
+    [token, onExpired],
+  );
+
+  async function mutate(
+    path: string,
+    method: 'POST' | 'PUT' | 'DELETE',
+    body: object,
+    schema: {
+      parse: (data: unknown) => { revision: number; outcome?: PreviewOutcome };
+    } = MutationResult,
+  ): Promise<SaveResult> {
+    if (writing.current) return { kind: 'failed', message: '已有写入正在保存，请稍后重试。' };
+    writing.current = true;
+    try {
+      const multipart = body instanceof FormData;
+      const headers = new Headers({ Authorization: `Bearer ${token}` });
+      if (!multipart) headers.set('Content-Type', 'application/json');
+      const response = await fetch(path, {
+        method,
+        headers,
+        body: multipart ? body : JSON.stringify(body),
+      });
+      if (response.status === 401) {
+        onExpired();
+        return { kind: 'failed', message: '本机凭据已失效。' };
+      }
+      if (response.status === 409) {
+        const body = (await response.json()) as {
+          error?: { code?: unknown; currentRevision?: unknown };
+        };
+        if (body.error?.code === 'ID_EXISTS')
+          return { kind: 'failed', message: '该节点 ID 已存在，请核对画布。' };
+        const revision = body.error?.currentRevision;
+        if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+          throw new Error('Invalid conflict response');
+        }
+        minimumRevision.current = Math.max(minimumRevision.current, revision);
+        return { kind: 'conflict', revision };
+      }
+      if (!response.ok) {
+        if (response.status === 413)
+          return {
+            kind: 'failed',
+            message: multipart ? '图片超过 10 MiB。' : '便签超过 128 KiB。',
+          };
+        if (multipart && (response.status === 415 || response.status === 422)) {
+          return {
+            kind: 'failed',
+            message: '无法导入该图片。请使用可解码的静态 PNG、JPEG 或 WebP。',
+          };
+        }
+        return { kind: 'failed', message: '未收到保存确认，请核对画布后再试。' };
+      }
+      const result = schema.parse(await response.json());
+      minimumRevision.current = Math.max(minimumRevision.current, result.revision);
+      return { kind: 'saved', revision: result.revision, outcome: result.outcome };
+    } catch {
+      return { kind: 'failed', message: '与本机服务通信失败，请核对画布后再试。' };
+    } finally {
+      writing.current = false;
+      refresh.current();
+    }
+  }
+
+  const actions: BoardActions = {
+    saveMove: (move, expectedRevision) =>
+      mutate(ARRANGE_PATH, 'POST', { expectedRevision, zoneOps: [], moves: [move] }),
+    loadMarkdown,
+    loadAsset,
+    createImage: (meta, file) => {
+      const form = new FormData();
+      form.append('meta', JSON.stringify(meta));
+      form.append('file', file, file.name || 'image');
+      return mutate(CREATE_IMAGE_PATH, 'POST', form, ImageMutationResult);
+    },
+    createLink: (request) => mutate(CREATE_LINK_PATH, 'POST', request, LinkMutationResult),
+    refreshLink: (id, expectedRevision) =>
+      mutate(
+        `${NODES_PATH}/${id}/refresh-preview`,
+        'POST',
+        { expectedRevision },
+        LinkPreviewResult,
+      ),
+    createMarkdown: (request) =>
+      mutate(CREATE_MARKDOWN_PATH, 'POST', request, MarkdownMutationResult),
+    updateMarkdown: (id, markdown, expectedRevision) =>
+      mutate(
+        `${NODES_PATH}/${id}/markdown`,
+        'PUT',
+        { expectedRevision, markdown },
+        MarkdownMutationResult,
+      ),
+    deleteNode: (id, expectedRevision) =>
+      mutate(`${NODES_PATH}/${id}`, 'DELETE', { expectedRevision }),
+  };
+  return { board, connection, actions };
+}

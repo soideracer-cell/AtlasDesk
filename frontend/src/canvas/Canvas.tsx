@@ -1,0 +1,529 @@
+import {
+  dragPosition,
+  IMAGE_NODE_SIZE,
+  intersects,
+  LINK_NODE_SIZE,
+  MARKDOWN_NODE_SIZE,
+  parseCardUrl,
+  screenToWorld,
+  visibleWorld,
+  zoomAt,
+  type BoardState,
+  type Camera,
+  type CanvasNode,
+  type MarkdownNode,
+  type NodeMove,
+  type Point,
+} from '@atlasdesk/shared';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import type { BoardActions, SaveResult } from '../api/use-board.js';
+import { MediaCard } from '../media/MediaCard.js';
+import { MarkdownCard } from '../notes/MarkdownCard.js';
+import { NoteEditor, type EditorTarget } from '../notes/NoteEditor.js';
+
+type Gesture =
+  | { kind: 'pan'; pointerId: number; anchor: Point }
+  | {
+      kind: 'drag';
+      pointerId: number;
+      anchor: Point;
+      start: Point;
+      node: CanvasNode;
+      revision: number;
+    };
+
+type PendingMove = { move: NodeMove; result: SaveResult | null };
+type MediaInput = { file: File } | { url: string };
+
+interface CanvasProps {
+  board: BoardState;
+  actions: BoardActions;
+}
+
+const initialCamera: Camera = { offset: { x: 0, y: 0 }, zoom: 1 };
+const nodeLabels = { markdown: 'Markdown 便签', image: '图片', link: '网站卡片' };
+
+function localPoint(
+  event: Pick<PointerEvent | WheelEvent, 'clientX' | 'clientY'>,
+  element: HTMLElement,
+): Point {
+  const bounds = element.getBoundingClientRect();
+  return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+}
+
+function displayedPosition(element: HTMLElement, node: Point): Point {
+  const transform = getComputedStyle(element).transform;
+  if (transform === 'none') return node;
+  const matrix = new DOMMatrixReadOnly(transform);
+  return { x: matrix.m41, y: matrix.m42 };
+}
+
+export function Canvas({ board, actions }: CanvasProps) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const workingCamera = useRef(initialCamera);
+  const dragPoint = useRef<NodeMove | null>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const frame = useRef<number | null>(null);
+  const [camera, setCamera] = useState(initialCamera);
+  const [drag, setDrag] = useState<NodeMove | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [pending, setPending] = useState<PendingMove | null>(null);
+  const [editor, setEditor] = useState<EditorTarget | null>(null);
+  const mediaRunning = useRef(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [mediaMessage, setMediaMessage] = useState('');
+
+  const waiting =
+    pending && (pending.result?.kind !== 'saved' || pending.result.revision > board.revision)
+      ? pending
+      : null;
+  const preview = drag ?? waiting?.move;
+
+  const editMarkdown = useCallback(
+    (node: MarkdownNode) => {
+      if (!waiting && !mediaRunning.current)
+        setEditor({ kind: 'edit', node, revision: board.revision });
+    },
+    [board.revision, waiting],
+  );
+
+  function newMarkdown() {
+    if (mediaRunning.current) return;
+    const center = { x: size.width / 2, y: size.height / 2 };
+    const position = dragPosition(center, workingCamera.current, {
+      x: MARKDOWN_NODE_SIZE.width / 2,
+      y: MARKDOWN_NODE_SIZE.height / 2,
+    });
+    setEditor({ kind: 'create', id: crypto.randomUUID(), position, revision: board.revision });
+  }
+
+  const runMedia = useCallback(
+    async (job: () => Promise<string>) => {
+      if (waiting || editor || gesture.current || mediaRunning.current) return;
+      mediaRunning.current = true;
+      setMediaBusy(true);
+      setMediaMessage('');
+      try {
+        setMediaMessage(await job());
+      } finally {
+        mediaRunning.current = false;
+        setMediaBusy(false);
+      }
+    },
+    [editor, waiting],
+  );
+
+  function addMedia(input: MediaInput, point: Point) {
+    const size = 'file' in input ? IMAGE_NODE_SIZE : LINK_NODE_SIZE;
+    const position = dragPosition(point, workingCamera.current, {
+      x: size.width / 2,
+      y: size.height / 2,
+    });
+    const meta = { ...position, id: crypto.randomUUID(), expectedRevision: board.revision };
+    void runMedia(async () => {
+      if ('file' in input) {
+        const saved = await actions.createImage(meta, input.file);
+        return saved.kind === 'saved' ? '' : mediaError(saved);
+      }
+      const saved = await actions.createLink({ ...meta, url: input.url });
+      if (saved.kind !== 'saved') return mediaError(saved);
+      return previewMessage(await actions.refreshLink(meta.id, saved.revision), false);
+    });
+  }
+
+  const refreshLink = useCallback(
+    (id: string) => {
+      void runMedia(async () =>
+        previewMessage(await actions.refreshLink(id, board.revision), true),
+      );
+    },
+    [actions, board.revision, runMedia],
+  );
+
+  function onPaste(event: ReactClipboardEvent<HTMLDivElement>) {
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.closest('input, textarea, [contenteditable="true"]')
+    )
+      return;
+    const file = Array.from(event.clipboardData.files).find((file) =>
+      file.type.startsWith('image/'),
+    );
+    const url = file ? undefined : parseCardUrl(event.clipboardData.getData('text/plain').trim());
+    if (!file && !url) return;
+    event.preventDefault();
+    const center = { x: size.width / 2, y: size.height / 2 };
+    if (file) addMedia({ file }, center);
+    else if (url) addMedia({ url }, center);
+  }
+
+  function onDrop(event: ReactDragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    const file = event.dataTransfer.files.item(0);
+    if (file) addMedia({ file }, localPoint(event, event.currentTarget));
+  }
+
+  const paint = useCallback(() => {
+    if (frame.current !== null) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      setCamera(workingCamera.current);
+      setDrag(dragPoint.current);
+    });
+  }, []);
+
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(element);
+
+    function wheel(event: WheelEvent) {
+      if (!element) return;
+      event.preventDefault();
+      if (gesture.current) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1;
+      const current = workingCamera.current;
+      workingCamera.current = zoomAt(
+        current,
+        localPoint(event, element),
+        current.zoom * Math.exp(-event.deltaY * unit * 0.002),
+      );
+      paint();
+    }
+    element.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      observer.disconnect();
+      element.removeEventListener('wheel', wheel);
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+      frame.current = null;
+    };
+  }, [paint]);
+
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!event.isPrimary || (event.button !== 0 && event.button !== 1) || gesture.current) return;
+    const element = event.target instanceof Element ? event.target : null;
+    if (event.button === 0 && element?.closest('button, a')) return;
+    event.currentTarget.focus({ preventScroll: true });
+    const target = element?.closest<HTMLElement>('[data-node-id]');
+    const node =
+      event.button === 0 ? board.nodes.find(({ id }) => id === target?.dataset.nodeId) : null;
+    const point = localPoint(event, event.currentTarget);
+    const current = workingCamera.current;
+    if (node && target) {
+      if (waiting || mediaRunning.current) return;
+      const world = screenToWorld(point, current);
+      const position = displayedPosition(target, node);
+      gesture.current = {
+        kind: 'drag',
+        pointerId: event.pointerId,
+        node,
+        revision: board.revision,
+        start: point,
+        anchor: { x: world.x - position.x, y: world.y - position.y },
+      };
+      dragPoint.current = { nodeId: node.id, ...position };
+      paint();
+    } else {
+      gesture.current = {
+        kind: 'pan',
+        pointerId: event.pointerId,
+        anchor: { x: point.x - current.offset.x, y: point.y - current.offset.y },
+      };
+    }
+    (node && target ? target : event.currentTarget).setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  function updatePointer(event: ReactPointerEvent<HTMLDivElement>, active: Gesture) {
+    const point = localPoint(event, event.currentTarget);
+    if (active.kind === 'pan') {
+      workingCamera.current = {
+        ...workingCamera.current,
+        offset: { x: point.x - active.anchor.x, y: point.y - active.anchor.y },
+      };
+    } else {
+      dragPoint.current = {
+        nodeId: active.node.id,
+        ...dragPosition(point, workingCamera.current, active.anchor),
+      };
+    }
+    paint();
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const active = gesture.current;
+    if (active?.pointerId === event.pointerId) updatePointer(event, active);
+  }
+
+  async function commit(move: NodeMove, revision: number) {
+    setPending({ move, result: null });
+    const result = await actions.saveMove(move, revision);
+    setPending({ move, result });
+  }
+
+  function onPointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    const active = gesture.current;
+    if (active?.pointerId !== event.pointerId) return;
+    updatePointer(event, active);
+    const move = dragPoint.current;
+    clearGesture();
+    if (active.kind === 'drag' && move) {
+      const end = localPoint(event, event.currentTarget);
+      const distance = Math.hypot(end.x - active.start.x, end.y - active.start.y);
+      if (distance > 2 && (move.x !== active.node.x || move.y !== active.node.y))
+        void commit(move, active.revision);
+    }
+  }
+
+  function clearGesture() {
+    gesture.current = null;
+    dragPoint.current = null;
+    setDrag(null);
+  }
+
+  function onPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
+    if (gesture.current?.pointerId === event.pointerId) clearGesture();
+  }
+
+  function setZoom(factor: number) {
+    if (gesture.current) return;
+    const current = workingCamera.current;
+    workingCamera.current = zoomAt(
+      current,
+      { x: size.width / 2, y: size.height / 2 },
+      current.zoom * factor,
+    );
+    paint();
+  }
+
+  const world = visibleWorld(camera, size);
+  const gridSize = (camera.zoom < 0.35 ? 128 : 32) * camera.zoom;
+  const conflict = waiting?.result?.kind === 'conflict' ? waiting.result : null;
+  const failure = waiting?.result?.kind === 'failed' ? waiting.result : null;
+  const conflictNodeExists = waiting && board.nodes.some((node) => node.id === waiting.move.nodeId);
+
+  return (
+    <div className="canvas-frame">
+      <div
+        className="canvas-viewport"
+        aria-label="画布"
+        role="region"
+        tabIndex={0}
+        ref={viewport}
+        onPaste={onPaste}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes('Files')) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={onDrop}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        onLostPointerCapture={onPointerCancel}
+        style={{
+          backgroundSize: `${gridSize}px ${gridSize}px`,
+          backgroundPosition: `${camera.offset.x % gridSize}px ${camera.offset.y % gridSize}px`,
+        }}
+      >
+        <div
+          className="canvas-world"
+          style={{
+            transform: `translate(${camera.offset.x}px, ${camera.offset.y}px) scale(${camera.zoom})`,
+          }}
+        >
+          {board.zones
+            .filter((zone) => intersects(zone, world))
+            .map((zone) => (
+              <div
+                key={zone.id}
+                className="canvas-zone"
+                role="group"
+                aria-label={zone.title}
+                style={{ left: zone.x, top: zone.y, width: zone.width, height: zone.height }}
+              >
+                {zone.title}
+              </div>
+            ))}
+          {board.nodes.map((node) => {
+            const override = preview?.nodeId === node.id ? preview : undefined;
+            const editing = editor?.kind === 'edit' && editor.node.id === node.id;
+            const visible = intersects(node, world);
+            if (!editing && !override && !visible) return null;
+            return (
+              <NodeCard
+                key={node.id}
+                node={node}
+                x={override?.x ?? node.x}
+                y={override?.y ?? node.y}
+                direct={!!override || !visible}
+                simple={camera.zoom < 0.35}
+                loadMarkdown={actions.loadMarkdown}
+                editMarkdown={editMarkdown}
+                loadAsset={actions.loadAsset}
+                refreshLink={refreshLink}
+              />
+            );
+          })}
+        </div>
+        {board.nodes.length === 0 && (
+          <p className="canvas-empty">粘贴图片或网址，也可将图片拖到这里</p>
+        )}
+      </div>
+
+      <div className="canvas-create">
+        <button
+          type="button"
+          className="note-primary"
+          disabled={!!waiting || mediaBusy}
+          onClick={newMarkdown}
+        >
+          新建便签
+        </button>
+      </div>
+
+      <div className="canvas-tools" aria-label="缩放控制">
+        <button
+          type="button"
+          aria-label="缩小"
+          onClick={() => setZoom(0.8)}
+          disabled={camera.zoom <= 0.1}
+        >
+          −
+        </button>
+        <output aria-label="当前缩放">{Math.round(camera.zoom * 100)}%</output>
+        <button
+          type="button"
+          aria-label="放大"
+          onClick={() => setZoom(1.25)}
+          disabled={camera.zoom >= 4}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!gesture.current) {
+              workingCamera.current = initialCamera;
+              paint();
+            }
+          }}
+        >
+          复位
+        </button>
+      </div>
+
+      {waiting && (
+        <div className="canvas-message" role="status">
+          {conflict
+            ? '画布已被其他窗口更新，拖拽位置仍保留。'
+            : (failure?.message ?? '正在确认保存…')}
+          {(conflict || failure) && (
+            <button type="button" onClick={() => setPending(null)}>
+              放弃移动
+            </button>
+          )}
+          {conflict && (
+            <button
+              type="button"
+              disabled={board.revision < conflict.revision || !conflictNodeExists}
+              onClick={() => {
+                void commit(waiting.move, board.revision);
+              }}
+            >
+              按当前位置重试
+            </button>
+          )}
+        </div>
+      )}
+      {!waiting && (mediaBusy || mediaMessage) && (
+        <div className="canvas-message" role="status">
+          {mediaBusy ? '正在处理导入或预览…' : mediaMessage}
+          {!mediaBusy && (
+            <button type="button" onClick={() => setMediaMessage('')}>
+              关闭提示
+            </button>
+          )}
+        </div>
+      )}
+      {editor && (
+        <NoteEditor board={board} target={editor} actions={actions} close={() => setEditor(null)} />
+      )}
+    </div>
+  );
+}
+
+const NodeCard = memo(function NodeCard({
+  node,
+  x,
+  y,
+  direct,
+  simple,
+  loadMarkdown,
+  editMarkdown,
+  loadAsset,
+  refreshLink,
+}: {
+  node: CanvasNode;
+  x: number;
+  y: number;
+  direct: boolean;
+  simple: boolean;
+  loadMarkdown: BoardActions['loadMarkdown'];
+  editMarkdown: (node: MarkdownNode) => void;
+  loadAsset: BoardActions['loadAsset'];
+  refreshLink: (id: string) => void;
+}) {
+  const label = node.kind === 'link' && node.title ? node.title : nodeLabels[node.kind];
+  return (
+    <article
+      aria-label={label}
+      className={`canvas-node canvas-node-${node.kind}`}
+      data-node-id={node.id}
+      data-zone-id={node.zoneId ?? undefined}
+      data-direct={direct}
+      data-simple={simple}
+      style={{ width: node.width, height: node.height, transform: `translate(${x}px, ${y}px)` }}
+      onDoubleClick={(event) => {
+        const element = event.target instanceof Element ? event.target : null;
+        if (node.kind === 'markdown' && !element?.closest('a, button')) editMarkdown(node);
+      }}
+    >
+      {node.kind === 'markdown' && !simple ? (
+        <MarkdownCard node={node} load={loadMarkdown} edit={editMarkdown} />
+      ) : node.kind !== 'markdown' && !simple ? (
+        <MediaCard node={node} load={loadAsset} refresh={refreshLink} />
+      ) : (
+        label
+      )}
+    </article>
+  );
+});
+
+function mediaError(result: Exclude<SaveResult, { kind: 'saved' }>) {
+  return result.kind === 'conflict' ? '画布已有更新，请重试导入。' : result.message;
+}
+
+function previewMessage(result: SaveResult, requested: boolean) {
+  if (result.kind !== 'saved') return '链接已保留，可以重试网页预览。';
+  if (result.outcome === 'disabled' && requested)
+    return '网页预览已关闭。可用 --enable-link-preview 启动。';
+  if (result.outcome === 'unavailable') return '无法获取网页预览，链接仍可使用。';
+  if (result.outcome === 'unchanged' && requested) return '预览已是当前版本。';
+  return '';
+}

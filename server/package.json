@@ -1,0 +1,22 @@
+{
+  "name": "@atlasdesk/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev": "node --import tsx src/main.ts --dev",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@atlasdesk/shared": "workspace:*",
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.8",
+    "ipaddr.js": "^2.5.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "parse5": "^8.1.1",
+    "sharp": "^0.35.6"
+  }
+}

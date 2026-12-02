@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.tsbuildinfo
+*.log
+coverage/
+playwright-report/
+test-results/
+.env
+.env.*
+!.env.example
+/data/
+.atlasdesk.lock/

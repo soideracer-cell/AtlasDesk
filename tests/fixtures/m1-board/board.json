@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "boardId": "123e4567-e89b-42d3-a456-426614174000",
+  "revision": 0,
+  "nodes": [
+    {
+      "id": "123e4567-e89b-42d3-a456-426614174001",
+      "kind": "markdown",
+      "contentId": "123e4567-e89b-42d3-a456-426614174002",
+      "x": 160,
+      "y": 140,
+      "width": 320,
+      "height": 220,
+      "zoneId": null
+    },
+    {
+      "id": "123e4567-e89b-42d3-a456-426614174003",
+      "kind": "markdown",
+      "contentId": "123e4567-e89b-42d3-a456-426614174004",
+      "x": 12500,
+      "y": -8000,
+      "width": 320,
+      "height": 220,
+      "zoneId": null
+    }
+  ],
+  "zones": []
+}

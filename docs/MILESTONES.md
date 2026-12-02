@@ -1,0 +1,80 @@
+# AtlasDesk 开发里程碑
+
+每个阶段结束时都应能从干净工作区构建，复现本阶段的验收步骤，并通过已有回归测试。Git 提交建议按里程碑内的可验证改动划分。
+
+## M0 工程脚手架与护栏
+
+**完成定义 DoD**
+
+- 建立 `shared`、`server`、`frontend` 三包 workspace，固定 Node.js 24 与 pnpm 版本，提交锁文件和基础配置。
+- 本机能启动占位页面与 Fastify `/api/v1/health`。开发使用同源代理，构建产物由 Fastify 提供。默认只监听 `127.0.0.1`。
+- 设置 `.gitignore`、README、用户确认的开源许可证与 Windows/Linux CI。README 说明构建和本机启动方式。
+
+**必须通过的测试**
+
+- `pnpm lint`、`pnpm format:check`、`pnpm typecheck`、`pnpm build`。
+- Vitest 验证共享包可被使用，Fastify `inject()` 验证 `/health` 和 Host 拒绝路径。Playwright 打开构建后的占位页。
+
+**建议 Git Commit 节点** `chore: scaffold atlasdesk workspace`、`ci: add quality checks and smoke test`。
+
+## M1 画布交互与可靠存储
+
+**完成定义 DoD**
+
+- 支持显式初始化、打开、目录锁、主文件替换、备份和故障报告。UI token 可以访问同源画布 API。
+- 用包含真实 `.md` 的临时夹具演示文档节点占位、平移、缩放、视口剔除和拖动。拖动复用 `/batch-arrange` 的节点移动能力，重启位置保持。M4 再开放 Zone 与 Agent 使用。
+- 补齐 README 的数据目录、遗留锁和副本恢复步骤。在 Windows 本地 NTFS 实测覆盖、文件占用、重启和恢复。
+
+**必须通过的测试**
+
+- 坐标往返、指针锚定、可见性和 revision 校验单元测试。
+- 并发写、第二进程、原子替换故障、损坏主文件、链接和路径防护、重启读取集成测试。
+- Chromium 平移、缩放和拖拽后持久化冒烟。
+
+**建议 Git Commit 节点** `feat: add versioned board storage`、`feat: add canvas viewport and node dragging`。
+
+## M2 Markdown 便签闭环
+
+**完成定义 DoD**
+
+- 通过界面创建便签、双击编辑、即时预览、显式保存、放弃和删除。保存后数据目录中有可打开的真实 UTF-8 `.md` 文件。
+- 输入中的草稿与已提交文件保持独立。另一个标签页先保存时，界面显示冲突并保留草稿。Markdown 纯文本摘要准备就绪。
+
+**必须通过的测试**
+
+- 摘要、预览安全规则及编辑器行为的单元与组件测试。
+- 真文件读写、多文件失败注入与并发冲突集成测试。
+- Chromium 创建、编辑、保存、刷新和读取，以及两个客户端冲突冒烟。
+
+**建议 Git Commit 节点** `feat: persist markdown note versions`、`feat: add note editing and live preview`。
+
+## M3 本地图片与网站卡片
+
+**完成定义 DoD**
+
+- PNG、JPEG、WebP 静态图片可通过拖放与剪贴板导入。资源落盘后，重启仍可显示。
+- 粘贴链接即时出现本地域名徽章。启用预览时可获取并保留有效标题和本地图标。禁用或网络失败时，继续显示徽章及已有元数据。出站防护是开启预览的验收门槛。未达到门槛时保持功能关闭，并将联网元数据验收记为待完成。
+- 在 Windows 手验系统剪贴板和断开外网后的三类节点使用。
+
+**必须通过的测试**
+
+- URL 地址策略、图片类型与限制、重定向、地址固定、超时及分段响应上限的单元或集成测试。无网络状态下的预览降级与重启读取测试。
+- Chromium 图片导入与链接降级冒烟。用受控连接器完成标题、图标与缓存的成功路径。在显式开启预览后，选用普通公开网站手验一次，记录因站点图标格式导致的可接受降级。
+
+**建议 Git Commit 节点** `feat: import and serve local images`、`feat: add offline link cards and optional previews`。
+
+## M4 Agent 整理联调与 MVP 验收
+
+**完成定义 DoD**
+
+- 独立 Agent token 可读取 Snapshot 和提交 Batch Arrange。可通过一次请求创建或更新 Zone、移动节点并修改分组，前端显示最新布局并平滑过渡。删除 Zone 按最终引用规则生效。
+- 提供 README 可执行的 Agent 请求示例，覆盖快照、批次提交与冲突处理。自动验证外部 CLI 或 Agent 客户端可使用本机 HTTP 完成闭环。未来 MCP 适配可复用应用服务。
+- 在 Windows 用构建产物和断网环境走一遍 M1–M4 主流程，记录未覆盖项。用含 500 个混合节点、常用缩放下约 80 个可见节点的固定夹具，在记录了硬件、浏览器和刷新率的环境采样拖拽和缩放。以 60 Hz 环境下 5 秒操作的帧间隔 P95 ≤ 25 ms 作为参考目标，达不到时先排查可见性与主线程耗时，并记录结果。
+
+**必须通过的测试**
+
+- Snapshot 同版本一致性、Zone 引用规则、Batch 原子性、越权和并发冲突测试。
+- Chromium 中由独立 HTTP 客户端提交整理，验证当前画布自动移动、减少动效偏好、刷新与重启后布局一致。
+- `pnpm check`、`pnpm build`、`pnpm test:e2e` 全量通过。
+
+**建议 Git Commit 节点** `feat: expose agent snapshot and batch arrange`、`feat: animate remote layout changes`、`docs: document mvp and agent workflows`。

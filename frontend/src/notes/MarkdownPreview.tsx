@@ -1,0 +1,32 @@
+import { memo } from 'react';
+import Markdown, { type Components } from 'react-markdown';
+
+const components: Components = {
+  a: ({ href, children, title }) =>
+    href ? (
+      <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
+};
+
+function webUrl(value: string) {
+  if (!/^https?:\/\//i.test(value)) return undefined;
+  try {
+    return new URL(value).href;
+  } catch {
+    return undefined;
+  }
+}
+
+export const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
+  return (
+    <div className="markdown-preview">
+      <Markdown skipHtml disallowedElements={['img']} urlTransform={webUrl} components={components}>
+        {text}
+      </Markdown>
+    </div>
+  );
+});

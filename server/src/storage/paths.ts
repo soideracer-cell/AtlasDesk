@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export function hasCode(error: unknown, ...codes: string[]): boolean {
   return (
@@ -32,6 +32,36 @@ async function checkedPath(
 
 function insideRoot(path: string) {
   return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`);
+}
+
+async function resolveDirectoryTarget(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if (!hasCode(error, 'ENOENT') || parent === path) throw error;
+    return join(await resolveDirectoryTarget(parent), basename(path));
+  }
+}
+
+export async function privateDataDirectory(directory: string, publicRoots: readonly string[]) {
+  const requested = resolve(directory);
+  const target = await resolveDirectoryTarget(requested);
+
+  // Resolve the existing parents even when --init would need to create the final directory.
+  for (const root of publicRoots) {
+    const absoluteRoot = resolve(root);
+    const physicalRoot = await realpath(absoluteRoot);
+    if (
+      [absoluteRoot, physicalRoot].some(
+        (candidate) =>
+          insideRoot(relative(candidate, requested)) || insideRoot(relative(candidate, target)),
+      )
+    ) {
+      throw new Error('Choose a data directory outside the AtlasDesk workspace and static files.');
+    }
+  }
+  return target;
 }
 
 export function checkedDirectory(root: string, name: 'notes' | 'assets') {

@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_API_PORT, DEV_UI_PORT, LOOPBACK_HOST } from '@atlasdesk/shared';
 import { buildApp } from './app.js';
 import { BoardStore } from './storage/board-store.js';
+import { privateDataDirectory } from './storage/paths.js';
 
 async function main() {
   const { values } = parseArgs({
@@ -36,7 +37,12 @@ async function main() {
     });
   }
 
-  const store = await BoardStore.open(dataDirectory, { init: values.init });
+  const workspace = fileURLToPath(new URL('../../', import.meta.url));
+  const privateDirectory = await privateDataDirectory(
+    dataDirectory,
+    staticRoot ? [workspace, staticRoot] : [workspace],
+  );
+  const store = await BoardStore.open(privateDirectory, { init: values.init });
   const uiToken = randomBytes(32).toString('base64url');
   const agentToken = randomBytes(32).toString('base64url');
   const app = buildApp({

@@ -2,6 +2,8 @@
 
 AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。MVP 支持画布平移缩放、Markdown 便签、本地图片、离线链接卡片，以及 Agent 批量分组和重排。
 
+[v0.1.0 发布说明](docs/RELEASE_v0.1.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
+
 ## 本地启动
 
 需要 Node.js 24 和 `package.json` 固定的 pnpm 11.25.0。首次安装依赖需要联网。
@@ -79,7 +81,7 @@ if ($atlasStatus -eq 409) {
 
 ## 本地数据与恢复
 
-- 一个数据目录对应一个画布和一个服务进程。使用受自己控制的本地磁盘目录并放在代码仓库之外。运行期间请通过 AtlasDesk 写入，同步盘、网络盘和直接修改运行中的数据目录不在支持范围内。
+- 一个数据目录对应一个画布和一个服务进程。使用工作区及前端静态目录外的本地磁盘目录，如 `%LOCALAPPDATA%\AtlasDesk\Board`。启动时会检查目录链接解析后的真实位置。若曾将数据放在工作区内，停服后复制整个数据目录到外部位置，再更新 `--data-dir`。运行期间请通过 AtlasDesk 写入，同步盘、网络盘和直接修改运行中的数据目录不在支持范围内。
 - `board.json` 保存当前布局，`board.json.bak` 保存替换前的已提交清单，`notes/` 和 `assets/` 保存引用的内容。备份时先正常关闭服务，复制完整的数据目录。Windows 上会刷新文件内容并替换文件，Node.js 无法以同样的方式刷新目录元数据，断电后的持久性仍依赖文件系统。
 - 如果非正常退出后提示目录已锁定，读取 `.atlasdesk.lock/owner.json` 中的 PID 和启动时间，确认占用目录的 AtlasDesk 进程已经退出。PID 可被操作系统复用，仅看 PID 数字不足以判断。确认后，把数据目录里的 `.atlasdesk.lock` 改名保留，再正常启动。同一数据目录中的另一个 AtlasDesk 进程仍在运行时，不要移走锁。
 - 如果 `board.json` 损坏，先停服并保留原目录。把完整数据复制到新目录，确保副本内没有运行锁，再将副本中的 `board.json.bak` 复制为 `board.json`。使用 `--data-dir` 指向副本启动，AtlasDesk 会校验清单和引用文件。备份不可用时启动会失败，原始文件仍可用于排查。
@@ -102,6 +104,8 @@ $env:ATLASDESK_E2E_CHANNEL = 'chrome'
 $env:ATLASDESK_SYSTEM_CLIPBOARD = '1'
 pnpm test:e2e windows-clipboard.spec.ts
 ```
+
+将 `ATLASDESK_SYSTEM_CLIPBOARD` 设为 `1` 后运行 `pnpm test:e2e`，也可在全套 Windows 回归中启用这一项。套件包含单目录离线闭环，保留本机回环，阻断浏览器外网请求和测试服务的出站 DNS／TCP。
 
 CI 在 Windows 和 Linux 上执行质量检查与构建，在 Linux 上执行 Chromium 冒烟测试。
 

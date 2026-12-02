@@ -78,3 +78,17 @@
 - `pnpm check`、`pnpm build`、`pnpm test:e2e` 全量通过。
 
 **建议 Git Commit 节点** `feat: expose agent snapshot and batch arrange`、`feat: animate remote layout changes`、`docs: document mvp and agent workflows`。
+
+## v0.1.0 验收记录
+
+| 里程碑 | 逐项检查与验收依据 |
+| --- | --- |
+| M0 工程护栏 | 三包 workspace、固定 Node.js／pnpm、冻结锁文件安装与构建。Windows 上检查开发同源代理、生产静态入口、`/health` 和 Host 校验。MIT 许可证及 Windows／Linux CI 配置已纳入仓库。 |
+| M1 画布与存储 | Chromium 验证平移、锚定缩放、剔除和节点拖拽。Windows NTFS 验证目录锁、文件占用、并发提交、主文件替换失败、重启和备份副本恢复。本轮新增工作区与静态目录的路径校验，以及目录链接和未创建路径的回归用例。 |
+| M2 Markdown | Chromium 验证创建、双击编辑、即时预览、放弃、保存、删除和双窗口冲突。集成测试核对 UTF-8 文件、原子替换失败和版本恢复。摘要测试覆盖 Markdown 语法、空白、中文和 Unicode 截断。 |
+| M3 图片与链接 | 验证静态 PNG／JPEG／WebP 解码、格式及资源限制、图像导入、Windows 系统剪贴板和重启回显。验证禁用预览和模拟 DNS 故障时的离线徽章、已保存元数据，以及 DNS 地址检查、重定向、超时和响应大小。联网实测成功获取标题与 PNG Favicon。[RFC Editor](https://www.rfc-editor.org/) |
+| M4 Agent 与离线闭环 | 独立 HTTP 客户端读取快照、提交 Zone 和布局、收到冲突响应并在重启后复验。Chromium 验证自动同步、平滑过渡和减少动效。单目录离线用例从空画布开始，走完便签、图片、链接、Agent 整理和重启。500 个混合节点的 5 秒采样及参考目标见 [README](../README.md#画布性能采样)。 |
+
+Windows 10（19045）／NTFS 的干净 worktree 使用 Node.js 24.20.0、pnpm 11.25.0 和 Chrome 158.0.8127.37。冻结锁文件安装、`pnpm check` 和 `pnpm build` 通过。105 项 Vitest 测试、14 项浏览器回归（含原生 Windows 剪贴板）和单独运行的性能采样全部通过。500 节点采样时 81 个节点可见，5 秒帧间隔 P95 为 16.8 ms，参考目标为 25 ms。
+
+离线用例隔离测试浏览器的外网请求和服务进程的出站 DNS／TCP，保留 Windows 本机回环。GitHub Actions 托管运行仍待工作流首次触发。

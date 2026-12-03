@@ -158,12 +158,31 @@ pnpm test:e2e canvas-performance.spec.ts
 
 Windows 实测环境为 Intel Core i5-8400、Chrome 158.0.8127.37 无头模式，帧间隔中位数约 16.7 ms，对应约 60 Hz。42% 缩放时有 81 个可见节点，5 秒采集 301 帧间隔，P95 为 16.8 ms，达到 25 ms 的参考目标。
 
+## Agent 接手开发
+
+继续开发从 `main` 开始。需要复现已发布的便携版时，检出对应标签，例如 `v0.2.1`。如果要让 Agent 整理画布，请按 [连接 MCP Agent](#连接-mcp-agent) 操作。
+
+建议按以下顺序阅读，再打开任务相关的代码和测试。
+
+1. 本 README 的[本地启动](#本地启动)、[本地数据与恢复](#本地数据与恢复)和[验证](#验证)，了解怎么启动、隔离数据和运行检查。
+2. [技术规范](docs/TECH_SPEC.md)和[架构审阅](docs/ARCHITECTURE_REVIEW.md)，了解画布目录、每张画布的提交规则、MCP 边界和网页抓取约束。
+3. [共享画布契约](shared/src/board.ts)、[共享接口定义](shared/src/index.ts)及[代码与测试规范](docs/CODE_AND_TEST_STANDARDS.md)。用源码和现有测试核对数据字段和边界行为。
+
+| 维护主题             | 实现入口                                                                                                                                                           | 优先运行的回归                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| 多画布、保存与恢复   | [`board-library.ts`](server/src/storage/board-library.ts)、[`board-store.ts`](server/src/storage/board-store.ts)、[`App.tsx`](frontend/src/App.tsx)                | [`boards.spec.ts`](tests/e2e/boards.spec.ts)、[`board-store.test.ts`](server/test/board-store.test.ts)                     |
+| 分区与拖拽           | [`Canvas.tsx`](frontend/src/canvas/Canvas.tsx)、[`zone-geometry.ts`](frontend/src/canvas/zone-geometry.ts)、[`arrangement.ts`](frontend/src/canvas/arrangement.ts) | [`canvas.spec.ts`](tests/e2e/canvas.spec.ts)、[`board.test.ts`](shared/src/board.test.ts)                                  |
+| 网站图标与预览       | [`link-preview.ts`](server/src/media/link-preview.ts)、[`preview-queue.ts`](server/src/media/preview-queue.ts)                                                     | [`link-preview.unit.test.ts`](server/test/link-preview.unit.test.ts)、[`media-api.test.ts`](server/test/media-api.test.ts) |
+| MCP 连接、导入与整理 | [`server/src/mcp/`](server/src/mcp/)                                                                                                                               | [`mcp.test.ts`](server/test/mcp.test.ts)、[`agent-content.spec.ts`](tests/e2e/agent-content.spec.ts)                       |
+
+用临时数据目录或仓库的测试夹具验证，个人的 `AtlasDesk-Data/`、`Inbox/` 和 Agent 配置无需复制到工作区。先运行相关回归，提交前按变更范围执行[验证](#验证)中的检查。
+
 ## 工程文档
 
 - [架构审阅与风险清单](docs/ARCHITECTURE_REVIEW.md)
 - [技术规范](docs/TECH_SPEC.md)
 - [代码规范与测试策略](docs/CODE_AND_TEST_STANDARDS.md)
-- [开发里程碑](docs/MILESTONES.md)
+- [M0–M4 开发里程碑与验收记录](docs/MILESTONES.md)
 
 ## 许可证
 

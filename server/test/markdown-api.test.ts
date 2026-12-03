@@ -1,4 +1,4 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { temporaryBoard } from '../../tests/fixtures/temporary-board.js';
@@ -26,7 +26,6 @@ async function openApp(init = false) {
   return buildApp({
     allowedHosts: [host],
     uiToken: 'markdown-test-token',
-    agentToken: 'markdown-test-agent',
     store,
   });
 }
@@ -48,6 +47,56 @@ const editNote = (markdown: string, expectedRevision = 1) =>
   app.inject({ method: 'PUT', url: noteUrl, headers, payload: { expectedRevision, markdown } });
 const noteFiles = () => readdir(join(folder.root, 'notes'));
 const rawNote = (contentId: string) => readFile(join(folder.root, 'notes', `${contentId}.md`));
+
+it('exports exact saved Markdown to distinct filenames, even on concurrent requests', async () => {
+  const name = '会议纪要.md';
+  expect(
+    (
+      await app.inject({
+        method: 'POST',
+        url: `${nodesUrl}/markdown`,
+        headers,
+        payload: { ...initial, name: '../escape.md' },
+      })
+    ).statusCode,
+  ).toBe(422);
+  const created = await app.inject({
+    method: 'POST',
+    url: `${nodesUrl}/markdown`,
+    headers,
+    payload: { ...initial, name },
+  });
+  expect(created.statusCode).toBe(201);
+  expect(created.json()).toMatchObject({ node: { name } });
+  const url = `${nodesUrl}/${id}/export`;
+  expect((await app.inject({ method: 'POST', url, headers: { host } })).statusCode).toBe(401);
+  const exported = await Promise.all(
+    Array.from({ length: 2 }, () => app.inject({ method: 'POST', url, headers })),
+  );
+  expect(exported.map((response) => response.statusCode)).toEqual([201, 201]);
+  expect(exported.map((response) => response.json().name).sort()).toEqual([
+    '会议纪要 (2).md',
+    name,
+  ]);
+  for (const response of exported)
+    expect(await readFile(join(folder.root, 'exports', response.json().name), 'utf8')).toBe(
+      initial.markdown,
+    );
+});
+
+it('refuses to export to an exports link that points outside the board', async () => {
+  const outside = await temporaryBoard(false);
+  try {
+    expect((await createNote()).statusCode).toBe(201);
+    await symlink(outside.root, join(folder.root, 'exports'), 'junction');
+    expect(
+      (await app.inject({ method: 'POST', url: `${nodesUrl}/${id}/export`, headers })).statusCode,
+    ).toBe(503);
+    expect(await readdir(outside.root)).toEqual([]);
+  } finally {
+    await outside.dispose();
+  }
+});
 
 it('creates and reads exact UTF-8, then saves a new immutable version and reopens it', async () => {
   const created = await createNote();

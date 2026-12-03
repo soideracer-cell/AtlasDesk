@@ -1,10 +1,41 @@
-import { useCallback, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { AgentConnection } from './agent/AgentConnection.js';
 import { useBoard } from './api/use-board.js';
 import { Canvas } from './canvas/Canvas.js';
 
+const uiSessionPath = '/api/v1/ui-session';
+const startup = (async () => {
+  const ticket = /^#launch=([A-Za-z0-9_-]{43})$/.exec(location.hash)?.[1];
+  if (location.hash.startsWith('#launch='))
+    history.replaceState(null, '', location.pathname + location.search);
+  try {
+    if (ticket) {
+      const result = await fetch(`${uiSessionPath}/redeem`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (result.ok) return true;
+    }
+    return (await fetch(uiSessionPath, { signal: AbortSignal.timeout(5000) })).ok;
+  } catch {
+    return false;
+  }
+})();
+
 export function App() {
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null | undefined>(undefined);
   const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void startup.then((connected) => {
+      if (active) setToken(connected ? '' : null);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const onExpired = useCallback(() => {
     setExpired(true);
     setToken(null);
@@ -19,10 +50,23 @@ export function App() {
     }
   }
 
+  async function disconnect() {
+    if (token === '') {
+      await fetch(uiSessionPath, { method: 'DELETE', signal: AbortSignal.timeout(3000) }).catch(
+        () => undefined,
+      );
+    }
+    setToken(null);
+  }
+
   return (
     <main className="desktop">
-      {token ? (
-        <Session token={token} onExpired={onExpired} onDisconnect={() => setToken(null)} />
+      {token === undefined ? (
+        <div className="desktop-center" role="status">
+          正在打开画布…
+        </div>
+      ) : token !== null ? (
+        <Session token={token} onExpired={onExpired} onDisconnect={() => void disconnect()} />
       ) : (
         <>
           <header className="desktop-header">
@@ -54,6 +98,7 @@ function Session({
   onDisconnect: () => void;
 }) {
   const { board, connection, actions } = useBoard(token, onExpired);
+  const [showAgentConnection, setShowAgentConnection] = useState(false);
   return (
     <>
       <header className="desktop-header">
@@ -66,12 +111,22 @@ function Session({
                 ? '已连接'
                 : '连接中断，正在重试'}
           </span>
+          <button type="button" disabled={!board} onClick={() => setShowAgentConnection(true)}>
+            连接 Agent
+          </button>
           <button type="button" onClick={onDisconnect}>
             断开连接
           </button>
         </div>
       </header>
       {board && <Canvas key={board.boardId} board={board} actions={actions} />}
+      {showAgentConnection && (
+        <AgentConnection
+          token={token}
+          onExpired={onExpired}
+          close={() => setShowAgentConnection(false)}
+        />
+      )}
     </>
   );
 }

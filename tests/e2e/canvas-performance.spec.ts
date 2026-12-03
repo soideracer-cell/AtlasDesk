@@ -124,7 +124,7 @@ test('samples five seconds of drag and zoom over a 500-node board', async ({ pag
         await delay(14);
       }
       const dragSaved = page.waitForResponse((response) =>
-        response.url().endsWith('/batch-arrange'),
+        response.url().endsWith('/board/layout'),
       );
       await page.mouse.up();
       expect((await dragSaved).status()).toBe(200);

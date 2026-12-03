@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Axis, Id, MarkdownNode, MutationResult, Revision } from './board.js';
+import { Axis, FileName, Id, MarkdownNode, MutationResult, Revision } from './board.js';
 
 export const MAX_MARKDOWN_BYTES = 128 * 1024;
 export const MARKDOWN_NODE_SIZE = { width: 320, height: 220 } as const;
@@ -15,11 +15,25 @@ const MarkdownText = z
 export const UpdateMarkdownRequest = RevisionRequest.extend({ markdown: MarkdownText });
 export type UpdateMarkdownRequest = z.infer<typeof UpdateMarkdownRequest>;
 
-export const CreateMarkdownRequest = UpdateMarkdownRequest.extend({ id: Id, x: Axis, y: Axis });
+export const CreateMarkdownRequest = UpdateMarkdownRequest.extend({
+  id: Id,
+  x: Axis,
+  y: Axis,
+  name: FileName.refine((name) => /\.(?:md|markdown)$/i.test(name)).optional(),
+});
 export type CreateMarkdownRequest = z.infer<typeof CreateMarkdownRequest>;
 
 export const MarkdownContent = z.strictObject({ contentId: Id, markdown: MarkdownText });
 export type MarkdownContent = z.infer<typeof MarkdownContent>;
 
 export const MarkdownMutationResult = MutationResult.extend({ node: MarkdownNode });
+export const ExportResult = z.strictObject({ name: z.string().min(1) });
+
+export function markdownFileName(node: Pick<MarkdownNode, 'id' | 'name'>) {
+  return node.name ?? `便签-${node.id.slice(0, 8)}.md`;
+}
+
+export function decodeMarkdown(bytes: Uint8Array) {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+}
 export type MarkdownMutationResult = z.infer<typeof MarkdownMutationResult>;

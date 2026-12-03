@@ -1,4 +1,7 @@
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect, type Page } from '@playwright/test';
+import { connectMcp } from '../../server/test/mcp-client.js';
 import type { BoardSnapshot } from '../../shared/src/board.js';
 import { fixturePng } from '../fixtures/raster-fixture.js';
 import { temporaryBoard } from '../fixtures/temporary-board.js';
@@ -23,9 +26,11 @@ async function paste(page: Page, kind: 'image' | 'url', value: string) {
 
 test('runs creation, local media, Agent layout and a restart with the same isolated board', async ({
   page,
-  request,
 }) => {
   const folder = await temporaryBoard(false);
+  const income = await temporaryBoard(false);
+  const filename = '离线归档.txt';
+  const fileContents = '供画布下载的资料';
   const title = '离线验收便签';
   const link = 'https://example.org/offline-release';
   const zone = {
@@ -34,10 +39,15 @@ test('runs creation, local media, Agent layout and a restart with the same isola
     x: 65,
     y: 145,
     width: 1050,
-    height: 360,
+    height: 490,
   };
   try {
-    const started = await startBoard(folder.root, { init: true, offline: true });
+    await writeFile(join(income.root, filename), fileContents);
+    const started = await startBoard(folder.root, {
+      init: true,
+      offline: true,
+      importRoot: income.root,
+    });
     let committed: BoardSnapshot;
     try {
       await page.route('**/*', async (route) => {
@@ -59,7 +69,7 @@ test('runs creation, local media, Agent layout and a restart with the same isola
       await page.mouse.move(box.x + 65, box.y + 85);
       await page.mouse.down();
       await page.mouse.move(box.x + 100, box.y + 125, { steps: 5 });
-      const moved = page.waitForResponse((response) => response.url().endsWith('/batch-arrange'));
+      const moved = page.waitForResponse((response) => response.url().endsWith('/board/layout'));
       await page.mouse.up();
       expect(await (await moved).json()).toEqual({ revision: 2, changed: true });
       await expect(page.getByRole('button', { name: '新建便签' })).toBeEnabled();
@@ -68,53 +78,60 @@ test('runs creation, local media, Agent layout and a restart with the same isola
       await expect(page.getByRole('img', { name: '画布图片' })).toBeVisible();
       await expect(page.getByRole('button', { name: '新建便签' })).toBeEnabled();
 
-      const preview = page.waitForResponse((response) =>
-        response.url().endsWith('/refresh-preview'),
-      );
       await paste(page, 'url', link);
-      expect(await (await preview).json()).toMatchObject({
-        changed: false,
-        outcome: 'unavailable',
-      });
       await expect(page.getByRole('link', { name: 'example.org' })).toHaveAttribute('href', link);
 
-      const headers = { Authorization: `Bearer ${started.agentToken}` };
-      const before = (await (
-        await request.get(`${started.origin}/api/v1/snapshot`, { headers })
-      ).json()) as BoardSnapshot;
-      expect(before.board.nodes.map(({ kind }) => kind)).toEqual(['markdown', 'image', 'link']);
-      expect(before.markdownSummaries[0]?.text).toBe(`${title} 内容保存在本机。`);
-      const arranged = await request.post(`${started.origin}/api/v1/batch-arrange`, {
-        headers,
-        data: {
+      const mcp = await connectMcp(folder.root);
+      try {
+        const before = await mcp.snapshot();
+        expect(before.board.nodes.map(({ kind }) => kind)).toEqual(['markdown', 'image', 'link']);
+        expect(before.markdownSummaries[0]?.text).toBe(`${title} 内容保存在本机。`);
+        const imported = await mcp.importItems({
           expectedRevision: before.board.revision,
+          items: [
+            { kind: 'link', url: 'https://example.net/agent-offline', title: 'Agent 导入的网站' },
+            { kind: 'file', path: filename },
+          ],
+        });
+        expect(imported.data).toMatchObject({
+          revision: 5,
+          nodes: [{ kind: 'link' }, { kind: 'file', name: filename }],
+        });
+        await expect(page.getByRole('link', { name: 'Agent 导入的网站' })).toBeVisible();
+        await expect(page.getByRole('article', { name: filename })).toBeVisible();
+        const withImports = await mcp.snapshot();
+        const arranged = await mcp.arrange({
+          expectedRevision: withImports.board.revision,
           zoneOps: [{ op: 'upsert', zone }],
-          moves: before.board.nodes.map(({ id }, index) => ({
+          moves: withImports.board.nodes.map(({ id }, index) => ({
             nodeId: id,
-            x: 95 + index * 355,
-            y: 205,
+            x: 95 + (index % 3) * 355,
+            y: index < 3 ? 205 : 475,
             zoneId: zone.id,
           })),
-        },
-      });
-      expect(await arranged.json()).toEqual({ revision: 5, changed: true });
-      await expect(page.getByRole('group', { name: zone.title })).toBeVisible();
-      await expect(note).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 95, 205)');
-      committed = (await (
-        await request.get(`${started.origin}/api/v1/snapshot`, { headers })
-      ).json()) as BoardSnapshot;
-      expect(committed.board.nodes.every((node) => node.zoneId === zone.id)).toBe(true);
+        });
+        expect(arranged).toEqual({ revision: 6, changed: true });
+        await expect(page.getByRole('group', { name: zone.title })).toBeVisible();
+        await expect(note).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 95, 205)');
+        committed = await mcp.snapshot();
+        expect(committed.board.nodes.every((node) => node.zoneId === zone.id)).toBe(true);
+      } finally {
+        await mcp.close();
+      }
     } finally {
       await started.stop('SIGKILL');
     }
 
     await clearTestLock(folder.root);
+    await unlink(join(income.root, filename));
     const reopened = await startBoard(folder.root, { offline: true });
     try {
-      const result = await request.get(`${reopened.origin}/api/v1/snapshot`, {
-        headers: { Authorization: `Bearer ${reopened.agentToken}` },
-      });
-      expect(await result.json()).toEqual(committed);
+      const mcp = await connectMcp(folder.root);
+      try {
+        expect(await mcp.snapshot()).toEqual(committed);
+      } finally {
+        await mcp.close();
+      }
       await page.goto(reopened.origin);
       await connect(page, reopened.token);
       await expect(page.getByRole('heading', { name: title })).toBeVisible();
@@ -124,10 +141,37 @@ test('runs creation, local media, Agent layout and a restart with the same isola
         .toBe(16);
       await expect(page.getByRole('link', { name: 'example.org' })).toHaveAttribute('href', link);
       await expect(page.getByRole('group', { name: zone.title })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Agent 导入的网站' })).toHaveAttribute(
+        'href',
+        'https://example.net/agent-offline',
+      );
+      const downloaded = page.waitForEvent('download');
+      await page
+        .getByRole('article', { name: filename })
+        .getByRole('button', { name: '下载文件' })
+        .click();
+      const file = await downloaded;
+      expect(file.suggestedFilename()).toBe(filename);
+      expect(await readFile(await file.path(), 'utf8')).toBe(fileContents);
+      const attachmentCard = page.getByRole('article', { name: filename });
+      await expect(
+        attachmentCard.getByRole('button', { name: '在资源管理器中显示' }),
+      ).toBeVisible();
+      const website = page.getByRole('article', { name: 'Agent 导入的网站' });
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await website.getByRole('button', { name: '删除网页卡片' }).click();
+      await expect(website).toBeVisible();
+      page.once('dialog', (dialog) => dialog.accept());
+      await website.getByRole('button', { name: '删除网页卡片' }).click();
+      await expect(website).toHaveCount(0);
+      page.once('dialog', (dialog) => dialog.accept());
+      await attachmentCard.getByRole('button', { name: '删除文件附件' }).click();
+      await expect(attachmentCard).toHaveCount(0);
     } finally {
       await reopened.stop();
     }
   } finally {
     await folder.dispose();
+    await income.dispose();
   }
 });

@@ -1,0 +1,20 @@
+AtlasDesk for Windows x64
+
+Extract the entire ZIP to a local directory and run AtlasDesk.exe.
+Keep its console open while using AtlasDesk or its MCP tools.
+The launcher opens and signs in to your board in the default browser.
+Press Ctrl+C in the console to stop AtlasDesk.
+
+The Node.js runtime and production dependencies are included.
+
+With portable.flag, AtlasDesk creates an AtlasDesk-Data folder next to the app
+folder. Board contains your board and attachments, and Inbox holds files for
+Agent import. Keep the app folder in a writable location. Close AtlasDesk and
+copy both folders together to carry your data to another Windows x64 computer.
+
+Without portable.flag, the default locations are %LOCALAPPDATA%\AtlasDesk\Board
+and %LOCALAPPDATA%\AtlasDesk\Inbox.
+
+After opening the board, choose Connect Agent to copy setup instructions or
+the stdio MCP configuration for the current board. After moving the app, use
+Connect Agent again to get the configuration for its new location.

@@ -1,0 +1,57 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const launcher = fileURLToPath(new URL('../../../AtlasDesk.exe', import.meta.url));
+const bundled = process.platform === 'win32' && existsSync(launcher);
+const windows = process.env.SystemRoot ?? 'C:\\Windows';
+const proxyScript = Buffer.from(
+  '$ErrorActionPreference="Stop"; $ProgressPreference="SilentlyContinue";' +
+    '$url=[uri]$env:ATLASDESK_PROXY_TARGET; $proxy=[Net.WebRequest]::GetSystemWebProxy().GetProxy($url);' +
+    'if ($null -ne $proxy -and $proxy -ne $url) { [Console]::WriteLine($proxy.AbsoluteUri) }',
+  'utf16le',
+).toString('base64');
+
+export async function windowsProxyFor(url: URL, signal: AbortSignal) {
+  if (process.platform !== 'win32') return undefined;
+  const target = new URL(url);
+  target.hash = '';
+  const options = { windowsHide: true, signal, maxBuffer: 8 * 1024 };
+  const { stdout } = bundled
+    ? await run(launcher, ['--system-proxy', target.href], options)
+    : await run(
+        join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', proxyScript],
+        { ...options, env: { ...process.env, ATLASDESK_PROXY_TARGET: target.href } },
+      );
+  if (!stdout.trim()) return undefined;
+  const proxy = new URL(stdout.trim());
+  if (
+    !['http:', 'https:'].includes(proxy.protocol) ||
+    proxy.username ||
+    proxy.password ||
+    proxy.pathname !== '/' ||
+    proxy.search ||
+    proxy.hash
+  )
+    throw new Error('Unsupported Windows proxy');
+  return proxy;
+}
+
+export async function revealWindowsFile(path: string) {
+  if (process.platform !== 'win32') throw new Error('File Explorer is unavailable');
+  const options = { windowsHide: true, timeout: 5000 };
+  if (bundled) await run(launcher, ['--reveal-file', path], options);
+  else {
+    // Explorer may return 1 after handing this selection to a running shell.
+    await run(join(windows, 'explorer.exe'), [`/select,${path}`], options).catch(
+      (error: unknown) => {
+        if (!(error && typeof error === 'object' && 'code' in error && error.code === 1))
+          throw error;
+      },
+    );
+  }
+}

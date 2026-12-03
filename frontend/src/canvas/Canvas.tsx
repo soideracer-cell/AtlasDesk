@@ -1,11 +1,16 @@
 import {
   dragPosition,
+  decodeMarkdown,
+  GRID_SIZE,
   IMAGE_NODE_SIZE,
+  importFileKind,
   intersects,
   LINK_NODE_SIZE,
   MARKDOWN_NODE_SIZE,
+  MAX_MARKDOWN_BYTES,
   parseCardUrl,
   screenToWorld,
+  snapToGrid,
   visibleWorld,
   zoomAt,
   type BoardState,
@@ -26,7 +31,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { BoardActions, SaveResult } from '../api/use-board.js';
-import { MediaCard } from '../media/MediaCard.js';
+import { LinkBadge, MediaCard } from '../media/MediaCard.js';
 import { MarkdownCard } from '../notes/MarkdownCard.js';
 import { NoteEditor, type EditorTarget } from '../notes/NoteEditor.js';
 
@@ -42,7 +47,11 @@ type Gesture =
     };
 
 type PendingMove = { move: NodeMove; result: SaveResult | null };
-type MediaInput = { file: File } | { url: string };
+type RemovableMedia = 'link' | 'file' | 'image';
+const snapPreference = 'atlasdesk.grid-snap';
+const isMarkdown = (file: File) => importFileKind(file.name) === 'markdown';
+const isImage = (file: File) =>
+  file.type.startsWith('image/') || importFileKind(file.name) === 'image';
 
 interface CanvasProps {
   board: BoardState;
@@ -50,7 +59,7 @@ interface CanvasProps {
 }
 
 const initialCamera: Camera = { offset: { x: 0, y: 0 }, zoom: 1 };
-const nodeLabels = { markdown: 'Markdown 便签', image: '图片', link: '网站卡片' };
+const nodeLabels = { markdown: 'Markdown 便签', image: '图片', link: '网站卡片', file: '文件附件' };
 
 function localPoint(
   event: Pick<PointerEvent | WheelEvent, 'clientX' | 'clientY'>,
@@ -81,6 +90,14 @@ export function Canvas({ board, actions }: CanvasProps) {
   const mediaRunning = useRef(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaMessage, setMediaMessage] = useState('');
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [snap, setSnap] = useState(() => {
+    try {
+      return localStorage.getItem(snapPreference) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const waiting =
     pending && (pending.result?.kind !== 'saved' || pending.result.revision > board.revision)
@@ -99,10 +116,7 @@ export function Canvas({ board, actions }: CanvasProps) {
   function newMarkdown() {
     if (mediaRunning.current) return;
     const center = { x: size.width / 2, y: size.height / 2 };
-    const position = dragPosition(center, workingCamera.current, {
-      x: MARKDOWN_NODE_SIZE.width / 2,
-      y: MARKDOWN_NODE_SIZE.height / 2,
-    });
+    const position = placement(center, MARKDOWN_NODE_SIZE);
     setEditor({ kind: 'create', id: crypto.randomUUID(), position, revision: board.revision });
   }
 
@@ -122,31 +136,101 @@ export function Canvas({ board, actions }: CanvasProps) {
     [editor, waiting],
   );
 
-  function addMedia(input: MediaInput, point: Point) {
-    const size = 'file' in input ? IMAGE_NODE_SIZE : LINK_NODE_SIZE;
+  function placement(point: Point, size: { width: number; height: number }) {
     const position = dragPosition(point, workingCamera.current, {
       x: size.width / 2,
       y: size.height / 2,
     });
-    const meta = { ...position, id: crypto.randomUUID(), expectedRevision: board.revision };
+    return snap ? snapToGrid(position) : position;
+  }
+
+  function addLink(url: string, point: Point) {
+    const meta = {
+      ...placement(point, LINK_NODE_SIZE),
+      id: crypto.randomUUID(),
+      expectedRevision: board.revision,
+    };
     void runMedia(async () => {
-      if ('file' in input) {
-        const saved = await actions.createImage(meta, input.file);
-        return saved.kind === 'saved' ? '' : mediaError(saved);
+      const saved = await actions.createLink({ ...meta, url });
+      return saved.kind === 'saved' ? '' : mediaError(saved);
+    });
+  }
+
+  function addFiles(files: File[], point: Point) {
+    const supported = files.filter((file) => isMarkdown(file) || isImage(file));
+    const scale = workingCamera.current.zoom;
+    void runMedia(async () => {
+      if (!supported.length) return '请选择 Markdown 或 PNG、JPEG、WebP 图片。';
+      let expectedRevision = board.revision;
+      for (const [index, file] of supported.entries()) {
+        const markdownFile = isMarkdown(file);
+        const position = placement(
+          {
+            x: point.x + (index % 3) * (IMAGE_NODE_SIZE.width + GRID_SIZE) * scale,
+            y: point.y + Math.floor(index / 3) * (IMAGE_NODE_SIZE.height + GRID_SIZE) * scale,
+          },
+          markdownFile ? MARKDOWN_NODE_SIZE : IMAGE_NODE_SIZE,
+        );
+        const meta = { ...position, id: crypto.randomUUID(), expectedRevision };
+        let saved: SaveResult;
+        if (markdownFile) {
+          if (file.size > MAX_MARKDOWN_BYTES) return `${file.name} 超过 128 KiB。`;
+          let markdown: string;
+          try {
+            markdown = decodeMarkdown(new Uint8Array(await file.arrayBuffer()));
+          } catch {
+            return `无法读取 ${file.name}，请确认文件采用 UTF-8 编码。`;
+          }
+          saved = await actions.createMarkdown({ ...meta, markdown, name: file.name });
+        } else {
+          saved = await actions.createImage(meta, file);
+        }
+        if (saved.kind !== 'saved') return mediaError(saved);
+        expectedRevision = saved.revision;
       }
-      const saved = await actions.createLink({ ...meta, url: input.url });
-      if (saved.kind !== 'saved') return mediaError(saved);
-      return previewMessage(await actions.refreshLink(meta.id, saved.revision), false);
+      return files.length > supported.length ? '已导入支持的文件，其余文件格式不受支持。' : '';
     });
   }
 
   const refreshLink = useCallback(
     (id: string) => {
-      void runMedia(async () =>
-        previewMessage(await actions.refreshLink(id, board.revision), true),
-      );
+      void runMedia(async () => {
+        setPreviewingId(id);
+        try {
+          return previewMessage(await actions.refreshLink(id, board.revision, true), true);
+        } finally {
+          setPreviewingId(null);
+        }
+      });
     },
     [actions, board.revision, runMedia],
+  );
+
+  const deleteMedia = useCallback(
+    (id: string, kind: RemovableMedia) => {
+      void runMedia(async () => {
+        const label = nodeLabels[kind];
+        if (!window.confirm(`要从画布移除这张${label}吗？`)) return '';
+        const result = await actions.deleteNode(id, board.revision);
+        if (result.kind === 'saved') return '';
+        return result.kind === 'conflict' ? '画布已有更新，请重试删除。' : result.message;
+      });
+    },
+    [actions, board.revision, runMedia],
+  );
+
+  const exportNode = useCallback(
+    (id: string) => {
+      void runMedia(async () => {
+        try {
+          const file = await actions.exportNode(id);
+          return `已导出到 exports/${file.name}`;
+        } catch {
+          return '导出失败，请稍后重试。';
+        }
+      });
+    },
+    [actions, runMedia],
   );
 
   function onPaste(event: ReactClipboardEvent<HTMLDivElement>) {
@@ -162,15 +246,15 @@ export function Canvas({ board, actions }: CanvasProps) {
     if (!file && !url) return;
     event.preventDefault();
     const center = { x: size.width / 2, y: size.height / 2 };
-    if (file) addMedia({ file }, center);
-    else if (url) addMedia({ url }, center);
+    if (file) addFiles([file], center);
+    else if (url) addLink(url, center);
   }
 
   function onDrop(event: ReactDragEvent<HTMLDivElement>) {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
-    const file = event.dataTransfer.files.item(0);
-    if (file) addMedia({ file }, localPoint(event, event.currentTarget));
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length) addFiles(files, localPoint(event, event.currentTarget));
   }
 
   const paint = useCallback(() => {
@@ -255,9 +339,10 @@ export function Canvas({ board, actions }: CanvasProps) {
         offset: { x: point.x - active.anchor.x, y: point.y - active.anchor.y },
       };
     } else {
+      const position = dragPosition(point, workingCamera.current, active.anchor);
       dragPoint.current = {
         nodeId: active.node.id,
-        ...dragPosition(point, workingCamera.current, active.anchor),
+        ...(snap ? snapToGrid(position) : position),
       };
     }
     paint();
@@ -310,7 +395,7 @@ export function Canvas({ board, actions }: CanvasProps) {
   }
 
   const world = visibleWorld(camera, size);
-  const gridSize = (camera.zoom < 0.35 ? 128 : 32) * camera.zoom;
+  const gridSize = GRID_SIZE * (camera.zoom < 0.35 ? 4 : 1) * camera.zoom;
   const conflict = waiting?.result?.kind === 'conflict' ? waiting.result : null;
   const failure = waiting?.result?.kind === 'failed' ? waiting.result : null;
   const conflictNodeExists = waiting && board.nodes.some((node) => node.id === waiting.move.nodeId);
@@ -319,6 +404,7 @@ export function Canvas({ board, actions }: CanvasProps) {
     <div className="canvas-frame">
       <div
         className="canvas-viewport"
+        data-snap={snap}
         aria-label="画布"
         role="region"
         tabIndex={0}
@@ -376,13 +462,17 @@ export function Canvas({ board, actions }: CanvasProps) {
                 loadMarkdown={actions.loadMarkdown}
                 editMarkdown={editMarkdown}
                 loadAsset={actions.loadAsset}
+                revealFile={actions.revealFile}
+                deleteMedia={deleteMedia}
+                exportNode={exportNode}
                 refreshLink={refreshLink}
+                previewing={previewingId === node.id}
               />
             );
           })}
         </div>
         {board.nodes.length === 0 && (
-          <p className="canvas-empty">粘贴图片或网址，也可将图片拖到这里</p>
+          <p className="canvas-empty">拖入 Markdown 或图片，也可粘贴图片和网址</p>
         )}
       </div>
 
@@ -425,6 +515,21 @@ export function Canvas({ board, actions }: CanvasProps) {
           }}
         >
           复位
+        </button>
+        <button
+          type="button"
+          aria-pressed={snap}
+          onClick={() => {
+            const next = !snap;
+            setSnap(next);
+            try {
+              localStorage.setItem(snapPreference, next ? '1' : '0');
+            } catch {
+              /* The current tab still works. */
+            }
+          }}
+        >
+          网格对齐
         </button>
       </div>
 
@@ -477,7 +582,11 @@ const NodeCard = memo(function NodeCard({
   loadMarkdown,
   editMarkdown,
   loadAsset,
+  revealFile,
+  deleteMedia,
+  exportNode,
   refreshLink,
+  previewing,
 }: {
   node: CanvasNode;
   x: number;
@@ -487,9 +596,18 @@ const NodeCard = memo(function NodeCard({
   loadMarkdown: BoardActions['loadMarkdown'];
   editMarkdown: (node: MarkdownNode) => void;
   loadAsset: BoardActions['loadAsset'];
+  revealFile: BoardActions['revealFile'];
+  deleteMedia: (id: string, kind: RemovableMedia) => void;
+  exportNode: (id: string) => void;
   refreshLink: (id: string) => void;
+  previewing: boolean;
 }) {
-  const label = node.kind === 'link' && node.title ? node.title : nodeLabels[node.kind];
+  const label =
+    node.kind === 'file' || (node.kind === 'markdown' && node.name)
+      ? node.name
+      : node.kind === 'link' && node.title
+        ? node.title
+        : nodeLabels[node.kind];
   return (
     <article
       aria-label={label}
@@ -505,9 +623,19 @@ const NodeCard = memo(function NodeCard({
       }}
     >
       {node.kind === 'markdown' && !simple ? (
-        <MarkdownCard node={node} load={loadMarkdown} edit={editMarkdown} />
+        <MarkdownCard node={node} load={loadMarkdown} edit={editMarkdown} exportNote={exportNode} />
       ) : node.kind !== 'markdown' && !simple ? (
-        <MediaCard node={node} load={loadAsset} refresh={refreshLink} />
+        <MediaCard
+          node={node}
+          load={loadAsset}
+          reveal={revealFile}
+          remove={deleteMedia}
+          exportImage={exportNode}
+          refresh={refreshLink}
+          previewing={previewing}
+        />
+      ) : simple && node.kind === 'link' ? (
+        <LinkBadge node={node} load={loadAsset} />
       ) : (
         label
       )}
@@ -521,8 +649,6 @@ function mediaError(result: Exclude<SaveResult, { kind: 'saved' }>) {
 
 function previewMessage(result: SaveResult, requested: boolean) {
   if (result.kind !== 'saved') return '链接已保留，可以重试网页预览。';
-  if (result.outcome === 'disabled' && requested)
-    return '网页预览已关闭。可用 --enable-link-preview 启动。';
   if (result.outcome === 'unavailable') return '无法获取网页预览，链接仍可使用。';
   if (result.outcome === 'unchanged' && requested) return '预览已是当前版本。';
   return '';

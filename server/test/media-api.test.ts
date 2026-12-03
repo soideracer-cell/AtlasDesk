@@ -35,7 +35,6 @@ async function openApp(preview: PreviewOptions = {}, init = true) {
     allowedHosts: [host],
     store,
     uiToken: 'media-test-token',
-    agentToken: 'media-test-agent',
     preview,
   });
   return app;
@@ -59,12 +58,12 @@ function imagePayload(bytes: Buffer, order = ['meta', 'file']) {
 }
 
 const assetPath = (assetId: string) => `/api/v1/assets/${assetId}`;
-const refresh = (target: NonNullable<typeof app>, expectedRevision: number) =>
+const refresh = (target: NonNullable<typeof app>, expectedRevision: number, requested?: true) =>
   target.inject({
     method: 'POST',
     url: `${nodes}/${id}/refresh-preview`,
     headers,
-    payload: { expectedRevision },
+    payload: { expectedRevision, requested },
   });
 const createLink = (target: NonNullable<typeof app>, url = linkUrl) =>
   target.inject({ method: 'POST', url: `${nodes}/link`, headers, payload: { ...meta, url } });
@@ -174,11 +173,12 @@ it('stores a same-origin title and favicon, reuses an identical icon, and keeps 
     return previewResponse(
       200,
       { 'content-type': 'text/html' },
-      Buffer.from('<title>Atlas &amp; Cards</title><link rel="icon" href="/mark.png">'),
+      Buffer.from(
+        '<title>Different title</title><meta property="og:title" content="Atlas &amp; Cards"><meta name="description" content="Local   link preview"><link rel="icon" href="/mark.png">',
+      ),
     );
   };
   const target = await openApp({
-    enabled: true,
     transport,
     resolve: async () => {
       if (offline) throw new Error('Temporary DNS failure');
@@ -186,25 +186,25 @@ it('stores a same-origin title and favicon, reuses an identical icon, and keeps 
     },
   });
   expect((await createLink(target)).statusCode).toBe(201);
-  const enriched = (await refresh(target, 1)).json();
+  const enriched = (await refresh(target, 1, true)).json();
   expect(enriched).toMatchObject({
     revision: 2,
     outcome: 'updated',
     changed: true,
-    node: { title: 'Atlas & Cards', favicon: { ext: 'png' } },
+    node: { title: 'Atlas & Cards', description: 'Local link preview', favicon: { ext: 'png' } },
   });
   expect(await assetFiles()).toEqual([`${enriched.node.favicon.id}.png`]);
   expect(
     (await target.inject({ url: assetPath(enriched.node.favicon.id), headers })).statusCode,
   ).toBe(200);
-  expect((await refresh(target, 2)).json()).toMatchObject({
+  expect((await refresh(target, 2, true)).json()).toMatchObject({
     revision: 2,
     outcome: 'unchanged',
     changed: false,
     node: enriched.node,
   });
   offline = true;
-  expect((await refresh(target, 2)).json()).toMatchObject({
+  expect((await refresh(target, 2, true)).json()).toMatchObject({
     revision: 2,
     outcome: 'unavailable',
     changed: false,
@@ -249,7 +249,7 @@ it('rechecks the revision after network work and leaves a competing move intact'
   try {
     const move = await target.inject({
       method: 'POST',
-      url: '/api/v1/batch-arrange',
+      url: '/api/v1/board/layout',
       headers,
       payload: { expectedRevision: 1, zoneOps: [], moves: [{ nodeId: id, x: 125, y: 150 }] },
     });

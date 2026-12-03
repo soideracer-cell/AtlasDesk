@@ -22,7 +22,7 @@
 **完成定义 DoD**
 
 - 支持显式初始化、打开、目录锁、主文件替换、备份和故障报告。UI token 可以访问同源画布 API。
-- 用包含真实 `.md` 的临时夹具演示文档节点占位、平移、缩放、视口剔除和拖动。拖动复用 `/batch-arrange` 的节点移动能力，重启位置保持。M4 再开放 Zone 与 Agent 使用。
+- 用包含真实 `.md` 的临时夹具演示文档节点占位、平移、缩放、视口剔除和拖动。拖动通过浏览器内部布局接口持久化，重启位置保持。M4 再开放 Zone 与 Agent 使用。
 - 补齐 README 的数据目录、遗留锁和副本恢复步骤。在 Windows 本地 NTFS 实测覆盖、文件占用、重启和恢复。
 
 **必须通过的测试**
@@ -67,19 +67,21 @@
 
 **完成定义 DoD**
 
-- 独立 Agent token 可读取 Snapshot 和提交 Batch Arrange。可通过一次请求创建或更新 Zone、移动节点并修改分组，前端显示最新布局并平滑过渡。删除 Zone 按最终引用规则生效。
-- 提供 README 可执行的 Agent 请求示例，覆盖快照、批次提交与冲突处理。自动验证外部 CLI 或 Agent 客户端可使用本机 HTTP 完成闭环。未来 MCP 适配可复用应用服务。
+- Agent 经本机 MCP 读取快照、批量导入网址和授权文件并提交整理。一次整理可创建或更新 Zone、移动节点并修改分组，前端显示最新布局并平滑过渡。删除 Zone 按最终引用规则生效。
+- 提供 README 的 MCP 客户端配置、导入、整理与冲突处理示例。自动验证独立 MCP 客户端通过 `stdio` 完成闭环。
 - 在 Windows 用构建产物和断网环境走一遍 M1–M4 主流程，记录未覆盖项。用含 500 个混合节点、常用缩放下约 80 个可见节点的固定夹具，在记录了硬件、浏览器和刷新率的环境采样拖拽和缩放。以 60 Hz 环境下 5 秒操作的帧间隔 P95 ≤ 25 ms 作为参考目标，达不到时先排查可见性与主线程耗时，并记录结果。
 
 **必须通过的测试**
 
 - Snapshot 同版本一致性、Zone 引用规则、Batch 原子性、越权和并发冲突测试。
-- Chromium 中由独立 HTTP 客户端提交整理，验证当前画布自动移动、减少动效偏好、刷新与重启后布局一致。
+- Chromium 中由独立 MCP 客户端导入并提交整理，验证画布自动更新、减少动效偏好、刷新与重启后布局一致，文件可下载。
 - `pnpm check`、`pnpm build`、`pnpm test:e2e` 全量通过。
 
 **建议 Git Commit 节点** `feat: expose agent snapshot and batch arrange`、`feat: animate remote layout changes`、`docs: document mvp and agent workflows`。
 
 ## v0.1.0 验收记录
+
+以下记录对应 v0.1.0 当时的 Agent HTTP 实现。当前可用的 Agent 接入方式见 [README 的 MCP 配置](../README.md#连接-mcp-agent)。
 
 | 里程碑 | 逐项检查与验收依据 |
 | --- | --- |

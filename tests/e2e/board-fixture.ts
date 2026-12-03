@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { rmdir, unlink } from 'node:fs/promises';
+import { rm, rmdir, unlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -25,7 +25,15 @@ export async function findPort() {
   return address.port;
 }
 
-export async function startBoard(directory: string, { init = false, offline = false } = {}) {
+export async function startBoard(
+  directory: string,
+  {
+    init = false,
+    offline = false,
+    desktop = false,
+    importRoot,
+  }: { init?: boolean; offline?: boolean; desktop?: boolean; importRoot?: string } = {},
+) {
   const port = await findPort();
   const origin = `http://${host}:${port}`;
   const child = spawn(
@@ -38,6 +46,9 @@ export async function startBoard(directory: string, { init = false, offline = fa
       '--data-dir',
       directory,
       ...(init ? ['--init'] : []),
+      ...(desktop ? ['--desktop'] : []),
+      ...(offline ? [] : ['--disable-auto-link-preview']),
+      ...(importRoot ? ['--import-root', importRoot] : []),
       ...(offline ? ['--enable-link-preview'] : []),
     ],
     { windowsHide: true },
@@ -59,12 +70,8 @@ export async function startBoard(directory: string, { init = false, offline = fa
     try {
       const credentials = await Promise.race([
         (async () => {
-          let token: string | undefined;
-          let agentToken: string | undefined;
           for await (const line of lines) {
-            if (line.startsWith('UI token: ')) token = line.slice('UI token: '.length);
-            if (line.startsWith('Agent token: ')) agentToken = line.slice('Agent token: '.length);
-            if (token && agentToken) return { token, agentToken };
+            if (line.startsWith('UI token: ')) return { token: line.slice('UI token: '.length) };
           }
           await exited;
           throw new Error(`AtlasDesk exited during startup: ${stderr.trim()}`);
@@ -90,6 +97,8 @@ export async function startBoard(directory: string, { init = false, offline = fa
 
 export async function clearTestLock(directory: string) {
   const lock = join(directory, '.atlasdesk.lock');
+  await rm(join(lock, 'mcp.json'), { force: true });
+  await rm(join(lock, 'desktop.txt'), { force: true });
   await unlink(join(lock, 'owner.json'));
   await rmdir(lock);
 }

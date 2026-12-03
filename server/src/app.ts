@@ -1,10 +1,12 @@
-import { HEALTH_PATH, type HealthResponse } from '@atlasdesk/shared';
+import { HEALTH_PATH, type AgentSetup, type HealthResponse } from '@atlasdesk/shared';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
 import { LinkPreview, type PreviewOptions } from './media/link-preview.js';
 import { RasterError, RasterSlots } from './media/raster.js';
+import { schedulePreviews } from './media/preview-queue.js';
 import { boardRoutes } from './routes/board.js';
+import { registerUiSession } from './routes/ui-session.js';
 import { BoardError, type BoardStore } from './storage/board-store.js';
 
 const boardStatus = {
@@ -13,6 +15,7 @@ const boardStatus = {
   NOT_FOUND: 404,
   PAYLOAD_TOO_LARGE: 413,
   BAD_REQUEST: 400,
+  FILE_IMPORT_DISABLED: 403,
   UNSUPPORTED_MEDIA: 415,
   BUSY: 503,
   VALIDATION_ERROR: 422,
@@ -39,7 +42,11 @@ interface AppOptions {
   staticRoot?: string;
   store: BoardStore;
   uiToken: string;
-  agentToken: string;
+  agentSetup?: AgentSetup;
+  revealFile?: (path: string) => Promise<void>;
+  desktopKey?: string;
+  autoPreview?: boolean;
+  slots?: RasterSlots;
   preview?: PreviewOptions;
 }
 
@@ -48,7 +55,11 @@ export function buildApp({
   staticRoot,
   store,
   uiToken,
-  agentToken,
+  agentSetup,
+  revealFile,
+  desktopKey,
+  autoPreview,
+  slots = new RasterSlots(),
   preview = {},
 }: AppOptions) {
   const app = Fastify();
@@ -103,11 +114,21 @@ export function buildApp({
     return reply.send({ status: 'ok' } satisfies HealthResponse);
   });
 
-  const slots = new RasterSlots();
   app.register(multipart);
-  boardRoutes(app, store, uiToken, agentToken, new LinkPreview(preview, slots), slots);
+  const hasSession = registerUiSession(app, allowedOrigins, desktopKey);
+  const linkPreview = new LinkPreview(preview, slots);
+  const stopPreviews = autoPreview ? schedulePreviews(store, linkPreview) : undefined;
+  boardRoutes(app, store, uiToken, linkPreview, slots, {
+    agentSetup,
+    revealFile,
+    hasSession,
+  });
   app.addHook('onClose', async () => {
-    await store.close();
+    try {
+      await stopPreviews?.();
+    } finally {
+      await store.close();
+    }
   });
 
   if (staticRoot) {

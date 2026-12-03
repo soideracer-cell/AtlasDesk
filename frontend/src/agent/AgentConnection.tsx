@@ -1,0 +1,132 @@
+import { AGENT_SETUP_PATH, AgentSetup } from '@atlasdesk/shared';
+import { useEffect, useRef, useState } from 'react';
+import { connectionText } from './connection-text.js';
+
+export function AgentConnection({
+  token,
+  onExpired,
+  close,
+}: {
+  token: string;
+  onExpired: () => void;
+  close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const textField = useRef<HTMLTextAreaElement>(null);
+  const [setup, setSetup] = useState<AgentSetup | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [view, setView] = useState<'prompt' | 'config'>('prompt');
+  const [feedback, setFeedback] = useState('');
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      try {
+        const response = await fetch(AGENT_SETUP_PATH, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          cache: 'no-store',
+          signal,
+        });
+        if (signal.aborted) return;
+        if (response.status === 401) return onExpired();
+        if (!response.ok) throw new Error('Could not load Agent setup');
+        const data = AgentSetup.parse(await response.json());
+        if (!signal.aborted) setSetup(data);
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [token, onExpired]);
+
+  const value = setup ? connectionText(setup)[view] : '';
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback('已复制');
+    } catch {
+      textField.current?.focus();
+      textField.current?.select();
+      setFeedback('已选中文本，请手动复制。');
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="agent-connection"
+      aria-labelledby="agent-connection-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+    >
+      <div className="agent-connection-heading">
+        <h2 id="agent-connection-title">连接 Agent</h2>
+        <button type="button" onClick={close}>
+          关闭
+        </button>
+      </div>
+      {setup ? (
+        <>
+          <p>
+            把连接指令发给在同一台电脑上运行、支持本机 MCP 的 Agent。保持 AtlasDesk
+            运行。首次注册后，客户端可能需要重启或开启新会话。
+          </p>
+          <p>
+            {setup.fileImportEnabled
+              ? '已授权从收件目录导入文件。'
+              : '当前可导入网页。启动 AtlasDesk 时指定 --import-root 可开启文件导入。'}
+          </p>
+          <div className="agent-connection-formats" role="group" aria-label="连接格式">
+            <button
+              type="button"
+              aria-pressed={view === 'prompt'}
+              onClick={() => {
+                setView('prompt');
+                setFeedback('');
+              }}
+            >
+              连接指令
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'config'}
+              onClick={() => {
+                setView('config');
+                setFeedback('');
+              }}
+            >
+              MCP 配置
+            </button>
+          </div>
+          <textarea
+            ref={textField}
+            value={value}
+            readOnly
+            spellCheck={false}
+            aria-label={view === 'prompt' ? '给 Agent 的连接指令' : 'MCP JSON 配置'}
+          />
+          <div className="agent-connection-actions">
+            <button type="button" onClick={() => void copy()}>
+              {view === 'prompt' ? '复制给 Agent' : '复制配置'}
+            </button>
+            <span role="status">{feedback}</span>
+          </div>
+        </>
+      ) : failed ? (
+        <p role="alert">无法读取连接信息，请关闭后重试。</p>
+      ) : (
+        <p role="status">正在读取连接信息…</p>
+      )}
+    </dialog>
+  );
+}

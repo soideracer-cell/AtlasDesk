@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { hasCode } from './paths.js';
 
 export const LOCK_NAME = '.atlasdesk.lock';
+export const MCP_CONNECTION_FILE = 'mcp.json';
+export const DESKTOP_CONNECTION_FILE = 'desktop.txt';
 
 export async function acquireLock(root: string) {
   const directory = join(root, LOCK_NAME);
@@ -39,6 +41,11 @@ export async function acquireLock(root: string) {
     // Release the canonical name in one operation before removing its contents.
     const released = join(root, `.atlasdesk-unlock-${id}`);
     await rename(directory, released);
+    for (const file of [MCP_CONNECTION_FILE, DESKTOP_CONNECTION_FILE]) {
+      await unlink(join(released, file)).catch((error: unknown) => {
+        if (!hasCode(error, 'ENOENT')) throw error;
+      });
+    }
     await unlink(join(released, 'owner.json'));
     await rmdir(released);
   };

@@ -10,6 +10,9 @@ export const Axis = z.number().min(-MAX_AXIS).max(MAX_AXIS);
 const Size = z.number().positive().max(20_000);
 export const AssetRef = z.strictObject({ id: Id, ext: z.enum(['png', 'jpg', 'webp']) });
 export type AssetRef = z.infer<typeof AssetRef>;
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const AttachmentRef = z.strictObject({ id: Id, ext: z.literal('bin') });
+export type AttachmentRef = z.infer<typeof AttachmentRef>;
 const HttpUrl = z.url({ protocol: /^https?$/ }).max(2048);
 
 const Box = z.strictObject({ x: Axis, y: Axis, width: Size, height: Size });
@@ -17,19 +20,52 @@ const NodeBase = Box.extend({ id: Id, zoneId: Id.nullable() });
 
 export const Zone = Box.extend({ id: Id, title: z.string().trim().min(1).max(80) });
 export type Zone = z.infer<typeof Zone>;
-export const MarkdownNode = NodeBase.extend({ kind: z.literal('markdown'), contentId: Id });
+// eslint-disable-next-line no-control-regex -- File labels cannot contain filesystem separators or control characters.
+const validFileLabel = /^[^\\/:*?"<>|\u0000-\u001f]+$/;
+export const FileName = z.string().min(1).max(255).regex(validFileLabel);
+export const MarkdownNode = NodeBase.extend({
+  kind: z.literal('markdown'),
+  contentId: Id,
+  name: FileName.optional(),
+});
 export type MarkdownNode = z.infer<typeof MarkdownNode>;
-export const ImageNode = NodeBase.extend({ kind: z.literal('image'), asset: AssetRef });
+export const ImageNode = NodeBase.extend({
+  kind: z.literal('image'),
+  asset: AssetRef,
+  name: FileName.optional(),
+});
 export type ImageNode = z.infer<typeof ImageNode>;
 export const LinkNode = NodeBase.extend({
   kind: z.literal('link'),
   url: HttpUrl,
   title: z.string().trim().min(1).max(160).nullable(),
+  description: z.string().trim().min(1).max(240).optional(),
   favicon: AssetRef.nullable(),
 });
 export type LinkNode = z.infer<typeof LinkNode>;
-export const CanvasNode = z.discriminatedUnion('kind', [MarkdownNode, ImageNode, LinkNode]);
+export const FileNode = NodeBase.extend({
+  kind: z.literal('file'),
+  name: z
+    .string()
+    .min(1)
+    .max(255)
+    .regex(/^[^\\/:]+$/),
+  bytes: z.int().nonnegative().max(MAX_ATTACHMENT_BYTES),
+  asset: AttachmentRef,
+});
+export type FileNode = z.infer<typeof FileNode>;
+export const CanvasNode = z.discriminatedUnion('kind', [
+  MarkdownNode,
+  ImageNode,
+  LinkNode,
+  FileNode,
+]);
 export type CanvasNode = z.infer<typeof CanvasNode>;
+
+export function referencedAsset(node: CanvasNode): AssetRef | AttachmentRef | null {
+  if (node.kind === 'image' || node.kind === 'file') return node.asset;
+  return node.kind === 'link' ? node.favicon : null;
+}
 
 export const BoardState = z
   .strictObject({
@@ -45,7 +81,7 @@ export const BoardState = z
       ctx.addIssue({ code: 'custom', path: ['zones'], message: 'Duplicate zone ID' });
     }
     const nodeIds = new Set<string>();
-    const assets = new Map<string, z.infer<typeof AssetRef>['ext']>();
+    const assets = new Map<string, (AssetRef | AttachmentRef)['ext']>();
     for (const [index, node] of board.nodes.entries()) {
       if (nodeIds.has(node.id)) {
         ctx.addIssue({
@@ -58,7 +94,7 @@ export const BoardState = z
       if (node.zoneId !== null && !zoneIds.has(node.zoneId)) {
         ctx.addIssue({ code: 'custom', path: ['nodes', index, 'zoneId'], message: 'Unknown zone' });
       }
-      const asset = node.kind === 'image' ? node.asset : node.kind === 'link' ? node.favicon : null;
+      const asset = referencedAsset(node);
       if (asset) {
         const ext = assets.get(asset.id);
         if (ext !== undefined && ext !== asset.ext) {

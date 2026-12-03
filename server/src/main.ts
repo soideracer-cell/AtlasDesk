@@ -1,20 +1,29 @@
 import { randomBytes } from 'node:crypto';
-import { access } from 'node:fs/promises';
+import { access, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DEFAULT_API_PORT, DEV_UI_PORT, LOOPBACK_HOST } from '@atlasdesk/shared';
 import { buildApp } from './app.js';
+import { listenForMcp } from './mcp/connection.js';
+import { RasterSlots } from './media/raster.js';
 import { BoardStore } from './storage/board-store.js';
+import { DESKTOP_CONNECTION_FILE, LOCK_NAME } from './storage/directory-lock.js';
+import { allowFileImports } from './storage/import-directory.js';
 import { privateDataDirectory } from './storage/paths.js';
+import { revealWindowsFile, windowsProxyFor } from './windows/desktop.js';
 
 async function main() {
   const { values } = parseArgs({
     options: {
       port: { type: 'string', default: String(DEFAULT_API_PORT) },
       dev: { type: 'boolean', default: false },
+      desktop: { type: 'boolean', default: false },
       'data-dir': { type: 'string' },
+      'import-root': { type: 'string' },
       init: { type: 'boolean', default: false },
       'enable-link-preview': { type: 'boolean', default: false },
+      'disable-auto-link-preview': { type: 'boolean', default: false },
     },
   });
 
@@ -42,31 +51,83 @@ async function main() {
     dataDirectory,
     staticRoot ? [workspace, staticRoot] : [workspace],
   );
+  const importDirectory =
+    values['import-root'] === undefined
+      ? undefined
+      : await allowFileImports(values['import-root'], privateDirectory);
   const store = await BoardStore.open(privateDirectory, { init: values.init });
+  const slots = new RasterSlots();
   const uiToken = randomBytes(32).toString('base64url');
-  const agentToken = randomBytes(32).toString('base64url');
+  const desktopKey =
+    values.desktop && !values.dev ? randomBytes(32).toString('base64url') : undefined;
+  const launcher = fileURLToPath(
+    new URL(values.dev ? './mcp/main.ts' : './mcp/main.js', import.meta.url),
+  );
   const app = buildApp({
     allowedHosts,
     staticRoot,
     store,
+    slots,
     uiToken,
-    agentToken,
-    preview: { enabled: values['enable-link-preview'] },
+    desktopKey,
+    autoPreview: !values['disable-auto-link-preview'],
+    agentSetup: {
+      name: `atlasdesk-${store.read().boardId.replaceAll('-', '').slice(0, 12)}`,
+      command: process.execPath,
+      args: [
+        ...(values.dev ? ['--import', import.meta.resolve('tsx')] : []),
+        launcher,
+        '--data-dir',
+        privateDirectory,
+      ],
+      fileImportEnabled: importDirectory !== undefined,
+    },
+    preview: {
+      enabled: values['enable-link-preview'],
+      proxyFor: process.platform === 'win32' ? windowsProxyFor : undefined,
+    },
+    revealFile: process.platform === 'win32' ? revealWindowsFile : undefined,
   });
+  const closeMcp = await listenForMcp(privateDirectory, store, importDirectory, slots).catch(
+    async (error: unknown) => {
+      await app.close();
+      throw error;
+    },
+  );
+  const stop = async () => {
+    try {
+      await closeMcp();
+    } finally {
+      await app.close();
+    }
+  };
   const address = await app.listen({ host: LOOPBACK_HOST, port }).catch(async (error: unknown) => {
-    await app.close();
+    await stop();
     throw error;
   });
-  const stop = () => {
-    void app.close().catch(reportError);
+  if (desktopKey) {
+    await writeFile(
+      join(privateDirectory, LOCK_NAME, DESKTOP_CONNECTION_FILE),
+      `${address}\n${desktopKey}\n`,
+      {
+        flag: 'wx',
+        mode: 0o600,
+      },
+    ).catch(async (error: unknown) => {
+      await stop();
+      throw error;
+    });
+  }
+  let stopping: Promise<void> | undefined;
+  const onSignal = () => {
+    stopping ??= stop().catch(reportError);
   };
 
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
   console.log(`AtlasDesk listening at ${address}`);
   // Only the interactive startup terminal receives the credentials.
   console.log(`UI token: ${uiToken}`);
-  console.log(`Agent token: ${agentToken}`);
 }
 
 function reportError(error: unknown) {

@@ -1,4 +1,4 @@
-import type { MarkdownNode } from '@atlasdesk/shared';
+import { markdownFileName, type MarkdownNode } from '@atlasdesk/shared';
 import { memo, useEffect, useState } from 'react';
 import type { BoardActions } from '../api/use-board.js';
 import { MarkdownPreview } from './MarkdownPreview.js';
@@ -9,10 +9,12 @@ export const MarkdownCard = memo(function MarkdownCard({
   node,
   load,
   edit,
+  exportNote,
 }: {
   node: MarkdownNode;
   load: BoardActions['loadMarkdown'];
   edit: (node: MarkdownNode) => void;
+  exportNote: (id: string) => void;
 }) {
   const [result, setResult] = useState<LoadResult | null>(null);
   const { id, contentId } = node;
@@ -35,7 +37,12 @@ export const MarkdownCard = memo(function MarkdownCard({
   return (
     <>
       <div className="note-card-heading">
-        <span>Markdown</span>
+        <span className="managed-file-name" title={markdownFileName(node)}>
+          {markdownFileName(node)}
+        </span>
+        <button type="button" onClick={() => exportNote(node.id)}>
+          导出 MD
+        </button>
         <button type="button" onClick={() => edit(node)}>
           编辑
         </button>

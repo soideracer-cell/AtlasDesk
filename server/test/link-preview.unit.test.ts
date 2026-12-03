@@ -49,6 +49,9 @@ it('does not resolve or dial disabled previews, local names or private literals'
     'https://example.com:8443/',
   ]) {
     await expect(preview.scan(url)).resolves.toEqual({ outcome: 'unavailable' });
+    await expect(
+      new LinkPreview({ resolve, transport }, new RasterSlots()).scan(url, true),
+    ).resolves.toEqual({ outcome: 'unavailable' });
   }
   expect(resolve).not.toHaveBeenCalled();
   expect(transport).not.toHaveBeenCalled();
@@ -98,6 +101,7 @@ it('allows only two redirects for the whole preview and checks icon origin', asy
     'https://example.com/',
     'https://example.com/middle',
     'https://example.com/final',
+    'https://assets.example.com/foreign.png',
     'https://example.com/favicon.ico',
   ]);
 });
@@ -126,7 +130,7 @@ it('discards an off-origin icon redirect and can still use the same-origin fallb
   ]);
 });
 
-it('rejects compressed and oversize chunked responses before using metadata', async () => {
+it('rejects compressed responses and stops reading HTML with no metadata at the byte cap', async () => {
   const close = vi.fn();
   const resolve = async () => [publicFixtureIp];
   const compressed: PreviewTransport = async () =>
@@ -136,20 +140,51 @@ it('rejects compressed and oversize chunked responses before using metadata', as
       'https://example.com',
     ),
   ).resolves.toEqual({ outcome: 'unavailable' });
-  const oversized: PreviewTransport = async () => ({
-    status: 200,
-    headers: { 'content-type': 'text/html' },
-    close,
-    body: (async function* () {
-      yield Buffer.alloc(160 * 1024);
-      yield Buffer.alloc(110 * 1024);
-    })(),
-  });
+  const oversized: PreviewTransport = async ({ url }) =>
+    url.pathname === '/'
+      ? {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+          close,
+          body: (async function* () {
+            yield Buffer.alloc(160 * 1024);
+            yield Buffer.alloc(110 * 1024);
+          })(),
+        }
+      : previewResponse(404, {});
   await expect(
     new LinkPreview({ enabled: true, resolve, transport: oversized }, new RasterSlots()).scan(
       'https://example.com',
     ),
   ).resolves.toEqual({ outcome: 'unavailable' });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('keeps metadata at the start of large HTML and closes the response before the rest of the body', async () => {
+  const close = vi.fn();
+  const lateBody = vi.fn();
+  const transport: PreviewTransport = async ({ url }) => {
+    if (url.pathname !== '/') return previewResponse(404, {});
+    return {
+      status: 200,
+      headers: { 'content-type': 'text/html', 'content-length': '1234567' },
+      close,
+      body: (async function* () {
+        yield Buffer.from('<title>Large page</title>');
+        yield Buffer.alloc(256 * 1024, 32);
+        lateBody();
+      })(),
+    };
+  };
+  const preview = new LinkPreview(
+    { resolve: async () => [publicFixtureIp], transport },
+    new RasterSlots(),
+  );
+  await expect(preview.scan('https://example.com', true)).resolves.toEqual({
+    outcome: 'available',
+    title: 'Large page',
+  });
+  expect(lateBody).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();
 });
 

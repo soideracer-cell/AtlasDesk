@@ -17,7 +17,6 @@ describe('GET /api/v1/health', () => {
       allowedHosts: [apiHost, devHost],
       store,
       uiToken: 'test-ui-token',
-      agentToken: 'test-agent-token',
     });
   });
   afterAll(async () => {

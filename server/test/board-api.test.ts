@@ -8,7 +8,7 @@ import { demoNodeId, demoNote, temporaryBoard } from '../../tests/fixtures/tempo
 const host = '127.0.0.1:47321';
 const headers = { host, authorization: 'Bearer test-ui-token' };
 const boardUrl = '/api/v1/board';
-const arrangeUrl = '/api/v1/batch-arrange';
+const arrangeUrl = '/api/v1/board/layout';
 const move = { nodeId: demoNodeId, x: 270, y: -65 };
 
 describe('local board API', () => {
@@ -21,7 +21,6 @@ describe('local board API', () => {
       allowedHosts: [host],
       store: await BoardStore.open(directory.root),
       uiToken: 'test-ui-token',
-      agentToken: 'test-agent-token',
     });
   });
 

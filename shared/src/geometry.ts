@@ -14,6 +14,14 @@ export interface Camera {
 }
 
 export const MAX_AXIS = 1_000_000;
+export const GRID_SIZE = 32;
+
+export function snapToGrid({ x, y }: Point): Point {
+  return {
+    x: Math.round(x / GRID_SIZE) * GRID_SIZE || 0,
+    y: Math.round(y / GRID_SIZE) * GRID_SIZE || 0,
+  };
+}
 
 export function screenToWorld(screen: Point, { offset, zoom }: Camera): Point {
   return { x: (screen.x - offset.x) / zoom, y: (screen.y - offset.y) / zoom };

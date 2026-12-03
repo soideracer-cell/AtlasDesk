@@ -3,7 +3,7 @@ import sharp from 'sharp';
 
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const JPG_MAGIC = Buffer.from([255, 216, 255]);
-export const MAX_ICON_BYTES = 128 * 1024;
+export const MAX_ICON_BYTES = 256 * 1024;
 
 export interface Raster {
   ext: AssetRef['ext'];
@@ -100,6 +100,16 @@ export async function normalizeRaster(bytes: Buffer, icon = false): Promise<Rast
   if (normalized.length > MAX_IMAGE_BYTES)
     throw new RasterError('PAYLOAD_TOO_LARGE', 'Normalized image exceeds byte limit');
   return { bytes: normalized, ext: icon ? 'png' : ext };
+}
+
+export async function makeImageThumbnail(bytes: Buffer) {
+  const { data, info } = await sharp(bytes, { failOn: 'warning', limitInputPixels: 16_000_000 })
+    .resize({ width: 768, height: 768, fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#f2f2f2' })
+    .jpeg({ quality: 82 })
+    .timeout({ seconds: 2 })
+    .toBuffer({ resolveWithObject: true });
+  return { bytes: data, width: info.width, height: info.height };
 }
 
 export class RasterSlots {

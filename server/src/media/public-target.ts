@@ -82,12 +82,7 @@ export interface PinnedTarget {
   address: string;
 }
 
-export async function pinPublicTarget(
-  url: URL,
-  signal: AbortSignal,
-  resolve: ResolveAddresses,
-): Promise<PinnedTarget> {
-  signal.throwIfAborted();
+export function previewHostname(url: URL) {
   if (!parseCardUrl(url.href)) throw new Error('Unsupported preview URL');
   const hostname = url.hostname
     .replace(/^\[|\]$/g, '')
@@ -95,15 +90,28 @@ export async function pinPublicTarget(
     .toLowerCase();
   const literal = isIP(hostname);
   if (
-    !literal &&
-    (!hostname.includes('.') ||
-      /(?:^|\.)(?:localhost|local|localdomain|internal|home\.arpa|onion|invalid|test|example)$/.test(
-        hostname,
-      ))
+    literal
+      ? !publicAddress(hostname)
+      : !hostname.includes('.') ||
+        /(?:^|\.)(?:localhost|local|localdomain|internal|home\.arpa|onion|invalid|test|example)$/.test(
+          hostname,
+        )
   ) {
     throw new Error('Preview hostname is local or reserved');
   }
-  const addresses = (literal ? [hostname] : await resolve(hostname, signal)).map(publicAddress);
+  return hostname;
+}
+
+export async function pinPublicTarget(
+  url: URL,
+  signal: AbortSignal,
+  resolve: ResolveAddresses,
+): Promise<PinnedTarget> {
+  signal.throwIfAborted();
+  const hostname = previewHostname(url);
+  const addresses = (isIP(hostname) ? [hostname] : await resolve(hostname, signal)).map(
+    publicAddress,
+  );
   signal.throwIfAborted();
   const address = addresses[0];
   if (!address || addresses.some((value) => !value))

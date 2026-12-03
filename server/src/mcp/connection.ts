@@ -1,0 +1,97 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
+import { createServer, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import type { RasterSlots } from '../media/raster.js';
+import type { BoardStore } from '../storage/board-store.js';
+import { LOCK_NAME, MCP_CONNECTION_FILE } from '../storage/directory-lock.js';
+import type { ImportDirectory } from '../storage/import-directory.js';
+import { checkedFile } from '../storage/paths.js';
+import { createBoardMcp } from './tools.js';
+
+const Connection = z.strictObject({
+  endpoint: z.string().regex(/^[0-9a-f]{32}$/),
+  capability: z.string().regex(/^[0-9a-f]{64}$/),
+});
+const capabilityBytes = 32;
+
+export function endpointPath(id: string) {
+  return process.platform === 'win32'
+    ? `\\\\.\\pipe\\atlasdesk-${id}`
+    : join(tmpdir(), `atlasdesk-${id}.sock`);
+}
+
+export async function readConnection(dataDirectory: string) {
+  const root = await realpath(dataDirectory);
+  const lock = join(root, LOCK_NAME);
+  if (!(await lstat(lock)).isDirectory()) throw new Error('Invalid board lock');
+  const path = await checkedFile(root, lock, MCP_CONNECTION_FILE);
+  if ((await lstat(path)).size > 512) throw new Error('Invalid MCP discovery file');
+  return Connection.parse(JSON.parse(await readFile(path, 'utf8')));
+}
+
+export async function listenForMcp(
+  root: string,
+  store: BoardStore,
+  importDirectory?: ImportDirectory,
+  rasterSlots?: RasterSlots,
+) {
+  const connection = {
+    endpoint: randomBytes(16).toString('hex'),
+    capability: randomBytes(capabilityBytes).toString('hex'),
+  };
+  const capability = Buffer.from(connection.capability, 'hex');
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.setTimeout(3000, () => socket.destroy());
+    const authenticate = () => {
+      const presented = socket.read(capabilityBytes) as Buffer | null;
+      if (!presented) return;
+      socket.off('readable', authenticate);
+      if (!timingSafeEqual(presented, capability)) {
+        socket.destroy();
+        return;
+      }
+      socket.setTimeout(0);
+      const mcp = createBoardMcp(store, importDirectory, rasterSlots);
+      const transport = new StdioServerTransport(socket, socket, {
+        maxBufferSize: 2 * 1024 * 1024,
+      });
+      socket.once('close', () => void mcp.close().catch(() => undefined));
+      void mcp.connect(transport).then(
+        () => socket.resume(),
+        () => socket.destroy(),
+      );
+    };
+    socket.on('readable', authenticate);
+  });
+  server.maxConnections = 16;
+  const close = () =>
+    new Promise<void>((resolve, reject) => {
+      for (const socket of sockets) socket.destroy();
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(endpointPath(connection.endpoint), () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  try {
+    await writeFile(join(root, LOCK_NAME, MCP_CONNECTION_FILE), JSON.stringify(connection), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return close;
+}

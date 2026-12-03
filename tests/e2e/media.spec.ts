@@ -137,13 +137,7 @@ test('keeps a clickable local badge with browser egress denied and remote metada
   });
   await page.goto(app.origin);
   await connect(page, app.token);
-  const preview = page.waitForResponse((response) => response.url().endsWith('/refresh-preview'));
   await pasteUrl(page, 'https://example.com/atlasdesk#offline');
-  expect(await (await preview).json()).toMatchObject({
-    revision: 1,
-    outcome: 'disabled',
-    changed: false,
-  });
   const card = page.getByRole('article', { name: '网站卡片' });
   await expect(card.getByRole('link', { name: 'example.com' })).toHaveAttribute(
     'href',
@@ -157,7 +151,7 @@ test('keeps a clickable local badge with browser egress denied and remote metada
   await expect(card.getByRole('link', { name: 'example.com' })).toBeVisible();
 });
 
-test('renders fetched metadata and keeps it available through a simulated external DNS outage', async ({
+test('automatically fetches pasted link metadata and preserves it through an outage', async ({
   page,
 }) => {
   const folder = await temporaryBoard();
@@ -169,11 +163,10 @@ test('renders fetched metadata and keeps it available through a simulated extern
   const app = buildApp({
     allowedHosts: [host],
     uiToken: token,
-    agentToken: 'playwright-media-e2e-agent',
     staticRoot: fileURLToPath(new URL('../../frontend/dist/', import.meta.url)),
     store: await BoardStore.open(folder.root),
+    autoPreview: true,
     preview: {
-      enabled: true,
       resolve: async () => {
         if (offline) throw new Error('External DNS is unavailable');
         return ['93.184.216.34'];
@@ -185,7 +178,9 @@ test('renders fetched metadata and keeps it available through a simulated extern
         return previewResponse(
           200,
           { 'content-type': 'text/html' },
-          Buffer.from('<title>示例网页标题</title><link rel="icon" href="/icon.png">'),
+          Buffer.from(
+            '<title>示例网页标题</title><meta property="og:description" content="示例网页的公开简介。"><link rel="icon" href="/icon.png">',
+          ),
         );
       },
     },
@@ -198,12 +193,9 @@ test('renders fetched metadata and keeps it available through a simulated extern
     });
     await page.goto(origin);
     await connect(page, token);
-    const firstPreview = page.waitForResponse((response) =>
-      response.url().endsWith('/refresh-preview'),
-    );
     await pasteUrl(page, 'https://example.com/ready');
-    expect(await (await firstPreview).json()).toMatchObject({ revision: 2, outcome: 'updated' });
     const cached = page.getByRole('article', { name: '示例网页标题' });
+    await expect(cached.getByText('示例网页的公开简介。')).toBeVisible();
     await expect(cached.getByRole('link', { name: '示例网页标题' })).toHaveAttribute(
       'href',
       'https://example.com/ready',
@@ -225,21 +217,36 @@ test('renders fetched metadata and keeps it available through a simulated extern
     });
     await expect(page.getByText('无法获取网页预览，链接仍可使用。')).toBeVisible();
     await expect(cached.locator('img')).toBeVisible();
+    await expect(cached.getByText('示例网页的公开简介。')).toBeVisible();
 
-    const newPreview = page.waitForResponse((response) =>
-      response.url().endsWith('/refresh-preview'),
-    );
     await pasteUrl(page, 'https://example.org/still-available');
-    expect(await (await newPreview).json()).toMatchObject({
-      revision: 3,
-      outcome: 'unavailable',
-      changed: false,
-    });
     await expect(page.getByRole('link', { name: 'example.org' })).toHaveAttribute(
       'href',
       'https://example.org/still-available',
     );
     expect(outbound).toBe(2);
+    await page.getByRole('region', { name: '画布' }).hover({ position: { x: 500, y: 250 } });
+    await page.mouse.wheel(0, 900);
+    await expect(cached).toHaveAttribute('data-simple', 'true');
+    await expect(cached.locator('.canvas-link-mark img')).toBeVisible();
+    const fallback = page.getByRole('article', { name: '网站卡片' });
+    await expect(fallback.locator('.canvas-link-mark')).toHaveText('E');
+
+    await app.close();
+    const reopened = await startBoard(folder.root, { offline: true });
+    try {
+      await page.unroute('**/*');
+      await page.route('**/*', async (route) => {
+        if (new URL(route.request().url()).origin === reopened.origin) await route.continue();
+        else await route.abort();
+      });
+      await page.goto(reopened.origin);
+      await connect(page, reopened.token);
+      await expect(cached.getByText('示例网页的公开简介。')).toBeVisible();
+      await expect(cached.locator('img')).toHaveAttribute('src', /^blob:/);
+    } finally {
+      await reopened.stop();
+    }
   } finally {
     await app.close();
     await folder.dispose();

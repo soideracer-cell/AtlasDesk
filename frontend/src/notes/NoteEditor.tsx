@@ -130,6 +130,7 @@ export function NoteEditor({
         <h2 id="note-editor-title">
           {target.kind === 'create' ? '新建 Markdown 便签' : '编辑 Markdown 便签'}
         </h2>
+        {target.kind === 'edit' && target.node.name && <p>{target.node.name}</p>}
         {draft === null ? (
           <p role="status">{loadError ?? '正在读取原文'}</p>
         ) : (

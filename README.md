@@ -1,8 +1,16 @@
 # AtlasDesk
 
-AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。MVP 支持画布平移缩放、Markdown 便签、本地图片、离线链接卡片，以及 Agent 批量分组和重排。
+AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支持画布平移缩放、Markdown 便签、本地图片和离线链接卡片。Agent 可通过本机 MCP 批量导入便签、图片、网页和附件，再按内容分组整理。
 
 [v0.1.0 发布说明](docs/RELEASE_v0.1.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
+
+## Windows 便携版
+
+将 Windows x64 交付包解压到可写目录，双击 `app/AtlasDesk.exe`。程序会在默认浏览器中直接登录画布。内置 Node.js 和生产依赖。使用画布时请保留启动窗口，退出可在窗口中按 `Ctrl+C`。
+
+带 `portable.flag` 的应用首次启动时，会在应用目录旁创建 `AtlasDesk-Data/`。`Board/` 存放画布及附件，`Inbox/` 用于待导入文件。换电脑时，退出 AtlasDesk，再将应用目录和 `AtlasDesk-Data/` 一起复制。若使用 Agent，在新电脑打开画布后点击「连接 Agent」，获取当前路径的 MCP 配置。标准 Windows 包使用 `%LOCALAPPDATA%\AtlasDesk\Board` 和 `%LOCALAPPDATA%\AtlasDesk\Inbox`。
+
+维护者可在 Windows x64 上用 Node.js 24、pnpm 和 PowerShell 7 运行 `pwsh -File scripts/package-windows.ps1 -Portable` 重新生成便携应用 ZIP 和 SHA-256 校验文件。省略 `-Portable` 可生成标准包。构建时获取随包分发的 Node.js 许可证，打包后的程序可离线启动。
 
 ## 本地启动
 
@@ -29,55 +37,74 @@ pnpm start --data-dir $atlasData --init
 
 ## Markdown 便签
 
+- 从资源管理器拖入 UTF-8 `.md` 或 `.markdown` 文件，会把内容复制到画布的 `notes/` 目录并创建可编辑便签。卡片会显示原文件名。修改便签会保存到画布副本。
+- 点击卡片上的「导出 MD」会将当前已保存的内容写到画布数据目录的 `exports/`。同名时会自动加编号。Windows 便携版的默认位置是 `AtlasDesk-Data/Board/exports/`。
+
 - 点击「新建便签」，输入后可查看实时预览。点「保存便签」才会提交。双击画布上的便签可重新编辑，也可用便签上的「编辑」按钮进入。
 - 如果另一个窗口先保存，AtlasDesk 会保留草稿。可选择「查看最新原文」后确认再次保存，也可复制草稿或放弃编辑。
 - 每次内容变化都会生成新的 UTF-8 `.md`，单份上限为 128 KiB。删除便签只移除画布引用，旧版原文仍留在 `notes/`，可供备份恢复使用。
 
 ## 图片与链接卡片
 
+- 图片卡片显示文件名，可删除或导出。导出会将画布中保存的图片副本写到同一个 `exports/` 目录。
+- 点「网格对齐」可让手动放置和拖拽按 32 个画布单位吸附。缩远时，网页卡片仍显示缓存的图标或站点首字母。
+
 - 点一下画布后按 `Ctrl+V` 粘贴系统剪贴板里的图片，或把文件拖放到画布。每次操作导入一张静态 PNG、JPEG 或 WebP，输入上限为 10 MiB 和 1,600 万像素。AtlasDesk 解码并重编码后写入 `assets/`，图片随画布重新打开。
-- 粘贴一个 HTTP(S) 网址即可创建域名徽章。徽章可以离线创建、移动和保存。点击链接会在浏览器打开原网页。
-- 网页标题和图标抓取默认关闭。使用 `pnpm start --data-dir $atlasDemo --enable-link-preview` 可在当前服务进程开启，之后粘贴网址会尝试抓取，也可点击卡片上的「刷新预览」。访问地址会发给目标网站。抓取只连接通过公共地址校验的目标，并在短超时后保留已有预览和链接。支持网站提供的静态 PNG、JPEG 或 WebP 图标。
+- 粘贴一个 HTTP(S) 网址即可创建可点击、可离线保存的网址卡片。点击卡片标题会在浏览器打开原网页。
+- 粘贴网址和通过 Agent 添加都会立即建卡，并在后台获取公开的标题、简介和图标。没有可用图标时显示站点首字母。断网时可使用链接及已保存的预览，卡片按钮可以手动重试。
+- Windows 版预览自动使用 Windows 为该网址选出的 HTTP(S) 代理。经代理预览时，站点域名通过代理交给 Google Public DNS 的 HTTPS 解析接口，画布文件和网页路径不发送给解析器。
+- 网页和文件附件卡片可通过「删除」从画布移除。文件卡片上的「在资源管理器中显示」会选中画布储存的本机副本。删除卡片会保留附件数据，以便恢复画布备份。
 
-## Agent API
+## 连接 MCP Agent
 
-保持 AtlasDesk 和浏览器画布运行，在另一个 PowerShell 7 窗口执行以下示例。使用启动终端显示的 `Agent token`，它可调用 `GET /api/v1/snapshot` 和 `POST /api/v1/batch-arrange`。Markdown 原文、图片和普通编辑接口需要 `UI token`。两个凭据每次重启都会重新生成。
+AtlasDesk 通过本机 MCP `stdio` 接入 Agent。连接画布后，点右上角「连接 Agent」→「复制给 Agent」，把指令粘贴到同一台电脑上的 Agent 对话。指令已带上启动程序和画布路径，Agent 有权限时可以替你注册，并调用 `snapshot` 验证连接。保持 AtlasDesk 运行。如果客户端需要重新载入 MCP，按提示重启客户端或开启新会话。Codex 的注册命令和重启方式见 [Codex MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)。
+
+如果 Agent 无法替你注册，可从同一个窗口切到「MCP 配置」并复制 JSON，按客户端要求添加一个本机 `stdio` 服务器。连接指令和 JSON 均省略运行凭据。
+
+把需要批量导入的文件放进专用目录，用 `--import-root` 授权 AtlasDesk 列出并复制该目录中的文件。只整理画布或导入网页时可以省略该参数。连接窗口会显示文件导入是否启用。
 
 ```powershell
-$atlasApi = 'http://127.0.0.1:47321/api/v1'
-$atlasAgentHeaders = @{ Authorization = 'Bearer ' + (Read-Host 'Agent token' -MaskInput) }
-$atlasSnapshot = Invoke-RestMethod "$atlasApi/snapshot" -Headers $atlasAgentHeaders
-$atlasSnapshot.markdownSummaries | Format-Table nodeId, text
+$atlasData = Join-Path $env:LOCALAPPDATA 'AtlasDesk\Board'
+$atlasInbox = Join-Path $env:LOCALAPPDATA 'AtlasDesk\Inbox'
+New-Item -ItemType Directory -Path $atlasInbox -Force | Out-Null
+pnpm start --data-dir $atlasData --import-root $atlasInbox
+```
 
-$atlasNode = $atlasSnapshot.board.nodes | Select-Object -First 1
-if (-not $atlasNode) { throw '请先在画布上创建一个节点。' }
-$atlasZoneId = [guid]::NewGuid().ToString()
-$atlasBatch = @{
-  expectedRevision = $atlasSnapshot.board.revision
-  zoneOps = @(@{
-    op = 'upsert'
-    zone = @{ id = $atlasZoneId; title = '本周待办'; x = 480; y = 130; width = 530; height = 350 }
-  })
-  moves = @(@{ nodeId = $atlasNode.id; x = 520; y = 180; zoneId = $atlasZoneId })
-} | ConvertTo-Json -Depth 6 -Compress
+全新画布首次启动需加 `--init`。以下是使用 `mcpServers` 格式的客户端配置示例。设置实际的项目绝对路径和与启动命令一致的画布目录。如果客户端找不到 `node`，可填写 `node.exe` 的绝对路径。
 
-$atlasResult = Invoke-RestMethod "$atlasApi/batch-arrange" -Method Post `
-  -Headers $atlasAgentHeaders -ContentType 'application/json; charset=utf-8' -Body $atlasBatch `
-  -SkipHttpErrorCheck -StatusCodeVariable atlasStatus
-if ($atlasStatus -eq 409) {
-  $atlasLatest = Invoke-RestMethod "$atlasApi/snapshot" -Headers $atlasAgentHeaders
-  $atlasLatest.board.nodes | Select-Object id, x, y, zoneId | Format-Table
-  Write-Output "画布已更新至 revision $($atlasLatest.board.revision)，请重新计算布局后提交。"
-} elseif ($atlasStatus -eq 200) {
-  $atlasResult
-} else {
-  throw ($atlasResult.error | ConvertTo-Json -Compress)
+```json
+{
+  "mcpServers": {
+    "atlasdesk": {
+      "command": "node",
+      "args": [
+        "C:\\Projects\\AtlasDesk\\server\\dist\\mcp\\main.js",
+        "--data-dir",
+        "C:\\Users\\you\\AppData\\Local\\AtlasDesk\\Board"
+      ]
+    }
+  }
 }
 ```
 
-批次使用绝对 World 坐标。`upsert` 接收完整 Zone，可一次创建多个 Zone 并移动节点。省略移动指令的 `zoneId` 时保留分组，传 `null` 可移出分组。删除含成员的 Zone 时，将 `{ "op": "delete", "zoneId": "..." }` 和成员的转组或移出指令放进同一批次。成功后前台画布自动更新。启用系统的减少动态效果选项时，节点直接归位。
+连接后，可以给 Agent 以下指令。
 
-如果要复验持久化，重启后使用新 `Agent token` 再获取 Snapshot，核对 `board.revision`、`board.zones` 和目标节点的坐标与 `zoneId`。请求超时或断开时，先读 Snapshot 确认提交结果。
+> 导入 AtlasDesk 收件目录里的 Markdown 和图片。读便签原文、查看图片预览，按主题创建 Zone，把相关资料摆在一起。
+
+| MCP 工具            | 用法                                                                                                                                                                                                  |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_import_files` | 传 `{}` 列出收件目录，传 `{ "directory": "子目录" }` 查看下一级。收到 `nextAfter` 时用 `after` 取下一页。返回相对路径与文件字节数。                                                                   |
+| `snapshot`          | 传 `{}` 获取 `board.revision`、节点、Zone 和 Markdown 摘要。已导入附件提供文件名和大小供整理。                                                                                                        |
+| `import_items`      | 传 `expectedRevision` 和 `items`。网址项为 `{ "kind": "link", "url": "https://example.org/" }`，可附 `title`。文件项为 `{ "kind": "file", "path": "子目录/示例.pdf" }`。返回新 revision 和新节点 ID。 |
+| `read_markdown`     | 传 `{ "nodeId": "便签的 UUID" }`，读取保存后的 UTF-8 原文、文件名和内容版本。                                                                                                                         |
+| `read_image`        | 传 `{ "nodeId": "图片节点的 UUID" }`，以 MCP 图像结果返回最大 768×768 的 JPEG 预览和原文件名，适合按画面内容分类。                                                                                    |
+| `batch_arrange`     | 用 `expectedRevision`、`zoneOps` 和 `moves` 提交。Zone 用 UUIDv4。坐标为绝对 World 坐标。省略 `zoneId` 可保留分组，传 `null` 可移出。                                                                 |
+
+UTF-8 `.md` 和 `.markdown` 会成为可编辑便签。静态 PNG、JPEG 和 WebP 会成为可预览图片，其他类型成为普通附件。都保留原文件名，收件目录原件保持原位。每批最多 200 项，文件总量最多 100 MiB，Markdown 单个最多 128 KiB，图片最多 10 MiB，附件最多 25 MiB。MCP 的内容读取限定在画布节点。信任当前桌面账户下配置的 MCP 客户端，并使用仅供该账户访问的画布数据目录。
+
+URL 导入可离线完成。成功获取的网页标题、简介和图标保存在画布数据目录，重新打开画布或重启直接读回。需要更新时可点「刷新预览」。后台保存预览时可能提高画布 revision。
+
+导入和整理各自整批提交。遇到 `REVISION_CONFLICT`，先调用 `snapshot` 读最新状态再重新规划。若提交超时，也先查看快照，确认这一批是否已添加，以免重复。页面打开时会自动同步，已存在节点换位时平滑移动。重启 AtlasDesk 后，在客户端重新连接 MCP，即可读取保存后的画布。
 
 ## 本地数据与恢复
 

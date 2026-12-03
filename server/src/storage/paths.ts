@@ -64,7 +64,7 @@ export async function privateDataDirectory(directory: string, publicRoots: reado
   return target;
 }
 
-export function checkedDirectory(root: string, name: 'notes' | 'assets') {
+export function checkedDirectory(root: string, name: 'notes' | 'assets' | 'exports') {
   return checkedPath(root, join(root, name), 'directory');
 }
 

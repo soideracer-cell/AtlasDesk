@@ -39,13 +39,13 @@ test('pans, anchors zoom, saves one scaled drag, and reopens after a process cra
 
   let writes = 0;
   page.on('request', (entry) => {
-    if (entry.url().endsWith('/batch-arrange')) writes++;
+    if (entry.url().endsWith('/board/layout')) writes++;
   });
   await page.mouse.down();
   await page.mouse.move(gripX + 100, gripY + 50, { steps: 8 });
   await expect.poll(async () => (await node.boundingBox())?.x).toBeCloseTo(zoomed.x + 100, 0);
   expect(writes).toBe(0);
-  const write = page.waitForResponse((response) => response.url().endsWith('/batch-arrange'));
+  const write = page.waitForResponse((response) => response.url().endsWith('/board/layout'));
   await page.mouse.up();
   expect(await (await write).json()).toEqual({ revision: 1, changed: true });
   expect(writes).toBe(1);
@@ -88,7 +88,7 @@ test('retains a conflicting drag and retries only when requested', async ({
   const box = (await node.boundingBox())!;
   await page.mouse.move(box.x + 25, box.y + 25);
   await page.mouse.down();
-  const competing = await request.post(`${origin}/api/v1/batch-arrange`, {
+  const competing = await request.post(`${origin}/api/v1/board/layout`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { expectedRevision: 0, zoneOps: [], moves: [{ nodeId: demoNodeId, x: 470, y: 160 }] },
   });
@@ -97,7 +97,7 @@ test('retains a conflicting drag and retries only when requested', async ({
   await page.mouse.up();
   await expect(page.getByText('画布已被其他窗口更新，拖拽位置仍保留。')).toBeVisible();
   expect((await node.boundingBox())?.x).toBeCloseTo(box.x + 90, 0);
-  const retry = page.waitForResponse((response) => response.url().endsWith('/batch-arrange'));
+  const retry = page.waitForResponse((response) => response.url().endsWith('/board/layout'));
   await page.getByRole('button', { name: '按当前位置重试' }).click();
   expect(await (await retry).json()).toEqual({ revision: 2, changed: true });
   await expect(page.getByRole('button', { name: '按当前位置重试' })).toHaveCount(0);
@@ -112,7 +112,7 @@ test('starts a separate recovery copy from the backup after rejecting a damaged 
   fixtureBoard,
 }) => {
   const { app, root } = fixtureBoard;
-  const changed = await request.post(`${app.origin}/api/v1/batch-arrange`, {
+  const changed = await request.post(`${app.origin}/api/v1/board/layout`, {
     headers: { Authorization: `Bearer ${app.token}` },
     data: { expectedRevision: 0, zoneOps: [], moves: [{ nodeId: demoNodeId, x: 490, y: -200 }] },
   });

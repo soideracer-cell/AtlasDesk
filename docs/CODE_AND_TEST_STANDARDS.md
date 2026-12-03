@@ -34,9 +34,9 @@
 | 多文件写入失败和重启 | 在追加内容前、追加完成后和替换主文件前注入失败。主画布仍引用旧内容。针对替换后的异常，验证 `COMMIT_UNCERTAIN`、冻结写入、读取重新校验和重启恢复。Windows 上实测文件占用与重命名失败，验证目标未被删除。 |
 | 损坏与恢复 | 错误版本、截断 JSON、缺失引用、异常终止后的遗留锁触发明确故障。正常退出释放锁。可从含合法备份的副本读回上一版，不自动覆盖主文件。 |
 | 路径穿越和文件类型 | 对编码的非 UUID、Windows 分隔符、驱动器路径，验证请求被拒绝且数据根外带标记的文件未受影响。真实符号链接、junction、硬链接及非常规文件触发拒绝。平台确实无法创建的夹具注明原因，并在可创建的 CI runner 上执行对应覆盖。 |
-| HTTP 与本机授权 | 覆盖 Host、Origin、缺失或过期 token、Agent 越权、错误 JSON、未知参数和类型。验证 `/board` 的 `200`、ETag 和 `304` 空响应体，`304` 同样需要鉴权。图片类型、大小、坏数据、超像素限制与 MIME 回包可观察。 |
+| 浏览器 HTTP 与本机授权 | 覆盖 Host、Origin、缺失或过期 UI token、旧 Agent 路由移除、错误 JSON、未知参数和类型。验证 `/board` 的 `200`、ETag 和 `304` 空响应体，`304` 同样需要鉴权。图片及附件响应断言类型、大小和下载头。 |
 | 预览成功、关停与超时 | 关闭开关时零出站连接，离线和超时只留下可点徽章。检查公开目标允许建立经过地址固定的连接，内部目标、禁止重定向和不符合策略的图标在连接前拒绝。用注入的时钟或受控响应覆盖慢 DNS、慢正文、字节上限，以及抓取中途画布被改动时拒绝覆盖。 |
-| Agent Snapshot 与 Batch Arrange | Snapshot 包含摘要，隐去原文、绝对路径与二进制。读取途中并发保存时，摘要和画布来自所捕获的同一版本。Batch 全量生效且 revision 只加一次，失败时清单与 ETag 均无变化。涵盖 UI 写入与 Agent 批次冲突。 |
+| Agent MCP 快照、导入与整理 | 验证快照隐藏原文、绝对路径与二进制，摘要与画布来自同一版本。验证授权目录列表分页、拒绝目录越界与链接、文件上限及整批失败保留原清单。整理批次一次发布，覆盖 UI 写入与 MCP 批次冲突。 |
 
 Fastify 自带请求注入，MVP 可用 `inject()` 测路由。真实网络或进程边界用 Node HTTP 客户端和子进程验证即可。详见 [Fastify 测试指南](https://fastify.dev/docs/latest/Guides/Testing/)。
 
@@ -44,7 +44,7 @@ Fastify 自带请求注入，MVP 可用 `inject()` 测路由。真实网络或�
 
 - **组件层**用 Vitest、React Testing Library 与 `user-event`。验证双击进入编辑、输入预览、保存与放弃、冲突保留草稿、URL 降级及权限失败提示。采用屏幕能看到的文本、角色与标签断言，避免匹配内部状态或大块 HTML 快照。
 - **Chromium E2E** 用 Playwright 启动实际构建的 UI 和真实 Fastify 服务，使用临时目录与测试进程生成的 token。覆盖平移、锚定缩放、拖动放手时提交、编辑刷新后复原、图片落盘并重启可见、URL 降级，以及 Agent 发 Batch 后当前页面无需刷新即可移动。浏览器图像导入覆盖真实文件拖放与受控剪贴板粘贴。真实系统剪贴板另在 Windows 手验。
-- **联调断言**让 Playwright 的 Agent 客户端先读 Snapshot，再发 Batch。正常动效路径验证节点过渡启动并到达目标，减少动效路径验证直接定位。轮询和过渡使用自动重试断言与有界超时，避免固定休眠。并发测试用屏障制造顺序。
+- **联调断言**由独立 Node.js MCP 客户端通过实际 `stdio` 获取快照，导入网页与文件并整理。正常动效路径验证节点过渡启动并到达目标，减少动效路径验证直接定位。离线重启后在浏览器下载附件，核对原文件已移除时仍能读取已保存副本。轮询和过渡使用自动重试断言与有界超时。
 - **离线验证**在 Windows 断开外网且保留 loopback，以构建产物走完启动、便签保存、图片读写、链接徽章、重启和 Agent 整理。浏览器全局离线模拟可能也拦 loopback，可以用请求拦截阻断外部域名列为自动补充用例。
 
 工具参考见 [React Testing Library](https://testing-library.com/docs/react-testing-library/intro/)、[Playwright Web server](https://playwright.dev/docs/test-webserver) 和 [Playwright BrowserContext 权限](https://playwright.dev/docs/api/class-browsercontext#browser-context-grant-permissions)。

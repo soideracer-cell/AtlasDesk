@@ -6,6 +6,7 @@ import {
   CREATE_MARKDOWN_PATH,
   CREATE_IMAGE_PATH,
   CREATE_LINK_PATH,
+  ExportResult,
   ImageMutationResult,
   LinkMutationResult,
   LinkPreviewResult,
@@ -36,9 +37,11 @@ export interface NoteActions {
 export interface BoardActions extends NoteActions {
   saveMove: (move: NodeMove, expectedRevision: number) => Promise<SaveResult>;
   loadAsset: (id: string, signal: AbortSignal) => Promise<Blob>;
+  revealFile: (id: string) => Promise<void>;
+  exportNode: (id: string) => Promise<{ name: string }>;
   createImage: (meta: ImageMeta, file: File) => Promise<SaveResult>;
   createLink: (request: CreateLinkRequest) => Promise<SaveResult>;
-  refreshLink: (id: string, expectedRevision: number) => Promise<SaveResult>;
+  refreshLink: (id: string, expectedRevision: number, requested?: true) => Promise<SaveResult>;
 }
 
 type Connection = 'connecting' | 'ready' | 'unavailable';
@@ -71,7 +74,7 @@ export function useBoard(token: string, onExpired: () => void) {
       }
       inFlight = true;
       try {
-        const headers = new Headers({ Authorization: `Bearer ${token}` });
+        const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : {});
         if (etag) headers.set('If-None-Match', etag);
         const response = await fetch(BOARD_PATH, {
           headers,
@@ -133,7 +136,7 @@ export function useBoard(token: string, onExpired: () => void) {
       const cached = notes.current.get(contentId);
       if (cached) return cached;
       const response = await fetch(`${NODES_PATH}/${id}/markdown`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
         cache: 'no-store',
         signal,
       });
@@ -155,7 +158,7 @@ export function useBoard(token: string, onExpired: () => void) {
   const loadAsset = useCallback(
     async (id: string, signal: AbortSignal) => {
       const response = await fetch(`${ASSETS_PATH}/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
         cache: 'no-store',
         signal,
       });
@@ -163,6 +166,33 @@ export function useBoard(token: string, onExpired: () => void) {
       if (response.status === 404 && !signal.aborted) refresh.current();
       if (!response.ok) throw new Error('Could not load local asset');
       return response.blob();
+    },
+    [token, onExpired],
+  );
+
+  const revealFile = useCallback(
+    async (id: string) => {
+      const response = await fetch(`${NODES_PATH}/${id}/reveal-file`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: AbortSignal.timeout(8000),
+      });
+      if (response.status === 401) onExpired();
+      if (!response.ok) throw new Error('Could not reveal local attachment');
+    },
+    [token, onExpired],
+  );
+
+  const exportNode = useCallback(
+    async (id: string) => {
+      const response = await fetch(`${NODES_PATH}/${id}/export`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status === 401) onExpired();
+      if (!response.ok) throw new Error('Could not export local file');
+      return ExportResult.parse(await response.json());
     },
     [token, onExpired],
   );
@@ -179,7 +209,7 @@ export function useBoard(token: string, onExpired: () => void) {
     writing.current = true;
     try {
       const multipart = body instanceof FormData;
-      const headers = new Headers({ Authorization: `Bearer ${token}` });
+      const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : {});
       if (!multipart) headers.set('Content-Type', 'application/json');
       const response = await fetch(path, {
         method,
@@ -233,18 +263,20 @@ export function useBoard(token: string, onExpired: () => void) {
       mutate(ARRANGE_PATH, 'POST', { expectedRevision, zoneOps: [], moves: [move] }),
     loadMarkdown,
     loadAsset,
+    revealFile,
+    exportNode,
     createImage: (meta, file) => {
       const form = new FormData();
-      form.append('meta', JSON.stringify(meta));
+      form.append('meta', JSON.stringify({ ...meta, name: file.name || undefined }));
       form.append('file', file, file.name || 'image');
       return mutate(CREATE_IMAGE_PATH, 'POST', form, ImageMutationResult);
     },
     createLink: (request) => mutate(CREATE_LINK_PATH, 'POST', request, LinkMutationResult),
-    refreshLink: (id, expectedRevision) =>
+    refreshLink: (id, expectedRevision, requested) =>
       mutate(
         `${NODES_PATH}/${id}/refresh-preview`,
         'POST',
-        { expectedRevision },
+        { expectedRevision, requested },
         LinkPreviewResult,
       ),
     createMarkdown: (request) =>

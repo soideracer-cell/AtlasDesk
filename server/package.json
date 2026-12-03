@@ -1,6 +1,6 @@
 {
   "name": "@atlasdesk/server",
-  "version": "0.1.0",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,10 +13,12 @@
     "@atlasdesk/shared": "workspace:*",
     "@fastify/multipart": "^10.1.9",
     "@fastify/static": "^11.0.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "fastify": "^5.12.8",
     "ipaddr.js": "^2.5.0",
     "mdast-util-from-markdown": "^2.1.0",
     "parse5": "^8.1.1",
-    "sharp": "^0.35.6"
+    "sharp": "^0.35.6",
+    "zod": "4.6.7"
   }
 }

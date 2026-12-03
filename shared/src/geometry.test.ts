@@ -3,6 +3,7 @@ import {
   dragPosition,
   intersects,
   screenToWorld,
+  snapToGrid,
   visibleWorld,
   worldToScreen,
   zoomAt,
@@ -11,6 +12,10 @@ import {
 const camera = { offset: { x: -72.5, y: 117.25 }, zoom: 1.75 };
 
 describe('canvas geometry', () => {
+  it('snaps in world coordinates at both sides of the origin', () => {
+    expect(snapToGrid({ x: -49, y: 48 })).toEqual({ x: -64, y: 64 });
+    expect(snapToGrid({ x: -1, y: 1 })).toEqual({ x: 0, y: 0 });
+  });
   it('round-trips negative and fractional world coordinates with a shifted viewport', () => {
     const world = { x: -23.7, y: 81.4 };
     const result = screenToWorld(worldToScreen(world, camera), camera);

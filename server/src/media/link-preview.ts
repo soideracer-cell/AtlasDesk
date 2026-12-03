@@ -1,7 +1,19 @@
+import { Readable } from 'node:stream';
+import { createBrotliDecompress, createGunzip } from 'node:zlib';
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import { MAX_ICON_BYTES, normalizeRaster, type Raster, type RasterSlots } from './raster.js';
-import { pinPublicTarget, resolveAddresses, type ResolveAddresses } from './public-target.js';
-import { requestPinned, type PreviewTransport } from './preview-network.js';
+import { MAX_ICON_BYTES, type Raster, type RasterSlots } from './raster.js';
+import { normalizeSiteIcon } from './site-icon.js';
+import {
+  pinPublicTarget,
+  previewHostname,
+  resolveAddresses,
+  type ResolveAddresses,
+} from './public-target.js';
+import {
+  requestPinned,
+  resolveProxiedAddresses,
+  type PreviewTransport,
+} from './preview-network.js';
 
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const htmlType = new Set(['text/html']);
@@ -11,17 +23,25 @@ const iconTypes = new Set([
   'image/webp',
   'image/x-icon',
   'image/vnd.microsoft.icon',
+  'image/svg+xml',
   'application/octet-stream',
 ]);
 
 export type PreviewScan =
-  { outcome: 'disabled' | 'unavailable' } | { outcome: 'available'; title?: string; icon?: Raster };
+  | { outcome: 'disabled' | 'unavailable' }
+  | { outcome: 'available'; title?: string; description?: string; icon?: Raster };
 
 export interface PreviewOptions {
   enabled?: boolean;
   resolve?: ResolveAddresses;
   transport?: PreviewTransport;
   deadlineMs?: number;
+  proxyFor?: (url: URL, signal: AbortSignal) => Promise<URL | undefined>;
+}
+
+interface PreviewBudget {
+  redirects: number;
+  addresses: Map<string, readonly string[]>;
 }
 
 function element(nodes: DefaultTreeAdapterTypes.ChildNode[], tag: string) {
@@ -30,25 +50,52 @@ function element(nodes: DefaultTreeAdapterTypes.ChildNode[], tag: string) {
   );
 }
 
+function plainMetadata(value: string | undefined, limit: number) {
+  // A code unit truncation must not leave an unpaired surrogate in JSON.
+  return (
+    value
+      ?.replace(/\s+/gu, ' ')
+      .trim()
+      .slice(0, limit)
+      .replace(/[\uD800-\uDFFF]$/u, '')
+      .trimEnd() || undefined
+  );
+}
+
 function readMetadata(bytes: Buffer) {
   const document = parse(new TextDecoder().decode(bytes));
   const head = element(element(document.childNodes, 'html')?.childNodes ?? [], 'head');
-  const titleText = element(head?.childNodes ?? [], 'title')
+  const nodes = head?.childNodes ?? [];
+  const titleText = element(nodes, 'title')
     ?.childNodes.map((node) => ('value' in node ? node.value : ''))
     .join('');
-  const title = titleText?.replace(/\s+/gu, ' ').trim().slice(0, 160).trimEnd();
-  // A code unit truncation must not leave an unpaired surrogate in JSON.
-  const plainTitle = title?.replace(/[\uD800-\uDFFF]$/u, '');
-  for (const child of head?.childNodes ?? []) {
-    if (!('tagName' in child) || child.tagName !== 'link') continue;
-    const rel = child.attrs
-      .find((attr) => attr.name === 'rel')
-      ?.value.toLowerCase()
-      .split(/\s+/u);
-    const href = child.attrs.find((attr) => attr.name === 'href')?.value;
-    if (rel?.includes('icon') && href) return { title: plainTitle || undefined, href };
+  const metadata = new Map<string, string>();
+  const icons: string[] = [];
+  for (const child of nodes) {
+    if (!('tagName' in child)) continue;
+    if (child.tagName === 'meta') {
+      const key = child.attrs
+        .find(({ name }) => name === 'property' || name === 'name')
+        ?.value.toLowerCase();
+      const content = child.attrs.find(({ name }) => name === 'content')?.value;
+      if (key && content && !metadata.has(key)) metadata.set(key, content);
+    } else if (child.tagName === 'link' && icons.length < 8) {
+      const rel = child.attrs
+        .find(({ name }) => name === 'rel')
+        ?.value.toLowerCase()
+        .split(/\s+/u);
+      const href = child.attrs.find(({ name }) => name === 'href')?.value;
+      if (href && rel?.some((value) => ['icon', 'apple-touch-icon', 'mask-icon'].includes(value)))
+        icons.push(href);
+    }
   }
-  return { title: plainTitle || undefined };
+  const title = plainMetadata(metadata.get('og:title'), 160) ?? plainMetadata(titleText, 160);
+  const description =
+    plainMetadata(metadata.get('og:description'), 240) ??
+    plainMetadata(metadata.get('description'), 240);
+  const logo = metadata.get('og:logo');
+  if (logo) icons.push(logo);
+  return { title, description, icons };
 }
 
 async function completeBeforeDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -67,6 +114,38 @@ async function completeBeforeDeadline<T>(work: Promise<T>, signal: AbortSignal):
   }
 }
 
+async function* previewBody(
+  body: AsyncIterable<Uint8Array>,
+  encoding: string | undefined,
+  signal: AbortSignal,
+) {
+  if (!encoding || encoding === 'identity') {
+    yield* body;
+    return;
+  }
+  const decoder =
+    encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : null;
+  if (!decoder) throw new Error('Unsupported preview response compression');
+  async function* boundedInput() {
+    let bytes = 0;
+    for await (const chunk of body) {
+      signal.throwIfAborted();
+      bytes += chunk.length;
+      if (bytes > 512 * 1024) throw new Error('Compressed preview exceeds byte limit');
+      yield chunk;
+    }
+  }
+  const input = Readable.from(boundedInput(), { signal });
+  input.on('error', (error: Error) => decoder.destroy(error));
+  input.pipe(decoder);
+  try {
+    yield* decoder as AsyncIterable<Buffer>;
+  } finally {
+    input.destroy();
+    decoder.destroy();
+  }
+}
+
 export class LinkPreview {
   private active = 0;
 
@@ -75,37 +154,45 @@ export class LinkPreview {
     private readonly slots: RasterSlots,
   ) {}
 
-  async scan(raw: string): Promise<PreviewScan> {
-    if (!this.options.enabled) return { outcome: 'disabled' };
+  async scan(raw: string, requested = false, shutdown?: AbortSignal): Promise<PreviewScan> {
+    if (!requested && !this.options.enabled) return { outcome: 'disabled' };
     if (this.active >= 2) return { outcome: 'unavailable' };
     this.active++;
-    const signal = AbortSignal.timeout(this.options.deadlineMs ?? 3_000);
-    const budget = { redirects: 2 };
+    const timeout = AbortSignal.timeout(
+      this.options.deadlineMs ?? (this.options.proxyFor ? 6_000 : 3_000),
+    );
+    const signal = shutdown ? AbortSignal.any([shutdown, timeout]) : timeout;
+    const budget: PreviewBudget = { redirects: 2, addresses: new Map() };
     try {
       const page = await this.download(new URL(raw), signal, budget, 'html');
-      const { title, href } = readMetadata(page.bytes);
+      const { title, description, icons: declared } = readMetadata(page.bytes);
+      const metadata = { ...(title && { title }), ...(description && { description }) };
       const fallbackIcon = new URL('/favicon.ico', page.url);
-      const declaredIcon = href ? URL.parse(href, page.url.href) : null;
-      const icons =
-        declaredIcon &&
-        declaredIcon.origin === page.url.origin &&
-        declaredIcon.href !== fallbackIcon.href
-          ? [declaredIcon, fallbackIcon]
-          : [fallbackIcon];
-      for (const url of icons) {
+      const icons = new Map<string, URL>();
+      for (const href of declared) {
+        const address = URL.parse(href, page.url.href);
+        if (!address || !['http:', 'https:'].includes(address.protocol)) continue;
+        address.hash = '';
+        icons.set(address.href, address);
+        if (icons.size >= 4) break;
+      }
+      icons.set(fallbackIcon.href, fallbackIcon);
+      for (const url of icons.values()) {
         try {
-          const result = await this.download(url, signal, budget, 'icon', page.url.origin);
+          const result = await this.download(url, signal, budget, 'icon', url.origin);
           const icon = await completeBeforeDeadline(
-            this.slots.run(() => normalizeRaster(result.bytes, true)),
+            this.slots.run(() => normalizeSiteIcon(result.bytes)),
             signal,
           );
           signal.throwIfAborted();
-          if (icon) return { outcome: 'available', title, icon };
+          if (icon) return { outcome: 'available', ...metadata, icon };
         } catch {
           if (signal.aborted) break;
         }
       }
-      return title ? { outcome: 'available', title } : { outcome: 'unavailable' };
+      return title || description
+        ? { outcome: 'available', ...metadata }
+        : { outcome: 'unavailable' };
     } catch {
       return { outcome: 'unavailable' };
     } finally {
@@ -116,22 +203,38 @@ export class LinkPreview {
   private async download(
     url: URL,
     signal: AbortSignal,
-    budget: { redirects: number },
+    budget: PreviewBudget,
     type: 'html' | 'icon',
     sameOrigin?: string,
   ) {
     const transport = this.options.transport ?? requestPinned;
-    const resolve = this.options.resolve ?? resolveAddresses;
     const maxBytes = type === 'html' ? 256 * 1024 : MAX_ICON_BYTES;
     const types = type === 'html' ? htmlType : iconTypes;
     for (;;) {
       signal.throwIfAborted();
       if (sameOrigin && url.origin !== sameOrigin) throw new Error('Icon origin changed');
+      previewHostname(url);
+      const proxy = await this.options.proxyFor?.(url, signal);
+      const resolve =
+        this.options.resolve ??
+        (proxy
+          ? async (hostname: string) => {
+              const key = `${proxy.origin}|${hostname}`;
+              const cached = budget.addresses.get(key);
+              if (cached) return cached;
+              const addresses = await resolveProxiedAddresses(proxy, hostname, signal);
+              budget.addresses.set(key, addresses);
+              return addresses;
+            }
+          : resolveAddresses);
       const target = await pinPublicTarget(url, signal, resolve);
       const response = await transport(
         target,
-        type === 'html' ? 'text/html' : 'image/png,image/jpeg,image/webp',
+        type === 'html'
+          ? 'text/html'
+          : 'image/png,image/x-icon,image/svg+xml,image/webp,image/jpeg',
         signal,
+        proxy,
       );
       try {
         if (redirectStatuses.has(response.status)) {
@@ -149,18 +252,22 @@ export class LinkPreview {
           response.status < 200 ||
           response.status >= 300 ||
           !types.has(mime) ||
-          (encoding && encoding !== 'identity') ||
-          (length !== undefined && (!/^\d+$/.test(length) || Number(length) > maxBytes))
+          (length !== undefined &&
+            (!/^\d+$/.test(length) || (type === 'icon' && Number(length) > maxBytes)))
         ) {
           throw new Error('Preview response rejected');
         }
         const chunks: Uint8Array[] = [];
         let bytes = 0;
-        for await (const chunk of response.body) {
+        for await (const chunk of previewBody(response.body, encoding, signal)) {
           signal.throwIfAborted();
-          bytes += chunk.length;
-          if (bytes > maxBytes) throw new Error('Preview body exceeded byte limit');
-          if (chunk.length > 0) chunks.push(chunk);
+          if (type === 'icon' && bytes + chunk.length > maxBytes)
+            throw new Error('Preview body exceeded byte limit');
+          const accepted = chunk.subarray(0, maxBytes - bytes);
+          if (accepted.length > 0) chunks.push(accepted);
+          bytes += accepted.length;
+          // Metadata is at the start of the document. Avoid downloading a large page body.
+          if (type === 'html' && bytes === maxBytes) break;
         }
         signal.throwIfAborted();
         return { bytes: Buffer.concat(chunks, bytes), url };

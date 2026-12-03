@@ -8,6 +8,7 @@ import { schedulePreviews } from './media/preview-queue.js';
 import { boardRoutes } from './routes/board.js';
 import { registerUiSession } from './routes/ui-session.js';
 import { BoardError, type BoardStore } from './storage/board-store.js';
+import type { BoardLibrary } from './storage/board-library.js';
 
 const boardStatus = {
   REVISION_CONFLICT: 409,
@@ -43,6 +44,7 @@ interface AppOptions {
   store: BoardStore;
   uiToken: string;
   agentSetup?: AgentSetup;
+  library?: BoardLibrary;
   revealFile?: (path: string) => Promise<void>;
   desktopKey?: string;
   autoPreview?: boolean;
@@ -56,6 +58,7 @@ export function buildApp({
   store,
   uiToken,
   agentSetup,
+  library,
   revealFile,
   desktopKey,
   autoPreview,
@@ -117,18 +120,24 @@ export function buildApp({
   app.register(multipart);
   const hasSession = registerUiSession(app, allowedOrigins, desktopKey);
   const linkPreview = new LinkPreview(preview, slots);
-  const stopPreviews = autoPreview ? schedulePreviews(store, linkPreview) : undefined;
+  const previewWorkers = new Map<BoardStore, () => Promise<void>>();
+  const onBoardOpen = (selected: BoardStore) => {
+    if (autoPreview && !previewWorkers.has(selected))
+      previewWorkers.set(selected, schedulePreviews(selected, linkPreview));
+  };
+  onBoardOpen(store);
   boardRoutes(app, store, uiToken, linkPreview, slots, {
     agentSetup,
     revealFile,
     hasSession,
+    library,
+    onBoardOpen,
   });
   app.addHook('onClose', async () => {
-    try {
-      await stopPreviews?.();
-    } finally {
-      await store.close();
-    }
+    const previews = await Promise.allSettled([...previewWorkers.values()].map((stop) => stop()));
+    const storage = await Promise.allSettled([store.close(), library?.close()]);
+    const failure = [...previews, ...storage].find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
   });
 
   if (staticRoot) {

@@ -233,7 +233,17 @@ export class BoardStore {
 
   static async open(
     directory: string,
-    { init = false, recoverLegacyLock = false, disk = diskOperations } = {},
+    {
+      init = false,
+      recoverLegacyLock = false,
+      disk = diskOperations,
+      boardId,
+    }: {
+      init?: boolean;
+      recoverLegacyLock?: boolean;
+      disk?: DiskOperations;
+      boardId?: string;
+    } = {},
   ) {
     if (init) await mkdir(directory, { recursive: true, mode: 0o700 });
     const root = await realpath(directory);
@@ -249,7 +259,7 @@ export class BoardStore {
         await mkdir(join(root, 'assets'), { mode: 0o700 });
         const empty: BoardState = {
           schemaVersion: 1,
-          boardId: randomUUID(),
+          boardId: boardId ?? randomUUID(),
           revision: 0,
           nodes: [],
           zones: [],

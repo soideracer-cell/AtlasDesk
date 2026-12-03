@@ -64,7 +64,8 @@ export async function privateDataDirectory(directory: string, publicRoots: reado
   return target;
 }
 
-export function checkedDirectory(root: string, name: 'notes' | 'assets' | 'exports') {
+export function checkedDirectory(root: string, name: string) {
+  if (!/^[a-z0-9-]+$/.test(name)) throw new Error('Invalid storage directory name.');
   return checkedPath(root, join(root, name), 'directory');
 }
 

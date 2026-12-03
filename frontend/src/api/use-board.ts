@@ -22,6 +22,7 @@ import {
   type PreviewOutcome,
 } from '@atlasdesk/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { localHeaders } from './local-headers.js';
 
 export type SaveResult =
   | { kind: 'saved'; revision: number; outcome?: PreviewOutcome }
@@ -48,7 +49,7 @@ export interface BoardActions extends NoteActions {
 type Connection = 'connecting' | 'ready' | 'unavailable';
 const refreshInterval = 750;
 
-export function useBoard(token: string, onExpired: () => void) {
+export function useBoard(token: string, onExpired: () => void, selectedBoardId: string) {
   const [board, setBoard] = useState<BoardState | null>(null);
   const [connection, setConnection] = useState<Connection>('connecting');
   const refresh = useRef<() => void>(() => undefined);
@@ -75,7 +76,7 @@ export function useBoard(token: string, onExpired: () => void) {
       }
       inFlight = true;
       try {
-        const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : {});
+        const headers = localHeaders(token, selectedBoardId);
         if (etag) headers.set('If-None-Match', etag);
         const response = await fetch(BOARD_PATH, {
           headers,
@@ -130,14 +131,14 @@ export function useBoard(token: string, onExpired: () => void) {
       window.clearTimeout(timeout);
       document.removeEventListener('visibilitychange', kick);
     };
-  }, [token, onExpired]);
+  }, [token, onExpired, selectedBoardId]);
 
   const loadMarkdown = useCallback(
     async (id: string, contentId: string, signal?: AbortSignal) => {
       const cached = notes.current.get(contentId);
       if (cached) return cached;
       const response = await fetch(`${NODES_PATH}/${id}/markdown`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: localHeaders(token, selectedBoardId),
         cache: 'no-store',
         signal,
       });
@@ -153,13 +154,13 @@ export function useBoard(token: string, onExpired: () => void) {
       }
       return content;
     },
-    [token, onExpired],
+    [token, onExpired, selectedBoardId],
   );
 
   const loadAsset = useCallback(
     async (id: string, signal: AbortSignal) => {
       const response = await fetch(`${ASSETS_PATH}/${id}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: localHeaders(token, selectedBoardId),
         cache: 'no-store',
         signal,
       });
@@ -168,34 +169,34 @@ export function useBoard(token: string, onExpired: () => void) {
       if (!response.ok) throw new Error('Could not load local asset');
       return response.blob();
     },
-    [token, onExpired],
+    [token, onExpired, selectedBoardId],
   );
 
   const revealFile = useCallback(
     async (id: string) => {
       const response = await fetch(`${NODES_PATH}/${id}/reveal-file`, {
         method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: localHeaders(token, selectedBoardId),
         signal: AbortSignal.timeout(8000),
       });
       if (response.status === 401) onExpired();
       if (!response.ok) throw new Error('Could not reveal local attachment');
     },
-    [token, onExpired],
+    [token, onExpired, selectedBoardId],
   );
 
   const exportNode = useCallback(
     async (id: string) => {
       const response = await fetch(`${NODES_PATH}/${id}/export`, {
         method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: localHeaders(token, selectedBoardId),
         signal: AbortSignal.timeout(10_000),
       });
       if (response.status === 401) onExpired();
       if (!response.ok) throw new Error('Could not export local file');
       return ExportResult.parse(await response.json());
     },
-    [token, onExpired],
+    [token, onExpired, selectedBoardId],
   );
 
   async function mutate(
@@ -210,7 +211,7 @@ export function useBoard(token: string, onExpired: () => void) {
     writing.current = true;
     try {
       const multipart = body instanceof FormData;
-      const headers = new Headers(token ? { Authorization: `Bearer ${token}` } : {});
+      const headers = localHeaders(token, selectedBoardId);
       if (!multipart) headers.set('Content-Type', 'application/json');
       const response = await fetch(path, {
         method,
@@ -235,6 +236,11 @@ export function useBoard(token: string, onExpired: () => void) {
         return { kind: 'conflict', revision };
       }
       if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as {
+          error?: { code?: string };
+        } | null;
+        if (body?.error?.code === 'BOARD_LIMIT_EXCEEDED')
+          return { kind: 'failed', message: '当前画布已达到容量上限，请移除部分卡片或切换画布。' };
         if (response.status === 413)
           return {
             kind: 'failed',

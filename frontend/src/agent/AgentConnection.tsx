@@ -1,5 +1,6 @@
 import { AGENT_SETUP_PATH, AgentSetup } from '@atlasdesk/shared';
 import { useEffect, useRef, useState } from 'react';
+import { localHeaders } from '../api/local-headers.js';
 import { agentClients, connectionText, type AgentClient } from './connection-text.js';
 
 const formats = {
@@ -12,10 +13,14 @@ type Format = keyof typeof formats;
 
 export function AgentConnection({
   token,
+  boardId,
+  boardTitle,
   onExpired,
   close,
 }: {
   token: string;
+  boardId: string;
+  boardTitle: string;
   onExpired: () => void;
   close: () => void;
 }) {
@@ -39,7 +44,7 @@ export function AgentConnection({
     async function load() {
       try {
         const response = await fetch(AGENT_SETUP_PATH, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          headers: localHeaders(token, boardId),
           cache: 'no-store',
           signal,
         });
@@ -54,7 +59,7 @@ export function AgentConnection({
     }
     void load();
     return () => controller.abort();
-  }, [token, onExpired]);
+  }, [token, onExpired, boardId]);
 
   const value = setup ? connectionText(setup, client)[view] : '';
   async function copy() {
@@ -86,6 +91,7 @@ export function AgentConnection({
       </div>
       {setup ? (
         <>
+          <p>当前画布为「{boardTitle}」。</p>
           <p>
             把连接指令发给在同一台电脑上运行、支持本机 MCP 的 Agent。保持 AtlasDesk
             运行。首次注册后，客户端可能需要重启或开启新会话。

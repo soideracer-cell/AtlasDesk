@@ -6,11 +6,17 @@ AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支
 
 ## Windows 便携版
 
-将 Windows x64 交付包解压到可写目录，双击 `app/AtlasDesk.exe`。程序会在默认浏览器中直接登录画布。内置 Node.js 和生产依赖。使用画布时请保留启动窗口，退出可点窗口右上角的 X 或按 `Ctrl+C`。启动失败时会显示诊断提示，常见失败的摘要也会写入数据根目录的 `startup.log`。
+将 Windows x64 便携 ZIP 完整解压到可写目录，双击其中的 `AtlasDesk.exe`。程序会在默认浏览器中直接登录画布。内置 Node.js 和生产依赖。使用画布时请保留启动窗口，退出可点窗口右上角的 X 或按 `Ctrl+C`。启动失败时会显示诊断提示，常见失败的摘要也会写入数据根目录的 `startup.log`。
 
 带 `portable.flag` 的应用首次启动时，会在应用目录旁创建 `AtlasDesk-Data/`。`Board/` 存放画布及附件，`Inbox/` 用于待导入文件。换电脑时，退出 AtlasDesk，再将应用目录和 `AtlasDesk-Data/` 一起复制。若使用 Agent，在新电脑打开画布后点击「连接 Agent」，获取当前路径的 MCP 配置。标准 Windows 包使用 `%LOCALAPPDATA%\AtlasDesk\Board` 和 `%LOCALAPPDATA%\AtlasDesk\Inbox`。
 
 维护者可在 Windows x64 上用 Node.js 24、pnpm 和 PowerShell 7 运行 `pwsh -File scripts/package-windows.ps1 -Portable` 重新生成便携应用 ZIP 和 SHA-256 校验文件。省略 `-Portable` 可生成标准包。构建时获取随包分发的 Node.js 许可证，打包后的程序可离线启动。
+
+## 多画布
+
+- 从顶部的「新建画布」创建主题画布，在「画布」下拉框切换。每张画布各有 2,000 个卡片名额，分区中的卡片也计入所在画布。浏览器会记住上次选择的画布。
+- 升级后，已有的 `Board/board.json`、便签和附件仍是「默认画布」。新画布的清单和文件位于 `Board/boards/`，各画布共享同一 `Inbox/` 收件目录。退出 AtlasDesk 后，复制应用目录与同级的整个 `AtlasDesk-Data/` 即可迁移全部画布。
+- 「连接 Agent」复制的是当前画布的 MCP 配置，Agent 会一直操作该配置指定的画布。程序重启后，如需连接附加画布，先在应用里打开对应画布以启动它的 MCP 服务。
 
 ## 本地启动
 

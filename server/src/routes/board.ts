@@ -4,7 +4,10 @@ import {
   ARRANGE_PATH,
   ASSETS_PATH,
   AssetParams,
+  BOARD_HEADER,
   BOARD_PATH,
+  BOARDS_PATH,
+  CreateBoardRequest,
   CREATE_IMAGE_PATH,
   CREATE_LINK_PATH,
   CreateLinkRequest,
@@ -13,6 +16,7 @@ import {
   NODES_PATH,
   CreateMarkdownRequest,
   BatchArrangeRequest,
+  Id,
   NodeParams,
   RefreshLinkRequest,
   RevisionRequest,
@@ -23,6 +27,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { LinkPreview } from '../media/link-preview.js';
 import { normalizeRaster, rasterMime, type RasterSlots } from '../media/raster.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
+import type { BoardLibrary } from '../storage/board-library.js';
 import { readImageUpload } from './image-upload.js';
 
 function nodeId(params: unknown) {
@@ -41,10 +46,14 @@ export function boardRoutes(
     agentSetup,
     revealFile,
     hasSession,
+    library,
+    onBoardOpen,
   }: {
     agentSetup?: AgentSetup;
     revealFile?: (path: string) => Promise<void>;
     hasSession: (request: FastifyRequest) => boolean;
+    library?: BoardLibrary;
+    onBoardOpen: (selected: BoardStore) => void;
   },
 ) {
   const ui = Buffer.from(`Bearer ${uiToken}`);
@@ -61,10 +70,39 @@ export function boardRoutes(
         });
   };
 
-  if (agentSetup) app.get(AGENT_SETUP_PATH, { onRequest: requireToken }, () => agentSetup);
+  async function selectBoard(request: FastifyRequest) {
+    const header = request.headers[BOARD_HEADER];
+    if (header === undefined) return { store, agentSetup };
+    const id = Id.safeParse(header);
+    if (!id.success) throw new BoardError('VALIDATION_ERROR', 'Invalid board ID');
+    if (id.data === store.read().boardId) return { store, agentSetup };
+    if (!library) throw new BoardError('NOT_FOUND', 'Board not found');
+    const selected = await library.open(id.data);
+    onBoardOpen(selected.store);
+    return selected;
+  }
 
-  app.get(BOARD_PATH, { onRequest: requireToken }, (request, reply) => {
-    const board = store.read();
+  app.get(BOARDS_PATH, { onRequest: requireToken }, async () => {
+    if (library) return library.list();
+    const id = store.read().boardId;
+    return { defaultBoardId: id, boards: [{ id, title: '默认画布' }] };
+  });
+  if (library)
+    app.post(BOARDS_PATH, { onRequest: requireToken }, async (request, reply) => {
+      const input = CreateBoardRequest.safeParse(request.body);
+      if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid board title');
+      return reply.code(201).send(await library.create(input.data.title));
+    });
+
+  if (agentSetup || library)
+    app.get(
+      AGENT_SETUP_PATH,
+      { onRequest: requireToken },
+      async (request) => (await selectBoard(request)).agentSetup,
+    );
+
+  app.get(BOARD_PATH, { onRequest: requireToken }, async (request, reply) => {
+    const board = (await selectBoard(request)).store.read();
     const etag = `"${board.boardId}.${board.revision}"`;
     reply.header('ETag', etag);
     const match = request.headers['if-none-match']?.split(',').some((tag) => {
@@ -77,35 +115,39 @@ export function boardRoutes(
   app.post(ARRANGE_PATH, { onRequest: requireToken }, async (request, reply) => {
     const batch = BatchArrangeRequest.safeParse(request.body);
     if (!batch.success) throw new BoardError('VALIDATION_ERROR', 'Invalid arrangement batch');
-    return reply.send(await store.arrange(batch.data));
+    return reply.send(await (await selectBoard(request)).store.arrange(batch.data));
   });
 
   app.post(CREATE_MARKDOWN_PATH, { onRequest: requireToken }, async (request, reply) => {
     const parsed = CreateMarkdownRequest.safeParse(request.body);
     if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid Markdown node');
-    return reply.code(201).send(await store.createMarkdown(parsed.data));
+    return reply
+      .code(201)
+      .send(await (await selectBoard(request)).store.createMarkdown(parsed.data));
   });
 
   app.get(`${NODES_PATH}/:id/markdown`, { onRequest: requireToken }, async (request) => {
-    return store.readMarkdown(nodeId(request.params));
+    return (await selectBoard(request)).store.readMarkdown(nodeId(request.params));
   });
 
   app.put(`${NODES_PATH}/:id/markdown`, { onRequest: requireToken }, async (request) => {
     const id = nodeId(request.params);
     const parsed = UpdateMarkdownRequest.safeParse(request.body);
     if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid Markdown content');
-    return store.updateMarkdown(id, parsed.data);
+    return (await selectBoard(request)).store.updateMarkdown(id, parsed.data);
   });
 
   app.delete(`${NODES_PATH}/:id`, { onRequest: requireToken }, async (request) => {
     const id = nodeId(request.params);
     const parsed = RevisionRequest.safeParse(request.body);
     if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid expected revision');
-    return store.deleteNode(id, parsed.data.expectedRevision);
+    return (await selectBoard(request)).store.deleteNode(id, parsed.data.expectedRevision);
   });
 
   app.post(`${NODES_PATH}/:id/export`, { onRequest: requireToken }, async (request, reply) => {
-    return reply.code(201).send(await store.exportNode(nodeId(request.params)));
+    return reply
+      .code(201)
+      .send(await (await selectBoard(request)).store.exportNode(nodeId(request.params)));
   });
 
   if (revealFile)
@@ -113,7 +155,9 @@ export function boardRoutes(
       `${NODES_PATH}/:id/reveal-file`,
       { onRequest: requireToken },
       async (request, reply) => {
-        const path = await store.attachmentPath(nodeId(request.params));
+        const path = await (
+          await selectBoard(request)
+        ).store.attachmentPath(nodeId(request.params));
         await revealFile(path).catch((error: unknown) => {
           throw new BoardError('STORAGE_UNAVAILABLE', 'Could not open File Explorer', undefined, {
             cause: error,
@@ -127,9 +171,10 @@ export function boardRoutes(
     CREATE_IMAGE_PATH,
     { onRequest: requireToken, bodyLimit: MAX_IMAGE_BYTES + 8192 },
     async (request, reply) => {
+      const { store: selected } = await selectBoard(request);
       const created = await slots.run(async () => {
         const { meta, bytes } = await readImageUpload(request);
-        return store.createImage(meta, await normalizeRaster(bytes));
+        return selected.createImage(meta, await normalizeRaster(bytes));
       });
       if (!created) {
         reply.header('Connection', 'close');
@@ -142,7 +187,7 @@ export function boardRoutes(
   app.get(`${ASSETS_PATH}/:assetId`, { onRequest: requireToken }, async (request, reply) => {
     const parsed = AssetParams.safeParse(request.params);
     if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid asset ID');
-    const asset = await store.readAsset(parsed.data.assetId);
+    const asset = await (await selectBoard(request)).store.readAsset(parsed.data.assetId);
     if (asset.ext === 'bin') reply.header('Content-Disposition', 'attachment');
     return reply
       .type(asset.ext === 'bin' ? 'application/octet-stream' : rasterMime[asset.ext])
@@ -154,7 +199,7 @@ export function boardRoutes(
   app.post(CREATE_LINK_PATH, { onRequest: requireToken }, async (request, reply) => {
     const parsed = CreateLinkRequest.safeParse(request.body);
     if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid link');
-    return reply.code(201).send(await store.createLink(parsed.data));
+    return reply.code(201).send(await (await selectBoard(request)).store.createLink(parsed.data));
   });
 
   app.post(
@@ -165,9 +210,10 @@ export function boardRoutes(
       const parsed = RefreshLinkRequest.safeParse(request.body);
       if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid expected revision');
       const revision = parsed.data.expectedRevision;
-      const link = store.linkAtRevision(id, revision);
+      const { store: selected } = await selectBoard(request);
+      const link = selected.linkAtRevision(id, revision);
       const scan = await preview.scan(link.url, parsed.data.requested);
-      return reply.send(await store.refreshLink(id, revision, scan));
+      return reply.send(await selected.refreshLink(id, revision, scan));
     },
   );
 }

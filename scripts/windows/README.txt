@@ -12,10 +12,12 @@ With portable.flag, AtlasDesk creates an AtlasDesk-Data folder next to the app
 folder. Board contains your board and attachments, and Inbox holds files for
 Agent import. Keep the app folder in a writable location. Close AtlasDesk and
 copy both folders together to carry your data to another Windows x64 computer.
+All boards created from the board picker are stored inside AtlasDesk-Data.
+AtlasDesk opens a new board without using another board's card capacity.
 
 Without portable.flag, the default locations are %LOCALAPPDATA%\AtlasDesk\Board
 and %LOCALAPPDATA%\AtlasDesk\Inbox.
 
-After opening the board, choose Connect Agent to copy setup instructions or
+After selecting the intended board, choose Connect Agent to copy instructions or
 the stdio MCP configuration for the current board. After moving the app, use
 Connect Agent again to get the configuration for its new location.

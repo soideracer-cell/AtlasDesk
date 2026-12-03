@@ -7,6 +7,7 @@ import { DEFAULT_API_PORT, DEV_UI_PORT, LOOPBACK_HOST } from '@atlasdesk/shared'
 import { buildApp } from './app.js';
 import { listenForMcp } from './mcp/connection.js';
 import { RasterSlots } from './media/raster.js';
+import { BoardLibrary } from './storage/board-library.js';
 import { BoardStore } from './storage/board-store.js';
 import { DESKTOP_CONNECTION_FILE, LOCK_NAME } from './storage/directory-lock.js';
 import { allowFileImports } from './storage/import-directory.js';
@@ -67,6 +68,43 @@ async function main() {
   const launcher = fileURLToPath(
     new URL(values.dev ? './mcp/main.ts' : './mcp/main.js', import.meta.url),
   );
+  const agentSetup = (board: BoardStore, directory: string) => ({
+    name: `atlasdesk-${board.read().boardId.replaceAll('-', '').slice(0, 12)}`,
+    command: process.execPath,
+    args: [
+      ...(values.dev ? ['--import', import.meta.resolve('tsx')] : []),
+      launcher,
+      '--data-dir',
+      directory,
+    ],
+    fileImportEnabled: importDirectory !== undefined,
+  });
+  const library = new BoardLibrary(
+    privateDirectory,
+    store.read().boardId,
+    async (directory, id) => {
+      const selected = await BoardStore.open(directory);
+      try {
+        if (selected.read().boardId !== id)
+          throw new Error('Board content and folder IDs do not match.');
+        const closeMcp = await listenForMcp(directory, selected, importDirectory, slots);
+        return {
+          store: selected,
+          agentSetup: agentSetup(selected, directory),
+          close: async () => {
+            try {
+              await closeMcp();
+            } finally {
+              await selected.close();
+            }
+          },
+        };
+      } catch (error) {
+        await selected.close();
+        throw error;
+      }
+    },
+  );
   const app = buildApp({
     allowedHosts,
     staticRoot,
@@ -74,18 +112,9 @@ async function main() {
     slots,
     uiToken,
     desktopKey,
+    library,
     autoPreview: !values['disable-auto-link-preview'],
-    agentSetup: {
-      name: `atlasdesk-${store.read().boardId.replaceAll('-', '').slice(0, 12)}`,
-      command: process.execPath,
-      args: [
-        ...(values.dev ? ['--import', import.meta.resolve('tsx')] : []),
-        launcher,
-        '--data-dir',
-        privateDirectory,
-      ],
-      fileImportEnabled: importDirectory !== undefined,
-    },
+    agentSetup: agentSetup(store, privateDirectory),
     preview: {
       enabled: values['enable-link-preview'],
       proxyFor: process.platform === 'win32' ? windowsProxyFor : undefined,

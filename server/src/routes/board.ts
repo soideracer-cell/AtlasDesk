@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import {
   AGENT_SETUP_PATH,
   ARRANGE_PATH,
+  RETRY_ICONS_PATH,
   ASSETS_PATH,
   AssetParams,
   BOARD_HEADER,
@@ -48,12 +49,14 @@ export function boardRoutes(
     hasSession,
     library,
     onBoardOpen,
+    retryIcons,
   }: {
     agentSetup?: AgentSetup;
     revealFile?: (path: string) => Promise<void>;
     hasSession: (request: FastifyRequest) => boolean;
     library?: BoardLibrary;
     onBoardOpen: (selected: BoardStore) => void;
+    retryIcons: (selected: BoardStore) => { queued: number; missing: number };
   },
 ) {
   const ui = Buffer.from(`Bearer ${uiToken}`);
@@ -116,6 +119,10 @@ export function boardRoutes(
     const batch = BatchArrangeRequest.safeParse(request.body);
     if (!batch.success) throw new BoardError('VALIDATION_ERROR', 'Invalid arrangement batch');
     return reply.send(await (await selectBoard(request)).store.arrange(batch.data));
+  });
+
+  app.post(RETRY_ICONS_PATH, { onRequest: requireToken }, async (request, reply) => {
+    return reply.code(202).send(retryIcons((await selectBoard(request)).store));
   });
 
   app.post(CREATE_MARKDOWN_PATH, { onRequest: requireToken }, async (request, reply) => {

@@ -9,6 +9,7 @@ export const BOARD_PATH = '/api/v1/board';
 export const BOARDS_PATH = '/api/v1/boards';
 export const BOARD_HEADER = 'x-atlasdesk-board';
 export const ARRANGE_PATH = '/api/v1/board/layout';
+export const RETRY_ICONS_PATH = '/api/v1/board/retry-icons';
 export const AGENT_SETUP_PATH = '/api/v1/agent-setup';
 
 export const AgentSetup = z.strictObject({
@@ -23,6 +24,10 @@ export const CreateBoardRequest = z.strictObject({ title: z.string().trim().min(
 export const BoardSummary = CreateBoardRequest.extend({ id: Id });
 export type BoardSummary = z.infer<typeof BoardSummary>;
 export const BoardList = z.strictObject({ defaultBoardId: Id, boards: z.array(BoardSummary) });
+export const IconRetryResult = z.strictObject({
+  queued: z.int().nonnegative(),
+  missing: z.int().nonnegative(),
+});
 
 export const HealthResponse = z.strictObject({ status: z.literal('ok') });
 export type HealthResponse = z.infer<typeof HealthResponse>;

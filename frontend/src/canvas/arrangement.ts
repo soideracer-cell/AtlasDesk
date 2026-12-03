@@ -3,23 +3,58 @@ import {
   type BatchArrangeRequest,
   type BoardState,
   type CanvasNode,
+  type NodeMove,
   type Point,
+  type Rect,
   type Zone,
 } from '@atlasdesk/shared';
+import { containsCenter, resizeZone, type ZoneEdge } from './zone-geometry.js';
 
 export type DragIntent =
-  { kind: 'node'; id: string; position: Point } | { kind: 'zone'; id: string; delta: Point };
+  | { kind: 'node'; id: string; position: Point }
+  | { kind: 'zone'; id: string; delta: Point }
+  | { kind: 'resize-zone'; id: string; edge: ZoneEdge; delta: Point; snap: boolean };
 
 export function findDropZone(zones: readonly Zone[], node: CanvasNode, position: Point) {
-  const x = position.x + node.width / 2;
-  const y = position.y + node.height / 2;
   let candidate: string | null = null;
   for (const zone of zones) {
-    if (x < zone.x || x > zone.x + zone.width || y < zone.y || y > zone.y + zone.height) continue;
+    if (!containsCenter(zone, node, position)) continue;
     if (zone.id === node.zoneId) return zone.id;
     candidate = zone.id;
   }
   return candidate;
+}
+
+export function zoneMembers(nodes: readonly CanvasNode[], bounds: Rect, id?: string) {
+  return nodes.filter(
+    (node) => (node.zoneId === null || node.zoneId === id) && containsCenter(bounds, node),
+  );
+}
+
+export function zonePlacement(
+  board: BoardState,
+  zone: Zone,
+  expectedRevision: number,
+): BatchArrangeRequest {
+  const inside = new Set(zoneMembers(board.nodes, zone, zone.id).map(({ id }) => id));
+  const moves = board.nodes.flatMap<NodeMove>((node) => {
+    if (inside.has(node.id) && node.zoneId === null)
+      return [{ nodeId: node.id, x: node.x, y: node.y, zoneId: zone.id }];
+    if (!inside.has(node.id) && node.zoneId === zone.id)
+      return [{ nodeId: node.id, x: node.x, y: node.y, zoneId: null }];
+    return [];
+  });
+  return { expectedRevision, zoneOps: [{ op: 'upsert', zone }], moves };
+}
+
+export function zoneRemoval(board: BoardState, id: string): BatchArrangeRequest {
+  return {
+    expectedRevision: board.revision,
+    zoneOps: [{ op: 'delete', zoneId: id }],
+    moves: board.nodes
+      .filter((node) => node.zoneId === id)
+      .map((node) => ({ nodeId: node.id, x: node.x, y: node.y, zoneId: null })),
+  };
 }
 
 export function translateZone(board: BoardState, id: string, requested: Point) {
@@ -54,6 +89,15 @@ export function arrangementFor(
       zoneOps: [{ op: 'upsert', zone: { ...group.zone, ...plus(group.zone, group.delta) } }],
       moves: group.members.map((node) => ({ nodeId: node.id, ...plus(node, group.delta) })),
     };
+  }
+  if (intent.kind === 'resize-zone') {
+    const zone = board.zones.find(({ id }) => id === intent.id);
+    if (!zone) return;
+    return zonePlacement(
+      board,
+      { ...zone, ...resizeZone(zone, intent.edge, intent.delta, intent.snap) },
+      expectedRevision,
+    );
   }
   const node = board.nodes.find((item) => item.id === intent.id);
   if (!node) return;

@@ -50,6 +50,17 @@ function element(nodes: DefaultTreeAdapterTypes.ChildNode[], tag: string) {
   );
 }
 
+function hasCompleteHead(parts: Uint8Array[], length: number) {
+  const document = parse(new TextDecoder().decode(Buffer.concat(parts, length)), {
+    sourceCodeLocationInfo: true,
+  });
+  const children = element(document.childNodes, 'html')?.childNodes ?? [];
+  return Boolean(
+    element(children, 'head')?.sourceCodeLocation?.endTag ||
+    element(children, 'body')?.sourceCodeLocation?.startTag,
+  );
+}
+
 function plainMetadata(value: string | undefined, limit: number) {
   // A code unit truncation must not leave an unpaired surrogate in JSON.
   return (
@@ -158,19 +169,34 @@ export class LinkPreview {
     if (!requested && !this.options.enabled) return { outcome: 'disabled' };
     if (this.active >= 2) return { outcome: 'unavailable' };
     this.active++;
-    const timeout = AbortSignal.timeout(
-      this.options.deadlineMs ?? (this.options.proxyFor ? 6_000 : 3_000),
-    );
+    const windowsProxy = Boolean(this.options.proxyFor);
+    const timeout = AbortSignal.timeout(this.options.deadlineMs ?? (windowsProxy ? 16_000 : 8_000));
     const signal = shutdown ? AbortSignal.any([shutdown, timeout]) : timeout;
+    const pageSignal =
+      this.options.deadlineMs === undefined
+        ? AbortSignal.any([signal, AbortSignal.timeout(windowsProxy ? 9_000 : 5_000)])
+        : signal;
     const budget: PreviewBudget = { redirects: 2, addresses: new Map() };
     try {
-      const page = await this.download(new URL(raw), signal, budget, 'html');
-      const { title, description, icons: declared } = readMetadata(page.bytes);
+      const source = new URL(raw);
+      const page = await this.download(source, pageSignal, budget, 'html').catch(
+        (error: unknown) => {
+          // A slow homepage can still have a fast icon at its original public origin.
+          if (pageSignal.aborted && !signal.aborted) return;
+          throw error;
+        },
+      );
+      const {
+        title,
+        description,
+        icons: declared,
+      } = page ? readMetadata(page.bytes) : { title: undefined, description: undefined, icons: [] };
       const metadata = { ...(title && { title }), ...(description && { description }) };
-      const fallbackIcon = new URL('/favicon.ico', page.url);
+      const pageUrl = page?.url ?? source;
+      const fallbackIcon = new URL('/favicon.ico', pageUrl);
       const icons = new Map<string, URL>();
       for (const href of declared) {
-        const address = URL.parse(href, page.url.href);
+        const address = URL.parse(href, pageUrl.href);
         if (!address || !['http:', 'https:'].includes(address.protocol)) continue;
         address.hash = '';
         icons.set(address.href, address);
@@ -259,6 +285,7 @@ export class LinkPreview {
         }
         const chunks: Uint8Array[] = [];
         let bytes = 0;
+        let markupTail = '';
         for await (const chunk of previewBody(response.body, encoding, signal)) {
           signal.throwIfAborted();
           if (type === 'icon' && bytes + chunk.length > maxBytes)
@@ -266,8 +293,13 @@ export class LinkPreview {
           const accepted = chunk.subarray(0, maxBytes - bytes);
           if (accepted.length > 0) chunks.push(accepted);
           bytes += accepted.length;
-          // Metadata is at the start of the document. Avoid downloading a large page body.
-          if (type === 'html' && bytes === maxBytes) break;
+          if (type === 'html') {
+            if (bytes === maxBytes) break;
+            const markup = markupTail + Buffer.from(accepted).toString('latin1');
+            // Confirm the boundary with the parser so a string inside a script does not end the head.
+            if (/<\/head[\s>]|<body[\s/>]/i.test(markup) && hasCompleteHead(chunks, bytes)) break;
+            markupTail = markup.slice(-8);
+          }
         }
         signal.throwIfAborted();
         return { bytes: Buffer.concat(chunks, bytes), url };

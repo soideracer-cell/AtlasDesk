@@ -1,4 +1,9 @@
-import { HEALTH_PATH, type AgentSetup, type HealthResponse } from '@atlasdesk/shared';
+import {
+  HEALTH_PATH,
+  type AgentSetup,
+  type HealthResponse,
+  type LinkNode,
+} from '@atlasdesk/shared';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
@@ -120,10 +125,16 @@ export function buildApp({
   app.register(multipart);
   const hasSession = registerUiSession(app, allowedOrigins, desktopKey);
   const linkPreview = new LinkPreview(preview, slots);
-  const previewWorkers = new Map<BoardStore, () => Promise<void>>();
+  const previewWorkers = new Map<BoardStore, ReturnType<typeof schedulePreviews>>();
+  function previewWorker(selected: BoardStore) {
+    const worker = previewWorkers.get(selected);
+    if (worker) return worker;
+    const started = schedulePreviews(selected, linkPreview, autoPreview ?? false);
+    previewWorkers.set(selected, started);
+    return started;
+  }
   const onBoardOpen = (selected: BoardStore) => {
-    if (autoPreview && !previewWorkers.has(selected))
-      previewWorkers.set(selected, schedulePreviews(selected, linkPreview));
+    if (autoPreview) previewWorker(selected);
   };
   onBoardOpen(store);
   boardRoutes(app, store, uiToken, linkPreview, slots, {
@@ -132,9 +143,17 @@ export function buildApp({
     hasSession,
     library,
     onBoardOpen,
+    retryIcons: (selected) => {
+      const links = selected
+        .read()
+        .nodes.filter((node): node is LinkNode => node.kind === 'link' && !node.favicon);
+      return { queued: previewWorker(selected).enqueue(links), missing: links.length };
+    },
   });
   app.addHook('onClose', async () => {
-    const previews = await Promise.allSettled([...previewWorkers.values()].map((stop) => stop()));
+    const previews = await Promise.allSettled(
+      [...previewWorkers.values()].map((worker) => worker.close()),
+    );
     const storage = await Promise.allSettled([store.close(), library?.close()]);
     const failure = [...previews, ...storage].find((result) => result.status === 'rejected');
     if (failure) throw failure.reason;

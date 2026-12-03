@@ -12,12 +12,14 @@ import {
   screenToWorld,
   snapToGrid,
   visibleWorld,
+  worldToScreen,
   zoomAt,
   type BoardState,
   type Camera,
   type CanvasNode,
   type MarkdownNode,
   type Point,
+  type Rect,
   type Zone,
 } from '@atlasdesk/shared';
 import {
@@ -39,11 +41,25 @@ import {
   findDropZone,
   plus,
   translateZone,
+  zoneMembers,
+  zonePlacement,
+  zoneRemoval,
   type DragIntent,
 } from './arrangement.js';
+import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
 
 type Gesture =
   | { kind: 'pan'; pointerId: number; anchor: Point }
+  | { kind: 'draw-zone'; pointerId: number; anchor: Point; start: Point }
+  | {
+      kind: 'resize-zone';
+      pointerId: number;
+      id: string;
+      edge: ZoneEdge;
+      anchor: Point;
+      start: Point;
+      revision: number;
+    }
   | {
       kind: 'drag';
       pointerId: number;
@@ -88,6 +104,8 @@ export function Canvas({ board, actions }: CanvasProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const workingCamera = useRef(initialCamera);
   const dragPoint = useRef<DragIntent | null>(null);
+  const draftBox = useRef<Rect | null>(null);
+  const zoneNameInput = useRef<HTMLInputElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef<number | null>(null);
   const [camera, setCamera] = useState(initialCamera);
@@ -100,6 +118,11 @@ export function Canvas({ board, actions }: CanvasProps) {
   const [mediaMessage, setMediaMessage] = useState('');
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [zoneName, setZoneName] = useState<string | null>(null);
+  const [drawingZone, setDrawingZone] = useState(false);
+  const [dragBox, setDragBox] = useState<Rect | null>(null);
+  const [zoneDraft, setZoneDraft] = useState<Rect | null>(null);
+  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const [confirmZoneRemoval, setConfirmZoneRemoval] = useState(false);
   const [snap, setSnap] = useState(() => {
     try {
       return localStorage.getItem(snapPreference) === '1';
@@ -115,12 +138,36 @@ export function Canvas({ board, actions }: CanvasProps) {
   const preview = drag ?? waiting?.move;
   const groupPreview =
     preview?.kind === 'zone' ? translateZone(board, preview.id, preview.delta) : undefined;
+  const selectedZone = board.zones.find(({ id }) => id === selectedZoneId);
+  const resizePreview =
+    preview?.kind === 'resize-zone' ? board.zones.find(({ id }) => id === preview.id) : undefined;
+  const resizedBounds =
+    preview?.kind === 'resize-zone' && resizePreview
+      ? resizeZone(resizePreview, preview.edge, preview.delta, preview.snap)
+      : undefined;
+  const drawnBounds = dragBox ?? zoneDraft;
+  const editedBounds = drawnBounds ?? resizedBounds;
+  const prospectiveMembers = editedBounds
+    ? new Set(
+        zoneMembers(board.nodes, editedBounds, resizedBounds ? resizePreview?.id : undefined).map(
+          ({ id }) => id,
+        ),
+      )
+    : undefined;
   const movingNode =
     drag?.kind === 'node' ? board.nodes.find((node) => node.id === drag.id) : undefined;
   const candidateZone =
     movingNode && drag?.kind === 'node'
       ? findDropZone(board.zones, movingNode, drag.position)
       : null;
+  const candidateTitle = board.zones.find(({ id }) => id === candidateZone)?.title;
+  const previousTitle = board.zones.find(({ id }) => id === movingNode?.zoneId)?.title;
+  const selectedMembers =
+    selectedZone && board.nodes.filter((node) => node.zoneId === selectedZone.id).length;
+  const nameVisible = zoneDraft !== null;
+  useEffect(() => {
+    if (nameVisible) zoneNameInput.current?.focus();
+  }, [nameVisible]);
 
   const editMarkdown = useCallback(
     (node: MarkdownNode) => {
@@ -280,6 +327,7 @@ export function Canvas({ board, actions }: CanvasProps) {
       frame.current = null;
       setCamera(workingCamera.current);
       setDrag(dragPoint.current);
+      setDragBox(draftBox.current);
     });
   }, []);
 
@@ -316,6 +364,42 @@ export function Canvas({ board, actions }: CanvasProps) {
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!event.isPrimary || (event.button !== 0 && event.button !== 1) || gesture.current) return;
     const element = event.target instanceof Element ? event.target : null;
+    const point = localPoint(event, event.currentTarget);
+    const current = workingCamera.current;
+    const worldPoint = screenToWorld(point, current);
+    const resizeHandle = element?.closest<HTMLElement>('[data-zone-resize]');
+    const resizeEdge = resizeHandle?.dataset.zoneResize as ZoneEdge | undefined;
+    if (event.button === 0 && drawingZone) {
+      if (waiting || mediaRunning.current) return;
+      event.currentTarget.focus({ preventScroll: true });
+      gesture.current = {
+        kind: 'draw-zone',
+        pointerId: event.pointerId,
+        anchor: worldPoint,
+        start: point,
+      };
+      draftBox.current = drawZone(worldPoint, worldPoint, snap);
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      paint();
+      return;
+    }
+    if (event.button === 0 && resizeEdge && selectedZone) {
+      if (waiting || mediaRunning.current) return;
+      event.currentTarget.focus({ preventScroll: true });
+      gesture.current = {
+        kind: 'resize-zone',
+        pointerId: event.pointerId,
+        id: selectedZone.id,
+        edge: resizeEdge,
+        start: point,
+        anchor: worldPoint,
+        revision: board.revision,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
     const zoneHandle = element?.closest<HTMLElement>('[data-zone-handle]');
     if (event.button === 0 && element?.closest('button, a') && !zoneHandle) return;
     event.currentTarget.focus({ preventScroll: true });
@@ -326,13 +410,15 @@ export function Canvas({ board, actions }: CanvasProps) {
       event.button === 0 && zoneHandle
         ? board.zones.find(({ id }) => id === zoneHandle.dataset.zoneHandle)
         : undefined;
+    if (event.button === 0 && !zoneDraft) {
+      const areaId = element?.closest<HTMLElement>('[data-zone-region]')?.dataset.zoneRegion;
+      setSelectedZoneId(node?.zoneId ?? zone?.id ?? areaId ?? null);
+      setConfirmZoneRemoval(false);
+    }
     const item = node ?? zone;
     const capture = (node ? target : zoneHandle) ?? event.currentTarget;
-    const point = localPoint(event, event.currentTarget);
-    const current = workingCamera.current;
     if (item) {
       if (waiting || mediaRunning.current) return;
-      const world = screenToWorld(point, current);
       const position = node ? displayedPosition(capture, node) : item;
       gesture.current = {
         kind: 'drag',
@@ -341,7 +427,7 @@ export function Canvas({ board, actions }: CanvasProps) {
         origin: position,
         revision: board.revision,
         start: point,
-        anchor: { x: world.x - position.x, y: world.y - position.y },
+        anchor: { x: worldPoint.x - position.x, y: worldPoint.y - position.y },
       };
       dragPoint.current = node
         ? { kind: 'node', id: node.id, position }
@@ -364,6 +450,17 @@ export function Canvas({ board, actions }: CanvasProps) {
       workingCamera.current = {
         ...workingCamera.current,
         offset: { x: point.x - active.anchor.x, y: point.y - active.anchor.y },
+      };
+    } else if (active.kind === 'draw-zone') {
+      draftBox.current = drawZone(active.anchor, screenToWorld(point, workingCamera.current), snap);
+    } else if (active.kind === 'resize-zone') {
+      const worldPoint = screenToWorld(point, workingCamera.current);
+      dragPoint.current = {
+        kind: 'resize-zone',
+        id: active.id,
+        edge: active.edge,
+        delta: { x: worldPoint.x - active.anchor.x, y: worldPoint.y - active.anchor.y },
+        snap,
       };
     } else {
       const raw = dragPosition(point, workingCamera.current, active.anchor);
@@ -398,8 +495,21 @@ export function Canvas({ board, actions }: CanvasProps) {
     if (active?.pointerId !== event.pointerId) return;
     updatePointer(event, active);
     const move = dragPoint.current;
+    const box = draftBox.current;
     clearGesture();
-    if (active.kind === 'drag' && move) {
+    if (active.kind === 'draw-zone' && box) {
+      const end = localPoint(event, event.currentTarget);
+      if (
+        Math.abs(end.x - active.start.x) < 8 ||
+        Math.abs(end.y - active.start.y) < 8 ||
+        !box.width ||
+        !box.height
+      )
+        return;
+      setDrawingZone(false);
+      setZoneDraft(box);
+      setZoneName(`分区 ${board.zones.length + 1}`);
+    } else if ((active.kind === 'drag' || active.kind === 'resize-zone') && move) {
       const end = localPoint(event, event.currentTarget);
       const distance = Math.hypot(end.x - active.start.x, end.y - active.start.y);
       if (distance > 2) void commit(move, active.revision);
@@ -409,7 +519,9 @@ export function Canvas({ board, actions }: CanvasProps) {
   function clearGesture() {
     gesture.current = null;
     dragPoint.current = null;
+    draftBox.current = null;
     setDrag(null);
+    setDragBox(null);
   }
 
   function onPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
@@ -439,32 +551,72 @@ export function Canvas({ board, actions }: CanvasProps) {
 
   function createZone(name: string) {
     const title = name.trim();
-    if (!title) return;
-    const position = placement(
-      { x: size.width / 2, y: size.height / 2 },
-      { width: 480, height: 320 },
-    );
+    if (!title || !zoneDraft) return;
     void runMedia(async () => {
-      const result = await actions.saveArrangement({
-        expectedRevision: board.revision,
-        zoneOps: [
-          {
-            op: 'upsert',
-            zone: { id: crypto.randomUUID(), title, ...position, width: 480, height: 320 },
-          },
-        ],
-        moves: [],
-      });
-      if (result.kind === 'saved') setZoneName(null);
-      return result.kind === 'saved' ? '' : mediaError(result);
+      const zone = { id: crypto.randomUUID(), title, ...zoneDraft };
+      const result = await actions.saveArrangement(zonePlacement(board, zone, board.revision));
+      if (result.kind === 'saved') {
+        cancelDraw();
+        setSelectedZoneId(zone.id);
+      }
+      return result.kind === 'conflict'
+        ? '画布已有更新，请重新确认分区范围。'
+        : result.kind === 'saved'
+          ? ''
+          : result.message;
     });
   }
+
+  function cancelDraw() {
+    if (gesture.current?.kind === 'draw-zone') clearGesture();
+    setDrawingZone(false);
+    setZoneDraft(null);
+    setZoneName(null);
+  }
+
+  function removeSelectedZone() {
+    if (!selectedZone) return;
+    void runMedia(async () => {
+      const result = await actions.saveArrangement(zoneRemoval(board, selectedZone.id));
+      if (result.kind === 'saved') {
+        setSelectedZoneId(null);
+        setConfirmZoneRemoval(false);
+      }
+      return result.kind === 'conflict'
+        ? '画布已有更新，请重新确认删除分区。'
+        : result.kind === 'saved'
+          ? ''
+          : result.message;
+    });
+  }
+
+  const selectedBounds =
+    selectedZone &&
+    (resizedBounds ??
+      (groupPreview?.zone.id === selectedZone.id
+        ? { ...selectedZone, ...plus(selectedZone, groupPreview.delta) }
+        : selectedZone));
+  const resizeOverlay =
+    selectedBounds && !drawingZone && !zoneDraft
+      ? worldToScreen(selectedBounds, camera)
+      : undefined;
+  const missingIcons = board.nodes.some((node) => node.kind === 'link' && !node.favicon);
+  const zoneHint = drawingZone
+    ? '拖框划定分区 · Esc 取消'
+    : movingNode && candidateTitle
+      ? movingNode.zoneId === candidateZone
+        ? `留在「${candidateTitle}」`
+        : `松手加入「${candidateTitle}」`
+      : movingNode && previousTitle
+        ? `松手移出「${previousTitle}」`
+        : '';
 
   return (
     <div className="canvas-frame">
       <div
         className="canvas-viewport"
         data-snap={snap}
+        data-zone-drawing={drawingZone}
         aria-label="画布"
         role="region"
         tabIndex={0}
@@ -482,6 +634,15 @@ export function Canvas({ board, actions }: CanvasProps) {
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
         onLostPointerCapture={onPointerCancel}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          if (drawingZone || zoneDraft) cancelDraw();
+          else if (gesture.current?.kind === 'resize-zone') clearGesture();
+          else {
+            setSelectedZoneId(null);
+            setConfirmZoneRemoval(false);
+          }
+        }}
         style={{
           backgroundSize: `${gridSize}px ${gridSize}px`,
           backgroundPosition: `${camera.offset.x % gridSize}px ${camera.offset.y % gridSize}px`,
@@ -497,15 +658,24 @@ export function Canvas({ board, actions }: CanvasProps) {
             .map((zone) =>
               groupPreview?.zone.id === zone.id
                 ? { ...zone, ...plus(zone, groupPreview.delta) }
-                : zone,
+                : resizedBounds && resizePreview?.id === zone.id
+                  ? { ...zone, ...resizedBounds }
+                  : zone,
             )
-            .filter((zone) => zone.id === groupPreview?.zone.id || intersects(zone, world))
+            .filter(
+              (zone) =>
+                zone.id === groupPreview?.zone.id ||
+                zone.id === resizePreview?.id ||
+                intersects(zone, world),
+            )
             .map((zone) => (
               <div
                 key={zone.id}
                 className="canvas-zone"
                 role="group"
                 aria-label={zone.title}
+                data-zone-region={zone.id}
+                data-selected-zone={selectedZoneId === zone.id}
                 data-drop-target={candidateZone === zone.id}
                 style={{ left: zone.x, top: zone.y, width: zone.width, height: zone.height }}
               >
@@ -514,6 +684,10 @@ export function Canvas({ board, actions }: CanvasProps) {
                   className="zone-handle"
                   data-zone-handle={zone.id}
                   aria-label={`移动分区 ${zone.title}`}
+                  onClick={() => {
+                    setSelectedZoneId(zone.id);
+                    setConfirmZoneRemoval(false);
+                  }}
                   onKeyDown={(event) => {
                     const step = {
                       ArrowUp: { x: 0, y: -GRID_SIZE },
@@ -548,6 +722,15 @@ export function Canvas({ board, actions }: CanvasProps) {
                 y={override?.y ?? node.y}
                 direct={!!override || !visible}
                 simple={camera.zoom < 0.35}
+                zoneHighlight={
+                  prospectiveMembers?.has(node.id)
+                    ? 'prospective'
+                    : selectedZoneId !== null &&
+                        node.zoneId === selectedZoneId &&
+                        !prospectiveMembers
+                      ? 'selected'
+                      : undefined
+                }
                 loadMarkdown={actions.loadMarkdown}
                 editMarkdown={editMarkdown}
                 loadAsset={actions.loadAsset}
@@ -559,13 +742,70 @@ export function Canvas({ board, actions }: CanvasProps) {
               />
             );
           })}
+          {drawnBounds && (
+            <div
+              className="zone-draft"
+              data-zone-preview
+              aria-hidden="true"
+              style={{
+                left: drawnBounds.x,
+                top: drawnBounds.y,
+                width: drawnBounds.width,
+                height: drawnBounds.height,
+              }}
+            />
+          )}
         </div>
+        {resizeOverlay && selectedBounds && (
+          <div
+            className="zone-resize-overlay"
+            aria-label="调整分区边界"
+            style={{
+              left: resizeOverlay.x,
+              top: resizeOverlay.y,
+              width: selectedBounds.width * camera.zoom,
+              height: selectedBounds.height * camera.zoom,
+            }}
+          >
+            {(Object.keys(zoneHandles) as ZoneEdge[]).map((edge) => (
+              <span
+                key={edge}
+                className="zone-resize-handle"
+                data-zone-resize={edge}
+                title={`拖动${zoneHandles[edge]}边界调整分区`}
+                aria-hidden="true"
+              />
+            ))}
+          </div>
+        )}
         {board.nodes.length === 0 && (
           <p className="canvas-empty">拖入 Markdown 或图片，也可粘贴图片和网址</p>
         )}
       </div>
 
       <div className="canvas-create">
+        {missingIcons && (
+          <button
+            type="button"
+            disabled={!!waiting || mediaBusy}
+            onClick={() =>
+              void runMedia(async () => {
+                try {
+                  const { queued, missing } = await actions.retryIcons();
+                  return queued
+                    ? `已安排补全 ${queued} 张网页图标，正在后台处理。`
+                    : missing
+                      ? '缺失的网页图标已在处理中。'
+                      : '当前画布没有待补全的网页图标。';
+                } catch {
+                  return '未能安排图标补全，请稍后重试。';
+                }
+              })
+            }
+          >
+            补全图标
+          </button>
+        )}
         <button
           type="button"
           className="note-primary"
@@ -580,7 +820,14 @@ export function Canvas({ board, actions }: CanvasProps) {
         <button
           type="button"
           disabled={!!waiting || mediaBusy}
-          onClick={() => setZoneName(zoneName === null ? '' : null)}
+          aria-pressed={drawingZone}
+          onClick={() => {
+            if (drawingZone || zoneDraft) return cancelDraw();
+            setDrawingZone(true);
+            setSelectedZoneId(null);
+            setConfirmZoneRemoval(false);
+            viewport.current?.focus({ preventScroll: true });
+          }}
         >
           新建分区
         </button>
@@ -628,26 +875,74 @@ export function Canvas({ board, actions }: CanvasProps) {
           网格对齐
         </button>
       </div>
-      {zoneName !== null && (
+      {zoneHint && (
+        <output className="zone-hint" aria-live="polite">
+          {zoneHint}
+          {drawingZone && prospectiveMembers ? ` · ${prospectiveMembers.size} 张卡片` : ''}
+        </output>
+      )}
+      {selectedZone && !drawingZone && !zoneDraft && (
+        <div className="zone-selection" role="group" aria-label={`分区设置 ${selectedZone.title}`}>
+          <strong>{selectedZone.title}</strong>
+          <span>{resizedBounds ? prospectiveMembers?.size : selectedMembers} 张卡片</span>
+          {confirmZoneRemoval ? (
+            <>
+              <span>卡片会留在原位。</span>
+              <button
+                type="button"
+                className="media-delete"
+                disabled={!!waiting || mediaBusy}
+                onClick={removeSelectedZone}
+              >
+                确认删除分区
+              </button>
+              <button type="button" onClick={() => setConfirmZoneRemoval(false)}>
+                取消
+              </button>
+            </>
+          ) : (
+            <>
+              <span>拖标题移动 · 拖边或角调大小</span>
+              <button
+                type="button"
+                className="media-delete"
+                disabled={!!waiting || mediaBusy}
+                onClick={() => setConfirmZoneRemoval(true)}
+              >
+                删除分区
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {zoneName !== null && zoneDraft !== null && (
         <form
           className="zone-form"
           onSubmit={(event) => {
             event.preventDefault();
             createZone(zoneName);
           }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !mediaBusy) {
+              event.preventDefault();
+              cancelDraw();
+            }
+          }}
         >
           <label>
             分区名称{' '}
             <input
+              ref={zoneNameInput}
               value={zoneName}
               maxLength={80}
               onChange={(event) => setZoneName(event.target.value)}
             />
           </label>
+          <span>{prospectiveMembers?.size ?? 0} 张卡片将加入</span>
           <button type="submit" disabled={!zoneName.trim() || mediaBusy || !!waiting}>
             创建分区
           </button>
-          <button type="button" onClick={() => setZoneName(null)}>
+          <button type="button" disabled={mediaBusy} onClick={cancelDraw}>
             取消
           </button>
         </form>
@@ -707,6 +1002,7 @@ const NodeCard = memo(function NodeCard({
   exportNode,
   refreshLink,
   previewing,
+  zoneHighlight,
 }: {
   node: CanvasNode;
   x: number;
@@ -721,6 +1017,7 @@ const NodeCard = memo(function NodeCard({
   exportNode: (id: string) => void;
   refreshLink: (id: string) => void;
   previewing: boolean;
+  zoneHighlight?: 'prospective' | 'selected';
 }) {
   const label =
     node.kind === 'file' || (node.kind === 'markdown' && node.name)
@@ -734,6 +1031,7 @@ const NodeCard = memo(function NodeCard({
       className={`canvas-node canvas-node-${node.kind}`}
       data-node-id={node.id}
       data-zone-id={node.zoneId ?? undefined}
+      data-zone-highlight={zoneHighlight}
       data-appearance={node.kind === 'markdown' ? (node.appearance ?? 'paper') : undefined}
       data-direct={direct}
       data-simple={simple}

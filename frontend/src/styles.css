@@ -616,11 +616,18 @@ a.web-card-title:hover {
   padding: 0.5rem;
   border: 1px solid #586c9b;
   background: #34456960;
+  pointer-events: auto;
+}
+
+.canvas-zone[data-selected-zone='true'] {
+  border-color: #a2b8ff;
+  background: #3d529380;
 }
 
 .canvas-zone[data-drop-target='true'] {
-  border-color: #d4ddff;
-  background: #596ba660;
+  border-color: #7ff0c1;
+  background: #26785490;
+  outline: 1px solid #7ff0c1;
 }
 
 .canvas-zone .zone-handle {
@@ -639,6 +646,121 @@ a.web-card-title:hover {
 
 .canvas-zone .zone-handle:active {
   cursor: grabbing;
+}
+
+.canvas-viewport[data-zone-drawing='true'],
+.canvas-viewport[data-zone-drawing='true']
+  :is(.canvas-node, .canvas-zone, .zone-handle, button, a) {
+  cursor: crosshair;
+}
+
+.zone-draft {
+  position: absolute;
+  z-index: 2;
+  border: 2px dashed #8ce4d5;
+  border-radius: 0.35rem;
+  background: #50dcc025;
+  pointer-events: none;
+}
+
+.canvas-node[data-zone-highlight='selected'] {
+  outline: 2px solid #a2b8ff;
+}
+
+.canvas-node[data-zone-highlight='prospective'] {
+  outline: 3px solid #76ebc1;
+  outline-offset: 2px;
+}
+
+.zone-resize-overlay {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.zone-resize-handle {
+  position: absolute;
+  display: block;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.zone-resize-handle:is([data-zone-resize='n'], [data-zone-resize='s']) {
+  right: 8px;
+  left: 8px;
+  height: 12px;
+  cursor: ns-resize;
+}
+
+.zone-resize-handle:is([data-zone-resize='e'], [data-zone-resize='w']) {
+  top: 8px;
+  bottom: 8px;
+  width: 12px;
+  cursor: ew-resize;
+}
+
+.zone-resize-handle:is([data-zone-resize='n'], [data-zone-resize='ne'], [data-zone-resize='nw']) {
+  top: -6px;
+}
+.zone-resize-handle:is([data-zone-resize='s'], [data-zone-resize='se'], [data-zone-resize='sw']) {
+  bottom: -6px;
+}
+.zone-resize-handle:is([data-zone-resize='w'], [data-zone-resize='nw'], [data-zone-resize='sw']) {
+  left: -6px;
+}
+.zone-resize-handle:is([data-zone-resize='e'], [data-zone-resize='ne'], [data-zone-resize='se']) {
+  right: -6px;
+}
+
+.zone-resize-handle:is(
+  [data-zone-resize='ne'],
+  [data-zone-resize='nw'],
+  [data-zone-resize='se'],
+  [data-zone-resize='sw']
+) {
+  width: 12px;
+  height: 12px;
+  border: 1px solid #2c3d78;
+  border-radius: 0.2rem;
+  background: #d1dbff;
+}
+
+.zone-resize-handle:is([data-zone-resize='nw'], [data-zone-resize='se']) {
+  cursor: nwse-resize;
+}
+.zone-resize-handle:is([data-zone-resize='ne'], [data-zone-resize='sw']) {
+  cursor: nesw-resize;
+}
+
+.zone-resize-handle:hover {
+  background: #a2b8ff;
+}
+
+.zone-selection,
+.zone-hint {
+  position: absolute;
+  top: 1rem;
+  left: 1rem;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  max-width: min(35rem, calc(100% - 2rem));
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #697fb6;
+  border-radius: 0.625rem;
+  background: #1e293f;
+  font-size: 0.875rem;
+}
+
+.zone-selection span {
+  color: var(--muted);
+}
+
+.zone-hint {
+  top: 4.6rem;
+  color: #b4ffdf;
+  pointer-events: none;
 }
 
 .zone-form {
@@ -710,6 +832,13 @@ a.web-card-title:hover {
   position: absolute;
   top: 1rem;
   right: 1rem;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.canvas-create button:not(.note-primary) {
+  border: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .desktop .note-primary {

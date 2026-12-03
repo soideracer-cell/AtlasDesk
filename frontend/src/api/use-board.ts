@@ -1,5 +1,6 @@
 import {
   ARRANGE_PATH,
+  RETRY_ICONS_PATH,
   ASSETS_PATH,
   BOARD_PATH,
   BoardState,
@@ -8,6 +9,7 @@ import {
   CREATE_LINK_PATH,
   ExportResult,
   ImageMutationResult,
+  IconRetryResult,
   LinkMutationResult,
   LinkPreviewResult,
   MarkdownContent,
@@ -44,6 +46,7 @@ export interface BoardActions extends NoteActions {
   createImage: (meta: ImageMeta, file: File) => Promise<SaveResult>;
   createLink: (request: CreateLinkRequest) => Promise<SaveResult>;
   refreshLink: (id: string, expectedRevision: number, requested?: true) => Promise<SaveResult>;
+  retryIcons: () => Promise<ReturnType<typeof IconRetryResult.parse>>;
 }
 
 type Connection = 'connecting' | 'ready' | 'unavailable';
@@ -269,6 +272,16 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
     saveArrangement: (request) => mutate(ARRANGE_PATH, 'POST', request),
     loadMarkdown,
     loadAsset,
+    retryIcons: async () => {
+      const response = await fetch(RETRY_ICONS_PATH, {
+        method: 'POST',
+        headers: localHeaders(token, selectedBoardId),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (response.status === 401) onExpired();
+      if (!response.ok) throw new Error('Could not queue missing website icons');
+      return IconRetryResult.parse(await response.json());
+    },
     revealFile,
     exportNode,
     createImage: (meta, file) => {

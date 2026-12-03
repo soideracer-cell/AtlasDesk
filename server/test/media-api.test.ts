@@ -69,6 +69,28 @@ const createLink = (target: NonNullable<typeof app>, url = linkUrl) =>
   target.inject({ method: 'POST', url: `${nodes}/link`, headers, payload: { ...meta, url } });
 const assetFiles = () => readdir(join(folder.root, 'assets'));
 
+it('queues existing letter-only website cards and saves their icons without recreating cards', async () => {
+  const target = await openApp({
+    resolve: async () => [testAddress],
+    transport: async ({ url }) =>
+      url.pathname === '/icon.png'
+        ? previewResponse(200, { 'content-type': 'image/png' }, fixturePng)
+        : previewResponse(
+            200,
+            { 'content-type': 'text/html' },
+            Buffer.from('<title>Preview</title><link rel="icon" href="/icon.png">'),
+          ),
+  });
+  expect((await createLink(target)).json().node.favicon).toBeNull();
+  const retryIcons = () =>
+    target.inject({ method: 'POST', url: '/api/v1/board/retry-icons', headers });
+  expect((await retryIcons()).json()).toEqual({ queued: 1, missing: 1 });
+  const readIcon = async () =>
+    (await target.inject({ url: '/api/v1/board', headers })).json().nodes[0];
+  await expect.poll(readIcon).toMatchObject({ id, favicon: { ext: 'png' } });
+  expect((await retryIcons()).json()).toEqual({ queued: 0, missing: 0 });
+});
+
 it('sniffs and stores images locally, serves only current assets, and reopens the stored image', async () => {
   const target = await openApp();
   const creation = await target.inject({

@@ -12,10 +12,12 @@ const AssetImage = memo(function AssetImage({
   assetId,
   load,
   alt,
+  fallback,
 }: {
   assetId: string;
   load: BoardActions['loadAsset'];
   alt: string;
+  fallback?: string;
 }) {
   const [result, setResult] = useState<{ id: string; src: string | null } | null>(null);
   useEffect(() => {
@@ -41,7 +43,9 @@ const AssetImage = memo(function AssetImage({
   if (src) return <img src={src} alt={alt} draggable={false} />;
   return alt ? (
     <p className="note-card-message">{src === null ? '无法读取图片' : '正在加载图片'}</p>
-  ) : null;
+  ) : (
+    (fallback ?? null)
+  );
 });
 
 export const LinkBadge = memo(function LinkBadge({
@@ -52,10 +56,14 @@ export const LinkBadge = memo(function LinkBadge({
   load: BoardActions['loadAsset'];
 }) {
   const site = new URL(node.url).hostname.replace(/^www\./, '');
+  const initial = site.slice(0, 1).toUpperCase();
   return (
     <span className="canvas-link-mark" aria-hidden="true">
-      {site.slice(0, 1).toUpperCase()}
-      {node.favicon && <AssetImage assetId={node.favicon.id} load={load} alt="" />}
+      {node.favicon ? (
+        <AssetImage assetId={node.favicon.id} load={load} alt="" fallback={initial} />
+      ) : (
+        initial
+      )}
     </span>
   );
 });
@@ -203,8 +211,16 @@ export const MediaCard = memo(function MediaCard({
   return (
     <div className="web-card" data-tone={tone} data-compact={node.height < 130}>
       <span className="web-card-icon" aria-hidden="true">
-        {site.slice(0, 1).toUpperCase()}
-        {node.favicon && <AssetImage assetId={node.favicon.id} load={load} alt="" />}
+        {node.favicon ? (
+          <AssetImage
+            assetId={node.favicon.id}
+            load={load}
+            alt=""
+            fallback={site.slice(0, 1).toUpperCase()}
+          />
+        ) : (
+          site.slice(0, 1).toUpperCase()
+        )}
       </span>
       <div className="web-card-copy">
         {url ? (

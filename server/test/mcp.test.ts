@@ -456,7 +456,7 @@ it('paginates authorized file names and skips links that leave the import direct
 });
 
 it('updates an agent batch link automatically with text and a declared SVG icon', async () => {
-  const stop = schedulePreviews(
+  const worker = schedulePreviews(
     store,
     new LinkPreview(
       {
@@ -480,6 +480,7 @@ it('updates an agent batch link automatically with text and a declared SVG icon'
       },
       new RasterSlots(),
     ),
+    true,
   );
   try {
     const imported = await callMcp(client, 'import_items', {
@@ -496,6 +497,6 @@ it('updates an agent batch link automatically with text and a declared SVG icon'
         favicon: { ext: 'png' },
       });
   } finally {
-    await stop();
+    await worker.close();
   }
 });

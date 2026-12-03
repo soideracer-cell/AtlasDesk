@@ -4,6 +4,71 @@ import { expect } from '@playwright/test';
 import { demoNodeId, demoNote, temporaryBoard } from '../fixtures/temporary-board.js';
 import { clearTestLock, connect, startBoard, test } from './board-fixture.js';
 
+test('draws a zone around cards, resizes its edges, highlights membership and removes only the zone', async ({
+  page,
+  fixtureBoard,
+}) => {
+  const { app, root } = fixtureBoard;
+  const card = page.locator(`[data-node-id="${demoNodeId}"]`);
+  await page.goto(app.origin);
+  await connect(page, app.token);
+  await expect(card).toBeVisible();
+  const canvas = (await page.getByRole('region', { name: '画布' }).boundingBox())!;
+  async function drag(x: number, y: number, toX: number, toY: number) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(toX, toY, { steps: 6 });
+  }
+  await page.getByRole('button', { name: '新建分区' }).click();
+  await expect(page.getByText('拖框划定分区', { exact: false })).toBeVisible();
+  await drag(canvas.x + 550, canvas.y + 432, canvas.x + 125, canvas.y + 90);
+  await expect(page.locator('[data-zone-preview]')).toBeVisible();
+  await expect(card).toHaveAttribute('data-zone-highlight', 'prospective');
+  await page.mouse.up();
+  await page.getByRole('textbox', { name: '分区名称' }).fill('研究资料');
+  await page.getByRole('button', { name: '创建分区' }).click();
+  const zone = page.getByRole('group', { name: '研究资料', exact: true });
+  const controls = page.getByRole('group', { name: '分区设置 研究资料' });
+  await expect(zone).toBeVisible();
+  const id = (await zone.getAttribute('data-zone-region'))!;
+  await expect(card).toHaveAttribute('data-zone-id', id);
+  await expect(controls).toContainText('1 张卡片');
+
+  const edge = page.locator('[data-zone-resize="e"]');
+  const before = (await edge.boundingBox())!;
+  await drag(before.x + 4, before.y + 55, canvas.x + 270, before.y + 55);
+  await expect(controls).toContainText('0 张卡片');
+  await page.mouse.up();
+  await expect(card).not.toHaveAttribute('data-zone-id', id);
+  const after = (await edge.boundingBox())!;
+  await drag(after.x + 4, after.y + 50, canvas.x + 530, after.y + 50);
+  await page.mouse.up();
+  await expect(card).toHaveAttribute('data-zone-id', id);
+
+  const note = (await card.boundingBox())!;
+  await drag(note.x + 30, note.y + 105, note.x + 450, note.y + 105);
+  await expect(page.getByText('松手移出「研究资料」')).toBeVisible();
+  await page.mouse.up();
+  await expect(card).not.toHaveAttribute('data-zone-id', id);
+  const movedCard = (await card.boundingBox())!;
+  await drag(movedCard.x + 32, movedCard.y + 103, movedCard.x - 390, movedCard.y + 103);
+  await expect(page.getByText('松手加入「研究资料」')).toBeVisible();
+  await expect(zone).toHaveAttribute('data-drop-target', 'true');
+  await page.mouse.up();
+  await expect(card).toHaveAttribute('data-zone-id', id);
+
+  await page.getByRole('button', { name: '移动分区 研究资料' }).click();
+  await controls.getByRole('button', { name: '删除分区', exact: true }).click();
+  await controls.getByRole('button', { name: '确认删除分区' }).click();
+  await expect(zone).toHaveCount(0);
+  await expect(card).toBeVisible();
+  const stored = JSON.parse(await readFile(join(root, 'board.json'), 'utf8'));
+  expect(stored.zones).toEqual([]);
+  expect(stored.nodes.find((node: { id: string }) => node.id === demoNodeId)).toMatchObject({
+    zoneId: null,
+  });
+});
+
 test('pans, anchors zoom, saves one scaled drag, and reopens after a process crash', async ({
   page,
   request,

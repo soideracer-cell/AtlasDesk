@@ -188,6 +188,39 @@ it('keeps metadata at the start of large HTML and closes the response before the
   expect(close).toHaveBeenCalledOnce();
 });
 
+it('starts fetching the declared icon before a slow page body and ignores head markers inside a script', async () => {
+  const readBody = vi.fn();
+  const close = vi.fn();
+  const transport: PreviewTransport = async ({ url }) => {
+    if (url.pathname === '/site.png')
+      return previewResponse(200, { 'content-type': 'image/png' }, fixturePng);
+    return {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+      close,
+      body: (async function* () {
+        yield Buffer.from('<html><head><script>const marker="</head>"</script>');
+        yield Buffer.from('<title>Slow site</title><link rel="icon" href="/site.png"></hea');
+        yield Buffer.from('d><body>');
+        readBody();
+        await delay(300);
+        yield Buffer.from('</body></html>');
+      })(),
+    };
+  };
+  const preview = new LinkPreview(
+    { resolve: async () => [publicFixtureIp], transport, deadlineMs: 200 },
+    new RasterSlots(),
+  );
+  await expect(preview.scan('https://example.com/', true)).resolves.toMatchObject({
+    outcome: 'available',
+    title: 'Slow site',
+    icon: { ext: 'png' },
+  });
+  expect(readBody).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it('enforces the same deadline during DNS and while receiving the body', async () => {
   const transport = vi.fn<PreviewTransport>();
   const slowDns = new LinkPreview(

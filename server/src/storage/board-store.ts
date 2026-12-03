@@ -231,11 +231,14 @@ export class BoardStore {
     private readonly disk: DiskOperations,
   ) {}
 
-  static async open(directory: string, { init = false, disk = diskOperations } = {}) {
+  static async open(
+    directory: string,
+    { init = false, recoverLegacyLock = false, disk = diskOperations } = {},
+  ) {
     if (init) await mkdir(directory, { recursive: true, mode: 0o700 });
     const root = await realpath(directory);
     if (!(await stat(root)).isDirectory()) throw new Error('The data path must be a directory.');
-    const release = await acquireLock(root);
+    const release = await acquireLock(root, recoverLegacyLock);
     try {
       if (init) {
         const entries = await readdir(root);
@@ -394,15 +397,17 @@ export class BoardStore {
   }
 
   createMarkdown(request: CreateMarkdownRequest) {
-    const { id, x, y, markdown, name, expectedRevision } = request;
+    const { id, x, y, markdown, name, appearance, expectedRevision } = request;
     checkMarkdownLength(markdown);
     return this.mutate(expectedRevision, (board) => {
       assertNewNode(board, id);
-      const { node, note } = createNoteAt({ id, x, y, name }, markdown);
+      const created = createNoteAt({ id, x, y, name }, markdown);
+      const node =
+        appearance && appearance !== 'paper' ? { ...created.node, appearance } : created.node;
       return {
         candidate: { ...board, nodes: [...board.nodes, node] },
         fields: { node },
-        notes: [note],
+        notes: [created.note],
       };
     });
   }
@@ -420,21 +425,27 @@ export class BoardStore {
     };
   }
 
-  updateMarkdown(id: string, { expectedRevision, markdown }: UpdateMarkdownRequest) {
+  updateMarkdown(id: string, { expectedRevision, markdown, appearance }: UpdateMarkdownRequest) {
     checkMarkdownLength(markdown);
     return this.mutate(expectedRevision, async (board) => {
       const current = findMarkdown(board, id);
       const previous = await this.readMarkdownVersion(current.contentId);
-      if (markdown === previous.markdown) return { candidate: board, fields: { node: current } };
-      const contentId = randomUUID();
+      const contentChanged = markdown !== previous.markdown;
+      const currentAppearance = current.appearance ?? 'paper';
+      const nextAppearance = appearance ?? currentAppearance;
+      if (!contentChanged && nextAppearance === currentAppearance)
+        return { candidate: board, fields: { node: current } };
+      const contentId = contentChanged ? randomUUID() : current.contentId;
       const node = { ...current, contentId };
+      if (nextAppearance === 'paper') delete node.appearance;
+      else node.appearance = nextAppearance;
       return {
         candidate: {
           ...board,
           nodes: board.nodes.map((existing) => (existing.id === id ? node : existing)),
         },
         fields: { node },
-        notes: [{ contentId, markdown }],
+        notes: contentChanged ? [{ contentId, markdown }] : [],
       };
     });
   }

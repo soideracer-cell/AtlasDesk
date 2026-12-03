@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { Axis, FileName, Id, MarkdownNode, MutationResult, Revision } from './board.js';
+import {
+  Axis,
+  FileName,
+  Id,
+  MarkdownNode,
+  MutationResult,
+  NoteAppearance,
+  Revision,
+} from './board.js';
 
 export const MAX_MARKDOWN_BYTES = 128 * 1024;
 export const MARKDOWN_NODE_SIZE = { width: 320, height: 220 } as const;
@@ -12,7 +20,10 @@ const MarkdownText = z
   .string()
   .refine((value) => !/[\uD800-\uDFFF]/u.test(value), 'Invalid Unicode text');
 
-export const UpdateMarkdownRequest = RevisionRequest.extend({ markdown: MarkdownText });
+export const UpdateMarkdownRequest = RevisionRequest.extend({
+  markdown: MarkdownText,
+  appearance: NoteAppearance.optional(),
+});
 export type UpdateMarkdownRequest = z.infer<typeof UpdateMarkdownRequest>;
 
 export const CreateMarkdownRequest = UpdateMarkdownRequest.extend({

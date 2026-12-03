@@ -1,10 +1,11 @@
 import {
   MAX_MARKDOWN_BYTES,
+  NoteAppearance,
   type BoardState,
   type MarkdownNode,
   type Point,
 } from '@atlasdesk/shared';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useDeferredValue, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { NoteActions, SaveResult } from '../api/use-board.js';
 import { MarkdownPreview } from './MarkdownPreview.js';
 
@@ -14,6 +15,21 @@ export type EditorTarget =
 
 type Operation = 'save' | 'delete';
 type Feedback = { operation: Operation; result: Exclude<SaveResult, { kind: 'saved' }> };
+const documentModes = { split: '分栏', edit: '仅编辑', preview: '仅预览' } as const;
+const readingThemes = { light: '浅色', dark: '深色', warm: '暖色' } as const;
+type ReadingTheme = keyof typeof readingThemes;
+const appearanceLabels = { paper: '素纸', ruled: '横线纸', grid: '方格纸' } as const;
+const readingThemePreference = 'atlasdesk.markdown-theme';
+
+function savedTheme(): ReadingTheme {
+  try {
+    const value = localStorage.getItem(readingThemePreference);
+    if (value === 'light' || value === 'dark' || value === 'warm') return value;
+  } catch {
+    // Private sessions can use the editor without persisting the preference.
+  }
+  return 'light';
+}
 
 export function NoteEditor({
   target,
@@ -29,6 +45,14 @@ export function NoteEditor({
   const dialog = useRef<HTMLDialogElement>(null);
   const writePending = useRef(false);
   const [draft, setDraft] = useState<string | null>(target.kind === 'create' ? '' : null);
+  const previewDraft = useDeferredValue(draft);
+  const originalAppearance =
+    (target.kind === 'edit' ? target.node.appearance : undefined) ?? 'paper';
+  const [appearance, setAppearance] = useState<NoteAppearance>(originalAppearance);
+  const [originalText, setOriginalText] = useState(target.kind === 'create' ? '' : null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [view, setView] = useState<keyof typeof documentModes>('split');
+  const [theme, setTheme] = useState(savedTheme);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -51,8 +75,10 @@ export function NoteEditor({
     void loadMarkdown(id, contentId, abort.signal).then(
       (response) => {
         if (abort.signal.aborted) return;
-        if (response.contentId === contentId) setDraft(response.markdown);
-        else setLoadError('便签已更新，请关闭后重新打开。');
+        if (response.contentId === contentId) {
+          setOriginalText(response.markdown);
+          setDraft(response.markdown);
+        } else setLoadError('便签已更新，请关闭后重新打开。');
       },
       () => {
         if (!abort.signal.aborted) setLoadError('无法读取便签，请关闭后重试。');
@@ -83,10 +109,15 @@ export function NoteEditor({
           id: target.id,
           ...target.position,
           markdown: draft ?? '',
+          ...(appearance === 'paper' ? {} : { appearance }),
           expectedRevision: revision,
         });
       } else {
-        result = await actions.updateMarkdown(target.node.id, draft ?? '', revision);
+        result = await actions.updateMarkdown(target.node.id, {
+          markdown: draft ?? '',
+          expectedRevision: revision,
+          ...(appearance === originalAppearance ? {} : { appearance }),
+        });
       }
       if (result.kind === 'saved') close();
       else setFeedback({ operation, result });
@@ -116,6 +147,15 @@ export function NoteEditor({
     if (!conflict) void apply('save', target.revision);
   }
 
+  function changeTheme(value: ReadingTheme) {
+    setTheme(value);
+    try {
+      localStorage.setItem(readingThemePreference, value);
+    } catch {
+      // The current view still uses the selected theme.
+    }
+  }
+
   return (
     <dialog
       ref={dialog}
@@ -123,19 +163,65 @@ export function NoteEditor({
       className="note-editor"
       onCancel={(event) => {
         event.preventDefault();
-        if (!saving) close();
+        if (saving) return;
+        if (!confirmDiscard && (draft !== originalText || appearance !== originalAppearance))
+          setConfirmDiscard(true);
+        else if (!confirmDiscard) close();
+        else setConfirmDiscard(false);
       }}
     >
       <form onSubmit={submit}>
-        <h2 id="note-editor-title">
-          {target.kind === 'create' ? '新建 Markdown 便签' : '编辑 Markdown 便签'}
-        </h2>
-        {target.kind === 'edit' && target.node.name && <p>{target.node.name}</p>}
+        <header className="note-editor-heading">
+          <h2 id="note-editor-title">
+            {target.kind === 'create' ? '新建 Markdown 便签' : '编辑 Markdown 便签'}
+          </h2>
+          {target.kind === 'edit' && target.node.name && <p>{target.node.name}</p>}
+        </header>
+        <div className="note-editor-toolbar">
+          <div className="note-editor-views" role="group" aria-label="编辑器布局">
+            {(Object.keys(documentModes) as (keyof typeof documentModes)[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={view === mode}
+                onClick={() => setView(mode)}
+              >
+                {documentModes[mode]}
+              </button>
+            ))}
+          </div>
+          <label>
+            便签质感{' '}
+            <select
+              value={appearance}
+              onChange={(event) => setAppearance(NoteAppearance.parse(event.target.value))}
+            >
+              {NoteAppearance.options.map((option) => (
+                <option key={option} value={option}>
+                  {appearanceLabels[option]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            阅读皮肤{' '}
+            <select
+              value={theme}
+              onChange={(event) => changeTheme(event.target.value as ReadingTheme)}
+            >
+              {Object.entries(readingThemes).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         {draft === null ? (
           <p role="status">{loadError ?? '正在读取原文'}</p>
         ) : (
-          <div className="note-editor-columns">
-            <div className="note-editor-pane">
+          <div className="note-editor-columns" data-view={view}>
+            <div className="note-editor-pane note-editor-source" hidden={view === 'preview'}>
               <label htmlFor="note-source">Markdown 原文</label>
               <textarea
                 id="note-source"
@@ -145,10 +231,18 @@ export function NoteEditor({
                 spellCheck={false}
               />
             </div>
-            <section className="note-editor-pane" aria-label="实时预览">
+            <section
+              className="note-editor-pane note-editor-reading"
+              aria-label="实时预览"
+              hidden={view === 'edit'}
+            >
               <h3>实时预览</h3>
-              <div className="note-editor-preview">
-                {sizeExceeded ? <p>便签超过 128 KiB。</p> : <MarkdownPreview text={draft} />}
+              <div className="note-editor-preview" data-reading={theme}>
+                {sizeExceeded ? (
+                  <p>便签超过 128 KiB。</p>
+                ) : (
+                  <MarkdownPreview text={previewDraft ?? ''} theme={theme} />
+                )}
               </div>
             </section>
           </div>
@@ -202,6 +296,7 @@ export function NoteEditor({
         )}
 
         <div className="note-editor-actions">
+          {confirmDiscard && <p role="alert">草稿尚未保存。点击「放弃」退出，或继续编辑。</p>}
           {target.kind === 'edit' &&
             !conflict &&
             (confirmDelete ? (

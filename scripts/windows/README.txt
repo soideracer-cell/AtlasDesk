@@ -3,7 +3,8 @@ AtlasDesk for Windows x64
 Extract the entire ZIP to a local directory and run AtlasDesk.exe.
 Keep its console open while using AtlasDesk or its MCP tools.
 The launcher opens and signs in to your board in the default browser.
-Press Ctrl+C in the console to stop AtlasDesk.
+Close the console window or press Ctrl+C to stop AtlasDesk. If startup fails,
+the launcher shows a dialog and writes a summary to startup.log where possible.
 
 The Node.js runtime and production dependencies are included.
 

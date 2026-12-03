@@ -1,0 +1,1213 @@
+/* github-markdown-css 7f38dcb9054bc5d860fac65291f5c98fef47932c, MIT. See LICENSE. Selectors scoped to AtlasDesk previews. */
+/*light */
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) {
+  color-scheme: light;
+  /** CSS default easing. Use for hover state changes and micro-interactions. */
+  /** Accelerating motion. Use for elements exiting the viewport (moving off-screen). */
+  /** Smooth acceleration and deceleration. Use for elements moving or morphing within the viewport. */
+  /** Decelerating motion. Use for elements entering the viewport or appearing on screen. */
+  /** Constant motion with no acceleration. Use for continuous animations like progress bars or loaders. */
+  -ms-text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
+  margin: 0;
+  font-weight: 400;
+  color: #1f2328;
+  background-color: #ffffff;
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif,
+    'Apple Color Emoji', 'Segoe UI Emoji';
+  font-size: 16px;
+  line-height: 1.5;
+  word-wrap: break-word;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a {
+  text-decoration: underline;
+  text-underline-offset: 0.2rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .octicon {
+  display: inline-block;
+  fill: currentColor;
+  vertical-align: text-bottom;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  h1:hover
+  .anchor
+  .octicon-link:before,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  h2:hover
+  .anchor
+  .octicon-link:before,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  h3:hover
+  .anchor
+  .octicon-link:before,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  h4:hover
+  .anchor
+  .octicon-link:before,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  h5:hover
+  .anchor
+  .octicon-link:before,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  h6:hover
+  .anchor
+  .octicon-link:before {
+  width: 16px;
+  height: 16px;
+  content: ' ';
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' version='1.1' aria-hidden='true'><path fill-rule='evenodd' d='M7.775 3.275a.75.75 0 001.06 1.06l1.25-1.25a2 2 0 112.83 2.83l-2.5 2.5a2 2 0 01-2.83 0 .75.75 0 00-1.06 1.06 3.5 3.5 0 004.95 0l2.5-2.5a3.5 3.5 0 00-4.95-4.95l-1.25 1.25zm-4.69 9.64a2 2 0 010-2.83l2.5-2.5a2 2 0 012.83 0 .75.75 0 001.06-1.06 3.5 3.5 0 00-4.95 0l-2.5 2.5a3.5 3.5 0 004.95 4.95l1.25-1.25a.75.75 0 00-1.06-1.06l-1.25 1.25a2 2 0 01-2.83 0z'></path></svg>");
+  mask-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' version='1.1' aria-hidden='true'><path fill-rule='evenodd' d='M7.775 3.275a.75.75 0 001.06 1.06l1.25-1.25a2 2 0 112.83 2.83l-2.5 2.5a2 2 0 01-2.83 0 .75.75 0 00-1.06 1.06 3.5 3.5 0 004.95 0l2.5-2.5a3.5 3.5 0 00-4.95-4.95l-1.25 1.25zm-4.69 9.64a2 2 0 010-2.83l2.5-2.5a2 2 0 012.83 0 .75.75 0 001.06-1.06 3.5 3.5 0 00-4.95 0l-2.5 2.5a3.5 3.5 0 004.95 4.95l1.25-1.25a.75.75 0 00-1.06-1.06l-1.25 1.25a2 2 0 01-2.83 0z'></path></svg>");
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) details,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) figcaption,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) figure {
+  display: block;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary {
+  display: list-item;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [hidden] {
+  display: none !important;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a {
+  background-color: rgba(0, 0, 0, 0);
+  color: #0969da;
+  text-decoration: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) abbr[title] {
+  border-bottom: none;
+  -webkit-text-decoration: underline dotted;
+  text-decoration: underline dotted;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) b,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) strong {
+  font-weight: 600;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) dfn {
+  font-style: italic;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h1 {
+  margin: 0.67em 0;
+  font-weight: 600;
+  padding-bottom: 0.3em;
+  font-size: 2em;
+  border-bottom: 1px solid #d1d9e0b3;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) mark {
+  background-color: #fff8c5;
+  color: #1f2328;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) small {
+  font-size: 90%;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) sub,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) sup {
+  font-size: 75%;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) sub {
+  bottom: -0.25em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) sup {
+  top: -0.5em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) img {
+  border-style: none;
+  max-width: 100%;
+  box-sizing: content-box;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) kbd,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) samp {
+  font-family: monospace;
+  font-size: 1em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) figure {
+  margin: 1em 2.5rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) hr {
+  box-sizing: content-box;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0);
+  border-bottom: 1px solid #d1d9e0b3;
+  height: 0.25em;
+  padding: 0;
+  margin: 1.5rem 0;
+  background-color: #d1d9e0;
+  border: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input {
+  font: inherit;
+  margin: 0;
+  overflow: visible;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [type='button'],
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [type='reset'],
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [type='submit'] {
+  -webkit-appearance: button;
+  appearance: button;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [type='checkbox'],
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [type='radio'] {
+  box-sizing: border-box;
+  padding: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [type='number']::-webkit-inner-spin-button,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [type='number']::-webkit-outer-spin-button {
+  height: auto;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [type='search']::-webkit-search-cancel-button,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [type='search']::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ::-webkit-input-placeholder {
+  color: inherit;
+  opacity: 0.54;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ::-webkit-file-upload-button {
+  -webkit-appearance: button;
+  appearance: button;
+  font: inherit;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:hover {
+  text-decoration: underline;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ::placeholder {
+  color: #59636e;
+  opacity: 1;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) hr::before {
+  display: table;
+  content: '';
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) hr::after {
+  display: table;
+  clear: both;
+  content: '';
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table {
+  border-spacing: 0;
+  border-collapse: collapse;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow: auto;
+  font-variant: tabular-nums;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) td,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) th {
+  padding: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) details summary {
+  cursor: pointer;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:focus,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [role='button']:focus,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input[type='radio']:focus,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input[type='checkbox']:focus {
+  outline: 2px solid var(--borderColor-accent-emphasis);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [role='button']:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  input[type='radio']:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  input[type='checkbox']:focus:not(:focus-visible) {
+  outline: solid 1px rgba(0, 0, 0, 0);
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:focus-visible,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [role='button']:focus-visible,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input[type='radio']:focus-visible,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--borderColor-accent-emphasis);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:not([class]):focus,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:not([class]):focus-visible,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input[type='radio']:focus,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input[type='radio']:focus-visible,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input[type='checkbox']:focus,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  input[type='checkbox']:focus-visible {
+  outline-offset: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) kbd {
+  display: inline-block;
+  padding: 0.25rem;
+  font:
+    11px ui-monospace,
+    SFMono-Regular,
+    SF Mono,
+    Menlo,
+    Consolas,
+    Liberation Mono,
+    monospace;
+  line-height: 10px;
+  color: #1f2328;
+  vertical-align: middle;
+  background-color: #f6f8fa;
+  border: solid 1px var(--borderColor-muted);
+  border-bottom-color: var(--borderColor-muted);
+  border-radius: 6px;
+  box-shadow: inset 0 -1px 0 var(--borderColor-muted);
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h1,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h2,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h3,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h4,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h5,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h6 {
+  margin-top: 1.5rem;
+  margin-bottom: 1rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h2 {
+  font-weight: 600;
+  padding-bottom: 0.3em;
+  font-size: 1.5em;
+  border-bottom: 1px solid #d1d9e0b3;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h3 {
+  font-weight: 600;
+  font-size: 1.25em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h4 {
+  font-weight: 600;
+  font-size: 1em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h5 {
+  font-weight: 600;
+  font-size: 0.875em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h6 {
+  font-weight: 600;
+  font-size: 0.85em;
+  color: #59636e;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) p {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) blockquote {
+  margin: 0;
+  padding: 0 1em;
+  color: #59636e;
+  border-left: 0.25em solid #d1d9e0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-left: 2em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol ol,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul ol {
+  list-style-type: lower-roman;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul ul ol,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul ol ol,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol ul ol,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol ol ol {
+  list-style-type: lower-alpha;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) dd {
+  margin-left: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) tt,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) samp {
+  font-family:
+    ui-monospace,
+    SFMono-Regular,
+    SF Mono,
+    Menlo,
+    Consolas,
+    Liberation Mono,
+    monospace;
+  font-size: 12px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre {
+  margin-top: 0;
+  margin-bottom: 0;
+  font-family:
+    ui-monospace,
+    SFMono-Regular,
+    SF Mono,
+    Menlo,
+    Consolas,
+    Liberation Mono,
+    monospace;
+  font-size: 12px;
+  word-wrap: normal;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .octicon {
+  display: inline-block;
+  overflow: visible !important;
+  vertical-align: text-bottom;
+  fill: currentColor;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input::-webkit-outer-spin-button,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) input::-webkit-inner-spin-button {
+  margin: 0;
+  appearance: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .mr-2 {
+  margin-right: 0.5rem !important;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])::before {
+  display: table;
+  content: '';
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])::after {
+  display: table;
+  clear: both;
+  content: '';
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) > *:first-child {
+  margin-top: 0 !important;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) > *:last-child {
+  margin-bottom: 0 !important;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:not([href]) {
+  color: inherit;
+  text-decoration: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .absent {
+  color: #d1242f;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .anchor {
+  float: left;
+  padding-right: 0.25rem;
+  margin-left: -20px;
+  line-height: 1;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .anchor:focus {
+  outline: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) p,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) blockquote,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) dl,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) details {
+  margin-top: 0;
+  margin-bottom: 1rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) blockquote > :first-child {
+  margin-top: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h1 .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h2 .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h3 .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h4 .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h5 .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h6 .octicon-link {
+  color: #1f2328;
+  vertical-align: middle;
+  visibility: hidden;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h1:hover .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h2:hover .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h3:hover .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h4:hover .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h5:hover .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h6:hover .anchor {
+  text-decoration: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h1:hover .anchor .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h2:hover .anchor .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h3:hover .anchor .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h4:hover .anchor .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h5:hover .anchor .octicon-link,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h6:hover .anchor .octicon-link {
+  visibility: visible;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h1 tt,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h1 code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h2 tt,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h2 code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h3 tt,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h3 code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h4 tt,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h4 code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h5 tt,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h5 code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h6 tt,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) h6 code {
+  padding: 0 0.2em;
+  font-size: inherit;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h1,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h2,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h3,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h4,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h5,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h6 {
+  display: inline-block;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h1 .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h2 .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h3 .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h4 .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h5 .anchor,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h6 .anchor {
+  margin-left: -40px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h1,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary h2 {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul.no-list,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol.no-list {
+  padding: 0;
+  list-style-type: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol[type='a s'] {
+  list-style-type: lower-alpha;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol[type='A s'] {
+  list-style-type: upper-alpha;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol[type='i s'] {
+  list-style-type: lower-roman;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol[type='I s'] {
+  list-style-type: upper-roman;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol[type='1'] {
+  list-style-type: decimal;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) div > ol:not([type]) {
+  list-style-type: decimal;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul ul,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ul ol,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol ol,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) ol ul {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) li > p {
+  margin-top: 1rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) li + li {
+  margin-top: 0.25em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) dl {
+  padding: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) dl dt {
+  padding: 0;
+  margin-top: 1rem;
+  font-size: 1em;
+  font-style: italic;
+  font-weight: 600;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) dl dd {
+  padding: 0 1rem;
+  margin-bottom: 1rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table th {
+  font-weight: 600;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table th,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table td {
+  padding: 6px 13px;
+  border: 1px solid #d1d9e0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table td > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table tr {
+  background-color: #ffffff;
+  border-top: 1px solid #d1d9e0b3;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table tr:nth-child(2n) {
+  background-color: #f6f8fa;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) table img {
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) img[align='right'] {
+  padding-left: 20px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) img[align='left'] {
+  padding-right: 20px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .emoji {
+  max-width: none;
+  vertical-align: text-top;
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.frame {
+  display: block;
+  overflow: hidden;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.frame > span {
+  display: block;
+  float: left;
+  width: auto;
+  padding: 7px;
+  margin: 13px 0 0;
+  overflow: hidden;
+  border: 1px solid #d1d9e0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.frame span img {
+  display: block;
+  float: left;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.frame span span {
+  display: block;
+  padding: 5px 0 0;
+  clear: both;
+  color: #1f2328;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.align-center {
+  display: block;
+  overflow: hidden;
+  clear: both;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.align-center > span {
+  display: block;
+  margin: 13px auto 0;
+  overflow: hidden;
+  text-align: center;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.align-center span img {
+  margin: 0 auto;
+  text-align: center;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.align-right {
+  display: block;
+  overflow: hidden;
+  clear: both;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.align-right > span {
+  display: block;
+  margin: 13px 0 0;
+  overflow: hidden;
+  text-align: right;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.align-right span img {
+  margin: 0;
+  text-align: right;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.float-left {
+  display: block;
+  float: left;
+  margin-right: 13px;
+  overflow: hidden;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.float-left span {
+  margin: 13px 0 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.float-right {
+  display: block;
+  float: right;
+  margin-left: 13px;
+  overflow: hidden;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) span.float-right > span {
+  display: block;
+  margin: 13px auto 0;
+  overflow: hidden;
+  text-align: right;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) tt {
+  padding: 0.2em 0.4em;
+  margin: 0;
+  font-size: 85%;
+  white-space: break-spaces;
+  background-color: #818b981f;
+  border-radius: 6px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) code br,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) tt br {
+  display: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) del code {
+  text-decoration: inherit;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) samp {
+  font-size: 85%;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre code {
+  font-size: 100%;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre > code {
+  padding: 0;
+  margin: 0;
+  word-break: normal;
+  white-space: pre;
+  background: rgba(0, 0, 0, 0);
+  border: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .highlight {
+  margin-bottom: 1rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .highlight pre {
+  margin-bottom: 0;
+  word-break: normal;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .highlight pre,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre {
+  padding: 1rem;
+  overflow: auto;
+  font-size: 85%;
+  line-height: 1.45;
+  color: #1f2328;
+  background-color: #f6f8fa;
+  border-radius: 6px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre code,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) pre tt {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+  line-height: inherit;
+  word-wrap: normal;
+  background-color: rgba(0, 0, 0, 0);
+  border: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .csv-data td,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .csv-data th {
+  padding: 5px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .csv-data .blob-num {
+  padding: 10px 0.5rem 9px;
+  text-align: right;
+  background: #ffffff;
+  border: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .csv-data tr {
+  border-top: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .csv-data th {
+  font-weight: 600;
+  background: #f6f8fa;
+  border-top: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [data-footnote-ref]::before {
+  content: '[';
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) [data-footnote-ref]::after {
+  content: ']';
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .footnotes {
+  font-size: 12px;
+  color: #59636e;
+  border-top: 1px solid #d1d9e0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .footnotes ol {
+  padding-left: 1rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .footnotes ol ul {
+  display: inline-block;
+  padding-left: 1rem;
+  margin-top: 1rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .footnotes li {
+  position: relative;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .footnotes li:target::before {
+  position: absolute;
+  top: calc(0.5rem * -1);
+  right: calc(0.5rem * -1);
+  bottom: calc(0.5rem * -1);
+  left: calc(1.5rem * -1);
+  pointer-events: none;
+  content: '';
+  border: 2px solid #0969da;
+  border-radius: 6px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .footnotes li:target {
+  color: #1f2328;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .footnotes
+  .data-footnote-backref
+  g-emoji {
+  font-family: monospace;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-c {
+  color: #59636e;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-c1,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-s .pl-v {
+  color: #0550ae;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-e,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-en {
+  color: #6639ba;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-smi,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-s .pl-s1 {
+  color: #1f2328;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-ent {
+  color: #0550ae;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-k {
+  color: #cf222e;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-s,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-pds,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-s .pl-pse .pl-s1,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-sr,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-sr .pl-cce,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-sr .pl-sre,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-sr .pl-sra {
+  color: #0a3069;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-v,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-smw {
+  color: #953800;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-bu {
+  color: #82071e;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-ii {
+  color: var(--fgColor-danger);
+  background-color: var(--bgColor-danger-muted);
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-c2 {
+  color: #f6f8fa;
+  background-color: #cf222e;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-sr .pl-cce {
+  font-weight: bold;
+  color: #116329;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-ml {
+  color: #3b2300;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mh,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mh .pl-en,
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-ms {
+  font-weight: bold;
+  color: #0550ae;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mi {
+  font-style: italic;
+  color: #1f2328;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mb {
+  font-weight: bold;
+  color: #1f2328;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-md {
+  color: #82071e;
+  background-color: #ffebe9;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mi1 {
+  color: #116329;
+  background-color: #dafbe1;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mc {
+  color: #953800;
+  background-color: #ffd8b5;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mi2 {
+  color: #d1d9e0;
+  background-color: #0550ae;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-mdr {
+  font-weight: bold;
+  color: #8250df;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-ba {
+  color: #59636e;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-sg {
+  color: #818b98;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .pl-corl {
+  text-decoration: underline;
+  color: #0a3069;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [role='button']:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [role='tabpanel'][tabindex='0']:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) button:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) summary:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) a:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  [tabindex='0']:focus:not(:focus-visible),
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  details-dialog:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) g-emoji {
+  display: inline-block;
+  min-width: 1ch;
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol';
+  font-size: 1em;
+  font-style: normal !important;
+  font-weight: 400;
+  line-height: 1;
+  vertical-align: -0.075em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) g-emoji img {
+  width: 1em;
+  height: 1em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  a:has(> p, > div, > pre, > blockquote) {
+  display: block;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  a:has(> p, > div, > pre, > blockquote):not(:has(.snippet-clipboard-content, > pre)) {
+  width: fit-content;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  a:has(> p, > div, > pre, > blockquote):has(.snippet-clipboard-content, > pre):focus-visible {
+  outline: 2px solid var(--borderColor-accent-emphasis);
+  outline-offset: 2px;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .task-list-item {
+  list-style-type: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .task-list-item label {
+  font-weight: 400;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .task-list-item.enabled label {
+  cursor: pointer;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .task-list-item + .task-list-item {
+  margin-top: 0.25rem;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .task-list-item .handle {
+  display: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .task-list-item-checkbox {
+  margin: 0 0.2em 0.25em -1.4em;
+  vertical-align: middle;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  ul:dir(rtl)
+  .task-list-item-checkbox {
+  margin: 0 -1.6em 0.25em 0.2em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  ol:dir(rtl)
+  .task-list-item-checkbox {
+  margin: 0 -1.6em 0.25em 0.2em;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .contains-task-list:hover
+  .task-list-item-convert-container,
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .contains-task-list:focus-within
+  .task-list-item-convert-container {
+  display: block;
+  width: auto;
+  height: 24px;
+  overflow: visible;
+  clip-path: none;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  ::-webkit-calendar-picker-indicator {
+  filter: invert(50%);
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .markdown-alert {
+  padding: 0.5rem 1rem;
+  margin-bottom: 1rem;
+  color: inherit;
+  border-left: 0.25em solid #d1d9e0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .markdown-alert > :first-child {
+  margin-top: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .markdown-alert > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert
+  .markdown-alert-title {
+  display: flex;
+  font-weight: 500;
+  align-items: center;
+  line-height: 1;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-note {
+  border-left-color: #0969da;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-note
+  .markdown-alert-title {
+  color: #0969da;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-important {
+  border-left-color: #8250df;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-important
+  .markdown-alert-title {
+  color: #8250df;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-warning {
+  border-left-color: #9a6700;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-warning
+  .markdown-alert-title {
+  color: #9a6700;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm']) .markdown-alert.markdown-alert-tip {
+  border-left-color: #1a7f37;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-tip
+  .markdown-alert-title {
+  color: #1a7f37;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-caution {
+  border-left-color: #cf222e;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .markdown-alert.markdown-alert-caution
+  .markdown-alert-title {
+  color: #d1242f;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  > *:first-child
+  > .heading-element:first-child {
+  margin-top: 0 !important;
+}
+
+.markdown-preview:is([data-theme='light'], [data-theme='warm'])
+  .highlight
+  pre:has(+ .zeroclipboard-container) {
+  min-height: 52px;
+}

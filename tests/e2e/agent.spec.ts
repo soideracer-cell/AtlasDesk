@@ -63,8 +63,13 @@ test('copies a connection prompt and a working MCP configuration from the author
       await expect(dialog).toContainText('--import-root');
       await dialog.getByRole('button', { name: '复制给 Agent' }).click();
       const prompt = await page.evaluate(() => sessionStorage.getItem('test-copy'));
-      expect(prompt).toContain('codex mcp add');
+      expect(prompt).not.toContain('codex mcp add');
       expect(prompt).toContain('先只验证连接');
+      await dialog.getByLabel('客户端').selectOption('codex');
+      await expect(dialog.getByRole('textbox', { name: '给 Agent 的连接指令' })).toHaveValue(
+        /codex mcp add/,
+      );
+      await dialog.getByLabel('客户端').selectOption('generic');
       await dialog.getByRole('button', { name: 'MCP 配置' }).click();
       await dialog.getByRole('button', { name: '复制配置' }).click();
       const configText = await dialog.getByRole('textbox', { name: 'MCP JSON 配置' }).inputValue();

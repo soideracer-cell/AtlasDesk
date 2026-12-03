@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import {
   cp,
   link,
@@ -12,6 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { hostname } from 'node:os';
 import { createInterface } from 'node:readline';
 import type { BatchArrangeRequest } from '@atlasdesk/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -96,6 +98,35 @@ describe('board storage', () => {
     await writeFile(owner, '{"pid":0}');
     await expect(BoardStore.open(folder.root)).rejects.toThrow(/locked/);
     expect(await readFile(owner, 'utf8')).toBe('{"pid":0}');
+  });
+
+  it('recovers a dead local owner with exactly one writer and preserves the board', async () => {
+    const processFixture = spawn(process.execPath, ['-e', ''], { windowsHide: true });
+    const pid = processFixture.pid;
+    await once(processFixture, 'exit');
+    const lock = file(LOCK_NAME);
+    await mkdir(lock);
+    await writeFile(
+      join(lock, 'owner.json'),
+      JSON.stringify({ id: randomUUID(), pid, host: hostname() }),
+    );
+    await writeFile(join(lock, 'desktop.txt'), 'old ticket');
+    const attempts = await Promise.allSettled([
+      BoardStore.open(folder.root),
+      BoardStore.open(folder.root),
+    ]);
+    const opened = attempts.filter((result) => result.status === 'fulfilled');
+    try {
+      expect(opened).toHaveLength(1);
+      expect(opened[0]?.value.read()).toEqual(await diskBoard());
+      const recovered = (await readdir(folder.root)).find((name) =>
+        name.startsWith('.atlasdesk-recovered-'),
+      );
+      expect(recovered).toBeDefined();
+      expect(await readdir(file(recovered))).toEqual(['owner.json']);
+    } finally {
+      await Promise.all(opened.map((result) => result.value.close()));
+    }
   });
 
   it.each(['before backup replacement', 'before primary replacement'])(

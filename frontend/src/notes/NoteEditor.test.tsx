@@ -150,8 +150,8 @@ it('preserves the draft on conflict and requires comparing the new note before s
   expect(source.value).toBe('我的草稿');
   await actor.click(screen.getByRole('button', { name: '保存草稿到当前版本' }));
   expect(updateMarkdown.mock.calls).toEqual([
-    [node.id, '我的草稿', 0],
-    [node.id, '我的草稿', 1],
+    [node.id, { markdown: '我的草稿', expectedRevision: 0 }],
+    [node.id, { markdown: '我的草稿', expectedRevision: 1 }],
   ]);
   expect(close).toHaveBeenCalledOnce();
 });

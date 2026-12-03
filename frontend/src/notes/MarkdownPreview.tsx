@@ -21,9 +21,15 @@ function webUrl(value: string) {
   }
 }
 
-export const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
+export const MarkdownPreview = memo(function MarkdownPreview({
+  text,
+  theme,
+}: {
+  text: string;
+  theme?: 'light' | 'dark' | 'warm';
+}) {
   return (
-    <div className="markdown-preview">
+    <div className="markdown-preview" data-theme={theme}>
       <Markdown skipHtml disallowedElements={['img']} urlTransform={webUrl} components={components}>
         {text}
       </Markdown>

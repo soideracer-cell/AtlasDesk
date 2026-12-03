@@ -69,6 +69,8 @@ try {
     Invoke-WebRequest -Uri "https://raw.githubusercontent.com/nodejs/node/$nodeVersion/LICENSE" `
         -OutFile (Join-Path $runtime 'LICENSE.txt') -TimeoutSec 30
     Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $app
+    Copy-Item -LiteralPath (Join-Path $project 'frontend/src/notes/themes/LICENSE') `
+        -Destination (Join-Path $app 'MARKDOWN-THEME-LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows/README.txt') -Destination $app
     $launcher = Join-Path $app 'AtlasDesk.exe'
     & $compiler /nologo /target:exe /platform:x64 "/out:$launcher" (Join-Path $PSScriptRoot 'windows/Launcher.cs')

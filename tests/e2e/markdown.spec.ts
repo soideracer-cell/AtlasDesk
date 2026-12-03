@@ -58,6 +58,15 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
 
   await doubleClickNote(card);
   await source.fill(saved);
+  await expect.poll(async () => (await source.boundingBox())?.height).toBeGreaterThan(370);
+  await dialog.getByLabel('便签质感').selectOption('ruled');
+  await dialog.getByLabel('阅读皮肤').selectOption('warm');
+  await expect(preview.locator('[data-theme="warm"]')).toBeVisible();
+  await dialog.getByRole('button', { name: '仅预览' }).click();
+  await expect(source).toBeHidden();
+  await dialog.getByRole('button', { name: '仅编辑' }).click();
+  await expect(source).toHaveValue(saved);
+  await dialog.getByRole('button', { name: '分栏' }).click();
   await expect(preview.getByText('保存后的中文与 Emoji 🎉')).toBeVisible();
   await expect(preview.getByRole('link', { name: '参考网页' })).toHaveAttribute(
     'rel',
@@ -86,6 +95,7 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
     await page.goto(restarted.origin);
     await connect(page, restarted.token);
     await expect(card.getByText('保存后的中文与 Emoji 🎉')).toBeVisible();
+    await expect(card).toHaveAttribute('data-appearance', 'ruled');
     const diskResponse = await request.get(`${restarted.origin}/api/v1/nodes/${id}/markdown`, {
       headers: { Authorization: `Bearer ${restarted.token}` },
     });

@@ -22,6 +22,7 @@ async function main() {
       'data-dir': { type: 'string' },
       'import-root': { type: 'string' },
       init: { type: 'boolean', default: false },
+      'recover-legacy-lock': { type: 'boolean', default: false },
       'enable-link-preview': { type: 'boolean', default: false },
       'disable-auto-link-preview': { type: 'boolean', default: false },
     },
@@ -55,7 +56,10 @@ async function main() {
     values['import-root'] === undefined
       ? undefined
       : await allowFileImports(values['import-root'], privateDirectory);
-  const store = await BoardStore.open(privateDirectory, { init: values.init });
+  const store = await BoardStore.open(privateDirectory, {
+    init: values.init,
+    recoverLegacyLock: values['recover-legacy-lock'],
+  });
   const slots = new RasterSlots();
   const uiToken = randomBytes(32).toString('base64url');
   const desktopKey =
@@ -125,6 +129,7 @@ async function main() {
 
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
+  if (process.platform === 'win32') process.once('SIGHUP', onSignal);
   console.log(`AtlasDesk listening at ${address}`);
   // Only the interactive startup terminal receives the credentials.
   console.log(`UI token: ${uiToken}`);

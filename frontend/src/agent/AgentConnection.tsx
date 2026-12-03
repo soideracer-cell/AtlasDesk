@@ -1,6 +1,14 @@
 import { AGENT_SETUP_PATH, AgentSetup } from '@atlasdesk/shared';
 import { useEffect, useRef, useState } from 'react';
-import { connectionText } from './connection-text.js';
+import { agentClients, connectionText, type AgentClient } from './connection-text.js';
+
+const formats = {
+  prompt: '连接指令',
+  config: 'MCP 配置',
+  executable: '可执行文件',
+  arguments: '参数',
+} as const;
+type Format = keyof typeof formats;
 
 export function AgentConnection({
   token,
@@ -15,7 +23,8 @@ export function AgentConnection({
   const textField = useRef<HTMLTextAreaElement>(null);
   const [setup, setSetup] = useState<AgentSetup | null>(null);
   const [failed, setFailed] = useState(false);
-  const [view, setView] = useState<'prompt' | 'config'>('prompt');
+  const [view, setView] = useState<Format>('prompt');
+  const [client, setClient] = useState<AgentClient>('generic');
   const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
@@ -47,7 +56,7 @@ export function AgentConnection({
     return () => controller.abort();
   }, [token, onExpired]);
 
-  const value = setup ? connectionText(setup)[view] : '';
+  const value = setup ? connectionText(setup, client)[view] : '';
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
@@ -87,37 +96,55 @@ export function AgentConnection({
               : '当前可导入网页。启动 AtlasDesk 时指定 --import-root 可开启文件导入。'}
           </p>
           <div className="agent-connection-formats" role="group" aria-label="连接格式">
-            <button
-              type="button"
-              aria-pressed={view === 'prompt'}
-              onClick={() => {
-                setView('prompt');
-                setFeedback('');
-              }}
-            >
-              连接指令
-            </button>
-            <button
-              type="button"
-              aria-pressed={view === 'config'}
-              onClick={() => {
-                setView('config');
-                setFeedback('');
-              }}
-            >
-              MCP 配置
-            </button>
+            <label>
+              客户端{' '}
+              <select
+                value={client}
+                onChange={(event) => {
+                  setClient(event.target.value as AgentClient);
+                  setFeedback('');
+                }}
+              >
+                {Object.entries(agentClients).map(([key, option]) => (
+                  <option key={key} value={key}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p>{agentClients[client].help}</p>
+            {(Object.keys(formats) as Format[]).map((format) => (
+              <button
+                key={format}
+                type="button"
+                aria-pressed={view === format}
+                onClick={() => {
+                  setView(format);
+                  setFeedback('');
+                }}
+              >
+                {formats[format]}
+              </button>
+            ))}
           </div>
           <textarea
             ref={textField}
             value={value}
             readOnly
             spellCheck={false}
-            aria-label={view === 'prompt' ? '给 Agent 的连接指令' : 'MCP JSON 配置'}
+            aria-label={
+              view === 'prompt'
+                ? '给 Agent 的连接指令'
+                : view === 'config'
+                  ? 'MCP JSON 配置'
+                  : formats[view]
+            }
           />
           <div className="agent-connection-actions">
             <button type="button" onClick={() => void copy()}>
-              {view === 'prompt' ? '复制给 Agent' : '复制配置'}
+              {view === 'prompt'
+                ? '复制给 Agent'
+                : `复制${view === 'config' ? '配置' : formats[view]}`}
             </button>
             <span role="status">{feedback}</span>
           </div>

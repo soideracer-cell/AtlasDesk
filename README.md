@@ -6,7 +6,7 @@ AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支
 
 ## Windows 便携版
 
-将 Windows x64 交付包解压到可写目录，双击 `app/AtlasDesk.exe`。程序会在默认浏览器中直接登录画布。内置 Node.js 和生产依赖。使用画布时请保留启动窗口，退出可在窗口中按 `Ctrl+C`。
+将 Windows x64 交付包解压到可写目录，双击 `app/AtlasDesk.exe`。程序会在默认浏览器中直接登录画布。内置 Node.js 和生产依赖。使用画布时请保留启动窗口，退出可点窗口右上角的 X 或按 `Ctrl+C`。启动失败时会显示诊断提示，常见失败的摘要也会写入数据根目录的 `startup.log`。
 
 带 `portable.flag` 的应用首次启动时，会在应用目录旁创建 `AtlasDesk-Data/`。`Board/` 存放画布及附件，`Inbox/` 用于待导入文件。换电脑时，退出 AtlasDesk，再将应用目录和 `AtlasDesk-Data/` 一起复制。若使用 Agent，在新电脑打开画布后点击「连接 Agent」，获取当前路径的 MCP 配置。标准 Windows 包使用 `%LOCALAPPDATA%\AtlasDesk\Board` 和 `%LOCALAPPDATA%\AtlasDesk\Inbox`。
 
@@ -37,6 +37,10 @@ pnpm start --data-dir $atlasData --init
 
 ## Markdown 便签
 
+- 编辑窗口提供分栏、仅编辑和仅预览。可在窗口内选择便签质感和阅读皮肤。便签质感随画布保存，阅读皮肤是浏览器里的偏好。浅色和深色预览使用随包分发的 [MIT Markdown CSS](https://github.com/sindresorhus/github-markdown-css)。
+- v0.1.6 可以直接打开 v0.1.5 画布。保存非默认便签质感后，画布会包含 `appearance` 字段。若需用 v0.1.5 打开同一画布，请先把这些便签改回素纸，或使用升级前的画布副本。
+- 从画布工具栏新建分区，并拖动分区标题栏移动所有成员。单张卡片松手时按卡片中心决定分区归属。移出所有分区后会解除归属。
+
 - 从资源管理器拖入 UTF-8 `.md` 或 `.markdown` 文件，会把内容复制到画布的 `notes/` 目录并创建可编辑便签。卡片会显示原文件名。修改便签会保存到画布副本。
 - 点击卡片上的「导出 MD」会将当前已保存的内容写到画布数据目录的 `exports/`。同名时会自动加编号。Windows 便携版的默认位置是 `AtlasDesk-Data/Board/exports/`。
 
@@ -57,7 +61,7 @@ pnpm start --data-dir $atlasData --init
 
 ## 连接 MCP Agent
 
-AtlasDesk 通过本机 MCP `stdio` 接入 Agent。连接画布后，点右上角「连接 Agent」→「复制给 Agent」，把指令粘贴到同一台电脑上的 Agent 对话。指令已带上启动程序和画布路径，Agent 有权限时可以替你注册，并调用 `snapshot` 验证连接。保持 AtlasDesk 运行。如果客户端需要重新载入 MCP，按提示重启客户端或开启新会话。Codex 的注册命令和重启方式见 [Codex MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)。
+AtlasDesk 通过本机 MCP `stdio` 接入 Agent。打开「连接 Agent」，默认可复制通用指令、JSON 配置或单独复制可执行文件和参数，也可以选择 Codex、Claude Desktop 或 VS Code 查看各自的配置方式。把配置加入客户端的本机 MCP 设置，按客户端提示确认信任，然后用 `snapshot` 验证。保持 AtlasDesk 运行。如果客户端需要重新载入 MCP，按提示重启客户端或开启新会话。[Codex MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
 如果 Agent 无法替你注册，可从同一个窗口切到「MCP 配置」并复制 JSON，按客户端要求添加一个本机 `stdio` 服务器。连接指令和 JSON 均省略运行凭据。
 
@@ -110,7 +114,7 @@ URL 导入可离线完成。成功获取的网页标题、简介和图标保存�
 
 - 一个数据目录对应一个画布和一个服务进程。使用工作区及前端静态目录外的本地磁盘目录，如 `%LOCALAPPDATA%\AtlasDesk\Board`。启动时会检查目录链接解析后的真实位置。若曾将数据放在工作区内，停服后复制整个数据目录到外部位置，再更新 `--data-dir`。运行期间请通过 AtlasDesk 写入，同步盘、网络盘和直接修改运行中的数据目录不在支持范围内。
 - `board.json` 保存当前布局，`board.json.bak` 保存替换前的已提交清单，`notes/` 和 `assets/` 保存引用的内容。备份时先正常关闭服务，复制完整的数据目录。Windows 上会刷新文件内容并替换文件，Node.js 无法以同样的方式刷新目录元数据，断电后的持久性仍依赖文件系统。
-- 如果非正常退出后提示目录已锁定，读取 `.atlasdesk.lock/owner.json` 中的 PID 和启动时间，确认占用目录的 AtlasDesk 进程已经退出。PID 可被操作系统复用，仅看 PID 数字不足以判断。确认后，把数据目录里的 `.atlasdesk.lock` 改名保留，再正常启动。同一数据目录中的另一个 AtlasDesk 进程仍在运行时，不要移走锁。
+- 异常退出后，同一台电脑上确认已经结束的进程锁会自动归档到 `.atlasdesk-recovered-*`，画布原文件仍在原处。若检测到符合条件的 v0.1.5 旧锁，Windows 启动器会询问是否恢复。若进程还存在、来自其他电脑，或锁信息不足，先确认所有副本上的 AtlasDesk 都已退出，再按诊断手动改名保留 `.atlasdesk.lock` 或在受控条件下针对旧锁使用 `--recover-legacy-lock`。PID 可能被复用，单凭 PID 数字无法判定进程身份。
 - 如果 `board.json` 损坏，先停服并保留原目录。把完整数据复制到新目录，确保副本内没有运行锁，再将副本中的 `board.json.bak` 复制为 `board.json`。使用 `--data-dir` 指向副本启动，AtlasDesk 会校验清单和引用文件。备份不可用时启动会失败，原始文件仍可用于排查。
 
 ## 验证

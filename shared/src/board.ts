@@ -23,10 +23,13 @@ export type Zone = z.infer<typeof Zone>;
 // eslint-disable-next-line no-control-regex -- File labels cannot contain filesystem separators or control characters.
 const validFileLabel = /^[^\\/:*?"<>|\u0000-\u001f]+$/;
 export const FileName = z.string().min(1).max(255).regex(validFileLabel);
+export const NoteAppearance = z.enum(['paper', 'ruled', 'grid']);
+export type NoteAppearance = z.infer<typeof NoteAppearance>;
 export const MarkdownNode = NodeBase.extend({
   kind: z.literal('markdown'),
   contentId: Id,
   name: FileName.optional(),
+  appearance: NoteAppearance.optional(),
 });
 export type MarkdownNode = z.infer<typeof MarkdownNode>;
 export const ImageNode = NodeBase.extend({

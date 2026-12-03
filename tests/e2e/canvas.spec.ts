@@ -56,8 +56,6 @@ test('pans, anchors zoom, saves one scaled drag, and reopens after a process cra
 
   await expect(startBoard(root)).rejects.toThrow(/locked/);
   await app.stop('SIGKILL');
-  await expect(startBoard(root)).rejects.toThrow(/locked/);
-  await clearTestLock(root);
   const restarted = await startBoard(root);
   try {
     expect(restarted.token).not.toBe(app.token);
@@ -105,6 +103,81 @@ test('retains a conflicting drag and retries only when requested', async ({
     headers: { Authorization: `Bearer ${token}` },
   });
   expect((await saved.json()).nodes[0]).toMatchObject({ x: 250, y: 185 });
+});
+
+test('moves a zone and its off-screen members, and changes membership at drop', async ({
+  page,
+  request,
+  fixtureBoard,
+}) => {
+  const { origin, token } = fixtureBoard.app;
+  const headers = { Authorization: `Bearer ${token}` };
+  const zone = {
+    id: '123e4567-e89b-42d3-a456-426614174052',
+    title: '学习',
+    x: 100,
+    y: 70,
+    width: 450,
+    height: 330,
+  };
+  const offscreen = '123e4567-e89b-42d3-a456-426614174003';
+  const linkId = '123e4567-e89b-42d3-a456-426614174053';
+  expect(
+    (
+      await request.post(`${origin}/api/v1/nodes/link`, {
+        headers,
+        data: { id: linkId, url: 'https://example.test/', x: 685, y: 375, expectedRevision: 0 },
+      })
+    ).ok(),
+  ).toBeTruthy();
+  expect(
+    (
+      await request.post(`${origin}/api/v1/board/layout`, {
+        headers,
+        data: {
+          expectedRevision: 1,
+          zoneOps: [{ op: 'upsert', zone }],
+          moves: [
+            { nodeId: demoNodeId, x: 160, y: 140, zoneId: zone.id },
+            { nodeId: offscreen, x: 12500, y: -8000, zoneId: zone.id },
+          ],
+        },
+      })
+    ).ok(),
+  ).toBeTruthy();
+  await page.goto(origin);
+  await connect(page, token);
+
+  async function drag(x: number, y: number, dx: number, dy: number) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 6 });
+    const save = page.waitForResponse((response) => response.url().endsWith('/board/layout'));
+    await page.mouse.up();
+    expect((await save).ok()).toBeTruthy();
+    await expect(page.getByText('正在确认保存…')).toHaveCount(0);
+  }
+
+  const handle = page.getByRole('button', { name: '移动分区 学习' });
+  const handleBox = (await handle.boundingBox())!;
+  await drag(handleBox.x + 15, handleBox.y + 10, 95, 65);
+  const moved = await (await request.get(`${origin}/api/v1/board`, { headers })).json();
+  expect(moved).toMatchObject({ revision: 3, zones: [{ x: 195, y: 135 }] });
+  expect(moved.nodes[0]).toMatchObject({ id: demoNodeId, x: 255, y: 205, zoneId: zone.id });
+  expect(moved.nodes[1]).toMatchObject({ id: offscreen, x: 12595, y: -7935, zoneId: zone.id });
+
+  const note = page.locator(`[data-node-id="${demoNodeId}"]`);
+  const noteBox = (await note.boundingBox())!;
+  await drag(noteBox.x + 20, noteBox.y + 92, 390, 10);
+  await expect(note).not.toHaveAttribute('data-zone-id', zone.id);
+  const link = page.locator(`[data-node-id="${linkId}"]`);
+  const linkBox = (await link.boundingBox())!;
+  await drag(linkBox.x + 32, linkBox.y + linkBox.height - 13, -440, -130);
+  await expect(link).toHaveAttribute('data-zone-id', zone.id);
+  const board = await (await request.get(`${origin}/api/v1/board`, { headers })).json();
+  expect(board).toMatchObject({ revision: 5 });
+  expect(board.nodes[0]).toMatchObject({ zoneId: null });
+  expect(board.nodes[2]).toMatchObject({ zoneId: zone.id });
 });
 
 test('starts a separate recovery copy from the backup after rejecting a damaged primary', async ({

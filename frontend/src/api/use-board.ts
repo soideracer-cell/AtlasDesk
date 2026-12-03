@@ -14,10 +14,11 @@ import {
   MarkdownMutationResult,
   MutationResult,
   NODES_PATH,
+  type BatchArrangeRequest,
   type CreateMarkdownRequest,
   type CreateLinkRequest,
   type ImageMeta,
-  type NodeMove,
+  type UpdateMarkdownRequest,
   type PreviewOutcome,
 } from '@atlasdesk/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -30,12 +31,12 @@ export type SaveResult =
 export interface NoteActions {
   loadMarkdown: (id: string, contentId: string, signal?: AbortSignal) => Promise<MarkdownContent>;
   createMarkdown: (request: CreateMarkdownRequest) => Promise<SaveResult>;
-  updateMarkdown: (id: string, markdown: string, expectedRevision: number) => Promise<SaveResult>;
+  updateMarkdown: (id: string, request: UpdateMarkdownRequest) => Promise<SaveResult>;
   deleteNode: (id: string, expectedRevision: number) => Promise<SaveResult>;
 }
 
 export interface BoardActions extends NoteActions {
-  saveMove: (move: NodeMove, expectedRevision: number) => Promise<SaveResult>;
+  saveArrangement: (request: BatchArrangeRequest) => Promise<SaveResult>;
   loadAsset: (id: string, signal: AbortSignal) => Promise<Blob>;
   revealFile: (id: string) => Promise<void>;
   exportNode: (id: string) => Promise<{ name: string }>;
@@ -259,8 +260,7 @@ export function useBoard(token: string, onExpired: () => void) {
   }
 
   const actions: BoardActions = {
-    saveMove: (move, expectedRevision) =>
-      mutate(ARRANGE_PATH, 'POST', { expectedRevision, zoneOps: [], moves: [move] }),
+    saveArrangement: (request) => mutate(ARRANGE_PATH, 'POST', request),
     loadMarkdown,
     loadAsset,
     revealFile,
@@ -281,13 +281,8 @@ export function useBoard(token: string, onExpired: () => void) {
       ),
     createMarkdown: (request) =>
       mutate(CREATE_MARKDOWN_PATH, 'POST', request, MarkdownMutationResult),
-    updateMarkdown: (id, markdown, expectedRevision) =>
-      mutate(
-        `${NODES_PATH}/${id}/markdown`,
-        'PUT',
-        { expectedRevision, markdown },
-        MarkdownMutationResult,
-      ),
+    updateMarkdown: (id, request) =>
+      mutate(`${NODES_PATH}/${id}/markdown`, 'PUT', request, MarkdownMutationResult),
     deleteNode: (id, expectedRevision) =>
       mutate(`${NODES_PATH}/${id}`, 'DELETE', { expectedRevision }),
   };

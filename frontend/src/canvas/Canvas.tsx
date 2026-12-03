@@ -17,8 +17,8 @@ import {
   type Camera,
   type CanvasNode,
   type MarkdownNode,
-  type NodeMove,
   type Point,
+  type Zone,
 } from '@atlasdesk/shared';
 import {
   memo,
@@ -34,6 +34,13 @@ import type { BoardActions, SaveResult } from '../api/use-board.js';
 import { LinkBadge, MediaCard } from '../media/MediaCard.js';
 import { MarkdownCard } from '../notes/MarkdownCard.js';
 import { NoteEditor, type EditorTarget } from '../notes/NoteEditor.js';
+import {
+  arrangementFor,
+  findDropZone,
+  plus,
+  translateZone,
+  type DragIntent,
+} from './arrangement.js';
 
 type Gesture =
   | { kind: 'pan'; pointerId: number; anchor: Point }
@@ -42,11 +49,12 @@ type Gesture =
       pointerId: number;
       anchor: Point;
       start: Point;
-      node: CanvasNode;
+      item: CanvasNode | Zone;
+      origin: Point;
       revision: number;
     };
 
-type PendingMove = { move: NodeMove; result: SaveResult | null };
+type PendingMove = { move: DragIntent; result: SaveResult | null };
 type RemovableMedia = 'link' | 'file' | 'image';
 const snapPreference = 'atlasdesk.grid-snap';
 const isMarkdown = (file: File) => importFileKind(file.name) === 'markdown';
@@ -79,11 +87,11 @@ function displayedPosition(element: HTMLElement, node: Point): Point {
 export function Canvas({ board, actions }: CanvasProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const workingCamera = useRef(initialCamera);
-  const dragPoint = useRef<NodeMove | null>(null);
+  const dragPoint = useRef<DragIntent | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef<number | null>(null);
   const [camera, setCamera] = useState(initialCamera);
-  const [drag, setDrag] = useState<NodeMove | null>(null);
+  const [drag, setDrag] = useState<DragIntent | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [pending, setPending] = useState<PendingMove | null>(null);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
@@ -91,6 +99,7 @@ export function Canvas({ board, actions }: CanvasProps) {
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaMessage, setMediaMessage] = useState('');
   const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [zoneName, setZoneName] = useState<string | null>(null);
   const [snap, setSnap] = useState(() => {
     try {
       return localStorage.getItem(snapPreference) === '1';
@@ -104,6 +113,14 @@ export function Canvas({ board, actions }: CanvasProps) {
       ? pending
       : null;
   const preview = drag ?? waiting?.move;
+  const groupPreview =
+    preview?.kind === 'zone' ? translateZone(board, preview.id, preview.delta) : undefined;
+  const movingNode =
+    drag?.kind === 'node' ? board.nodes.find((node) => node.id === drag.id) : undefined;
+  const candidateZone =
+    movingNode && drag?.kind === 'node'
+      ? findDropZone(board.zones, movingNode, drag.position)
+      : null;
 
   const editMarkdown = useCallback(
     (node: MarkdownNode) => {
@@ -299,26 +316,36 @@ export function Canvas({ board, actions }: CanvasProps) {
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!event.isPrimary || (event.button !== 0 && event.button !== 1) || gesture.current) return;
     const element = event.target instanceof Element ? event.target : null;
-    if (event.button === 0 && element?.closest('button, a')) return;
+    const zoneHandle = element?.closest<HTMLElement>('[data-zone-handle]');
+    if (event.button === 0 && element?.closest('button, a') && !zoneHandle) return;
     event.currentTarget.focus({ preventScroll: true });
     const target = element?.closest<HTMLElement>('[data-node-id]');
     const node =
       event.button === 0 ? board.nodes.find(({ id }) => id === target?.dataset.nodeId) : null;
+    const zone =
+      event.button === 0 && zoneHandle
+        ? board.zones.find(({ id }) => id === zoneHandle.dataset.zoneHandle)
+        : undefined;
+    const item = node ?? zone;
+    const capture = (node ? target : zoneHandle) ?? event.currentTarget;
     const point = localPoint(event, event.currentTarget);
     const current = workingCamera.current;
-    if (node && target) {
+    if (item) {
       if (waiting || mediaRunning.current) return;
       const world = screenToWorld(point, current);
-      const position = displayedPosition(target, node);
+      const position = node ? displayedPosition(capture, node) : item;
       gesture.current = {
         kind: 'drag',
         pointerId: event.pointerId,
-        node,
+        item,
+        origin: position,
         revision: board.revision,
         start: point,
         anchor: { x: world.x - position.x, y: world.y - position.y },
       };
-      dragPoint.current = { nodeId: node.id, ...position };
+      dragPoint.current = node
+        ? { kind: 'node', id: node.id, position }
+        : { kind: 'zone', id: item.id, delta: { x: 0, y: 0 } };
       paint();
     } else {
       gesture.current = {
@@ -327,7 +354,7 @@ export function Canvas({ board, actions }: CanvasProps) {
         anchor: { x: point.x - current.offset.x, y: point.y - current.offset.y },
       };
     }
-    (node && target ? target : event.currentTarget).setPointerCapture(event.pointerId);
+    capture.setPointerCapture(event.pointerId);
     event.preventDefault();
   }
 
@@ -339,11 +366,16 @@ export function Canvas({ board, actions }: CanvasProps) {
         offset: { x: point.x - active.anchor.x, y: point.y - active.anchor.y },
       };
     } else {
-      const position = dragPosition(point, workingCamera.current, active.anchor);
-      dragPoint.current = {
-        nodeId: active.node.id,
-        ...(snap ? snapToGrid(position) : position),
-      };
+      const raw = dragPosition(point, workingCamera.current, active.anchor);
+      const position = snap ? snapToGrid(raw) : raw;
+      dragPoint.current =
+        'kind' in active.item
+          ? { kind: 'node', id: active.item.id, position }
+          : {
+              kind: 'zone',
+              id: active.item.id,
+              delta: { x: position.x - active.origin.x, y: position.y - active.origin.y },
+            };
     }
     paint();
   }
@@ -353,9 +385,11 @@ export function Canvas({ board, actions }: CanvasProps) {
     if (active?.pointerId === event.pointerId) updatePointer(event, active);
   }
 
-  async function commit(move: NodeMove, revision: number) {
+  async function commit(move: DragIntent, revision: number) {
+    const request = arrangementFor(board, move, revision);
+    if (!request) return;
     setPending({ move, result: null });
-    const result = await actions.saveMove(move, revision);
+    const result = await actions.saveArrangement(request);
     setPending({ move, result });
   }
 
@@ -368,8 +402,7 @@ export function Canvas({ board, actions }: CanvasProps) {
     if (active.kind === 'drag' && move) {
       const end = localPoint(event, event.currentTarget);
       const distance = Math.hypot(end.x - active.start.x, end.y - active.start.y);
-      if (distance > 2 && (move.x !== active.node.x || move.y !== active.node.y))
-        void commit(move, active.revision);
+      if (distance > 2) void commit(move, active.revision);
     }
   }
 
@@ -398,7 +431,34 @@ export function Canvas({ board, actions }: CanvasProps) {
   const gridSize = GRID_SIZE * (camera.zoom < 0.35 ? 4 : 1) * camera.zoom;
   const conflict = waiting?.result?.kind === 'conflict' ? waiting.result : null;
   const failure = waiting?.result?.kind === 'failed' ? waiting.result : null;
-  const conflictNodeExists = waiting && board.nodes.some((node) => node.id === waiting.move.nodeId);
+  const canRetry =
+    waiting &&
+    (waiting.move.kind === 'node' ? board.nodes : board.zones).some(
+      ({ id }) => id === waiting.move.id,
+    );
+
+  function createZone(name: string) {
+    const title = name.trim();
+    if (!title) return;
+    const position = placement(
+      { x: size.width / 2, y: size.height / 2 },
+      { width: 480, height: 320 },
+    );
+    void runMedia(async () => {
+      const result = await actions.saveArrangement({
+        expectedRevision: board.revision,
+        zoneOps: [
+          {
+            op: 'upsert',
+            zone: { id: crypto.randomUUID(), title, ...position, width: 480, height: 320 },
+          },
+        ],
+        moves: [],
+      });
+      if (result.kind === 'saved') setZoneName(null);
+      return result.kind === 'saved' ? '' : mediaError(result);
+    });
+  }
 
   return (
     <div className="canvas-frame">
@@ -434,20 +494,49 @@ export function Canvas({ board, actions }: CanvasProps) {
           }}
         >
           {board.zones
-            .filter((zone) => intersects(zone, world))
+            .map((zone) =>
+              groupPreview?.zone.id === zone.id
+                ? { ...zone, ...plus(zone, groupPreview.delta) }
+                : zone,
+            )
+            .filter((zone) => zone.id === groupPreview?.zone.id || intersects(zone, world))
             .map((zone) => (
               <div
                 key={zone.id}
                 className="canvas-zone"
                 role="group"
                 aria-label={zone.title}
+                data-drop-target={candidateZone === zone.id}
                 style={{ left: zone.x, top: zone.y, width: zone.width, height: zone.height }}
               >
-                {zone.title}
+                <button
+                  type="button"
+                  className="zone-handle"
+                  data-zone-handle={zone.id}
+                  aria-label={`移动分区 ${zone.title}`}
+                  onKeyDown={(event) => {
+                    const step = {
+                      ArrowUp: { x: 0, y: -GRID_SIZE },
+                      ArrowDown: { x: 0, y: GRID_SIZE },
+                      ArrowLeft: { x: -GRID_SIZE, y: 0 },
+                      ArrowRight: { x: GRID_SIZE, y: 0 },
+                    }[event.key];
+                    if (!step || waiting || mediaRunning.current || gesture.current) return;
+                    event.preventDefault();
+                    void commit({ kind: 'zone', id: zone.id, delta: step }, board.revision);
+                  }}
+                >
+                  {zone.title}
+                </button>
               </div>
             ))}
           {board.nodes.map((node) => {
-            const override = preview?.nodeId === node.id ? preview : undefined;
+            const override =
+              preview?.kind === 'node' && preview.id === node.id
+                ? preview.position
+                : groupPreview && node.zoneId === groupPreview.zone.id
+                  ? plus(node, groupPreview.delta)
+                  : undefined;
             const editing = editor?.kind === 'edit' && editor.node.id === node.id;
             const visible = intersects(node, world);
             if (!editing && !override && !visible) return null;
@@ -488,6 +577,13 @@ export function Canvas({ board, actions }: CanvasProps) {
       </div>
 
       <div className="canvas-tools" aria-label="缩放控制">
+        <button
+          type="button"
+          disabled={!!waiting || mediaBusy}
+          onClick={() => setZoneName(zoneName === null ? '' : null)}
+        >
+          新建分区
+        </button>
         <button
           type="button"
           aria-label="缩小"
@@ -532,6 +628,30 @@ export function Canvas({ board, actions }: CanvasProps) {
           网格对齐
         </button>
       </div>
+      {zoneName !== null && (
+        <form
+          className="zone-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            createZone(zoneName);
+          }}
+        >
+          <label>
+            分区名称{' '}
+            <input
+              value={zoneName}
+              maxLength={80}
+              onChange={(event) => setZoneName(event.target.value)}
+            />
+          </label>
+          <button type="submit" disabled={!zoneName.trim() || mediaBusy || !!waiting}>
+            创建分区
+          </button>
+          <button type="button" onClick={() => setZoneName(null)}>
+            取消
+          </button>
+        </form>
+      )}
 
       {waiting && (
         <div className="canvas-message" role="status">
@@ -546,7 +666,7 @@ export function Canvas({ board, actions }: CanvasProps) {
           {conflict && (
             <button
               type="button"
-              disabled={board.revision < conflict.revision || !conflictNodeExists}
+              disabled={board.revision < conflict.revision || !canRetry}
               onClick={() => {
                 void commit(waiting.move, board.revision);
               }}
@@ -614,6 +734,7 @@ const NodeCard = memo(function NodeCard({
       className={`canvas-node canvas-node-${node.kind}`}
       data-node-id={node.id}
       data-zone-id={node.zoneId ?? undefined}
+      data-appearance={node.kind === 'markdown' ? (node.appearance ?? 'paper') : undefined}
       data-direct={direct}
       data-simple={simple}
       style={{ width: node.width, height: node.height, transform: `translate(${x}px, ${y}px)` }}

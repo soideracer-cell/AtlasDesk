@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 internal static class Launcher
 {
     private const string ListeningPrefix = "AtlasDesk listening at ";
+    private const string Locked = "The board is locked. Close the other AtlasDesk instance before reopening it.";
 
     [STAThread]
     private static int Main(string[] args)
@@ -33,9 +34,14 @@ internal static class Launcher
         catch (Exception error)
         {
             Console.Error.WriteLine(error.Message);
+            if (args.Length == 0 && AutoOpen())
+                MessageBox(IntPtr.Zero, "AtlasDesk could not start. Open a terminal and run AtlasDesk.exe to see the error.", "AtlasDesk", 0x10);
             return 1;
         }
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(IntPtr window, string text, string title, uint type);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SHParseDisplayName(string path, IntPtr bindingContext, out IntPtr item, uint attributes, out uint result);
@@ -67,7 +73,7 @@ internal static class Launcher
             Path.Combine(root, "Inbox"));
         Directory.CreateDirectory(data);
         Directory.CreateDirectory(inbox);
-        bool autoOpen = Environment.GetEnvironmentVariable("ATLASDESK_NO_BROWSER") != "1";
+        bool autoOpen = AutoOpen();
         if (autoOpen && OpenBoard(data)) return 0;
 
         var arguments = new List<string> {
@@ -82,24 +88,86 @@ internal static class Launcher
         Console.WriteLine("Board: " + data);
         Console.WriteLine("Import folder: " + inbox);
         Console.CancelKeyPress += (sender, eventArgs) => { eventArgs.Cancel = true; };
+        string diagnostic;
+        int exit = RunServer(app, data, arguments, autoOpen, out diagnostic);
+        if (exit == 0) return 0;
+        if (autoOpen && diagnostic == Locked && OpenBoard(data)) return 0;
+        if (autoOpen && diagnostic == Locked && HasInactiveLegacyLock(data) &&
+            MessageBox(IntPtr.Zero, "An older AtlasDesk left a board lock. Recover it here only if this board is closed on every other computer. Recover and open the board?", "AtlasDesk", 0x124) == 6)
+        {
+            arguments.Add("--recover-legacy-lock");
+            exit = RunServer(app, data, arguments, autoOpen, out diagnostic);
+            if (exit == 0) return 0;
+        }
+        string log = Path.Combine(root, "startup.log");
+        string message = diagnostic;
+        try
+        {
+            File.WriteAllText(log, DateTimeOffset.Now.ToString("O") + " " + diagnostic + Environment.NewLine);
+            message += Environment.NewLine + log;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        if (autoOpen) MessageBox(IntPtr.Zero, message, "AtlasDesk", 0x10);
+        return exit;
+    }
+
+    private static bool AutoOpen()
+    {
+        return Environment.GetEnvironmentVariable("ATLASDESK_NO_BROWSER") != "1";
+    }
+
+    private static bool HasInactiveLegacyLock(string data)
+    {
+        try
+        {
+            string marker = Path.Combine(data, ".atlasdesk.lock", "owner.json");
+            if (new FileInfo(marker).Length > 1024) return false;
+            string text = File.ReadAllText(marker);
+            if (text.Contains("\"host\"")) return false;
+            Match match = Regex.Match(text, "\"pid\"\\s*:\\s*(\\d+)");
+            int pid;
+            if (!match.Success || !Int32.TryParse(match.Groups[1].Value, out pid) || pid <= 0) return false;
+            try { using (Process.GetProcessById(pid)) { return false; } }
+            catch (ArgumentException) { return true; }
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private static int RunServer(string app, string data, List<string> arguments, bool autoOpen, out string diagnostic)
+    {
+        string failure = "AtlasDesk could not load the board. Check the data directory and the original error in the terminal.";
         var start = new ProcessStartInfo {
             FileName = Path.Combine(app, "runtime", "node.exe"),
             Arguments = String.Join(" ", arguments.Select(Quote)),
             WorkingDirectory = app,
             UseShellExecute = false,
-            RedirectStandardOutput = true
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
         };
         using (Process server = Process.Start(start))
         {
+            server.ErrorDataReceived += (sender, eventArgs) => {
+                string error = eventArgs.Data;
+                if (error == null) return;
+                Console.Error.WriteLine(error);
+                if (error.StartsWith("Data directory is locked", StringComparison.Ordinal)) failure = Locked;
+                else if (error.IndexOf("EADDRINUSE", StringComparison.Ordinal) >= 0)
+                    failure = "The AtlasDesk port is already in use. Close the program using that port and try again.";
+            };
+            server.BeginErrorReadLine();
             string line;
             while ((line = server.StandardOutput.ReadLine()) != null)
             {
-                Console.WriteLine(line);
+                if (!line.StartsWith("UI token: ", StringComparison.Ordinal) || !autoOpen)
+                    Console.WriteLine(line);
                 if (line.StartsWith(ListeningPrefix, StringComparison.Ordinal) && autoOpen &&
                     !OpenBoard(data))
                     OpenBrowser(line.Substring(ListeningPrefix.Length));
             }
             server.WaitForExit();
+            diagnostic = failure;
             return server.ExitCode;
         }
     }

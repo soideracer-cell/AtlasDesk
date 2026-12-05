@@ -29,6 +29,7 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
   const dialog = page.getByRole('dialog');
   const source = dialog.getByLabel('Markdown 原文');
   const preview = dialog.getByRole('region', { name: '实时预览' });
+  await dialog.getByRole('button', { name: '分栏' }).click();
   await source.fill(initial);
   await expect(preview.getByRole('heading', { name: noteHeading })).toBeVisible();
   const beforeCreation = await request.get(`${app.origin}/api/v1/board`, {
@@ -44,11 +45,12 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
   expect(created).toMatchObject({ revision: 1, changed: true });
   const id: string = created.node.id;
   const card = page
-    .getByRole('article', { name: 'Markdown 便签' })
+    .locator('article.canvas-node-markdown')
     .filter({ has: page.getByRole('heading', { name: noteHeading }) });
   await expect(card.getByText('首版 🗺️')).toBeVisible();
 
   await doubleClickNote(card);
+  await dialog.getByRole('button', { name: '分栏' }).click();
   await expect(source).toHaveValue(initial);
   await source.fill('# 准备放弃的改动');
   await expect(preview.getByRole('heading', { name: '准备放弃的改动' })).toBeVisible();
@@ -57,6 +59,7 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
   await expect(card.getByText('首版 🗺️')).toBeVisible();
 
   await doubleClickNote(card);
+  await dialog.getByRole('button', { name: '分栏' }).click();
   await source.fill(saved);
   await expect.poll(async () => (await source.boundingBox())?.height).toBeGreaterThan(370);
   await dialog.getByLabel('便签质感').selectOption('ruled');
@@ -64,7 +67,7 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
   await expect(preview.locator('[data-theme="warm"]')).toBeVisible();
   await dialog.getByRole('button', { name: '仅预览' }).click();
   await expect(source).toBeHidden();
-  await dialog.getByRole('button', { name: '仅编辑' }).click();
+  await dialog.getByRole('button', { name: '源码' }).click();
   await expect(source).toHaveValue(saved);
   await dialog.getByRole('button', { name: '分栏' }).click();
   await expect(preview.getByText('保存后的中文与 Emoji 🎉')).toBeVisible();
@@ -81,11 +84,9 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
   const edited = await (await save).json();
   expect(edited).toMatchObject({ revision: 2, changed: true, node: { id } });
   expect(edited.node.contentId).not.toBe(created.node.contentId);
-  const savedFile = join(root, 'notes', `${edited.node.contentId}.md`);
+  const savedFile = join(root, 'files', id, edited.node.name);
   expect(await readFile(savedFile)).toEqual(Buffer.from(saved));
-  expect(await readFile(join(root, 'notes', `${created.node.contentId}.md`))).toEqual(
-    Buffer.from(initial),
-  );
+  expect(edited.node.name).toBe(created.node.name);
   expect(imageRequests).toBe(0);
 
   await app.stop('SIGKILL');
@@ -114,7 +115,7 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
     await dialog.getByRole('button', { name: '确认删除' }).click();
     expect(await (await deletion).json()).toEqual({ revision: 3, changed: true });
     await expect(card).toHaveCount(0);
-    expect(await readFile(savedFile)).toEqual(Buffer.from(saved));
+    await expect(readFile(savedFile)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(
       (
         await request.get(`${restarted.origin}/api/v1/nodes/${id}/markdown`, {
@@ -134,8 +135,9 @@ test('keeps an edit draft after another tab saves and retries only after compari
   const { app } = fixtureBoard;
   await page.goto(app.origin);
   await connect(page, app.token);
-  const card = page.getByRole('article', { name: 'Markdown 便签' });
+  const card = page.locator('article.canvas-node-markdown').first();
   await doubleClickNote(card);
+  await page.getByRole('button', { name: '源码' }).click();
   const draft = page.getByLabel('Markdown 原文');
   await draft.fill('# 我的未保存草稿');
 
@@ -143,7 +145,8 @@ test('keeps an edit draft after another tab saves and retries only after compari
   try {
     await otherPage.goto(app.origin);
     await connect(otherPage, app.token);
-    await doubleClickNote(otherPage.getByRole('article', { name: 'Markdown 便签' }));
+    await doubleClickNote(otherPage.locator('article.canvas-node-markdown').first());
+    await otherPage.getByRole('button', { name: '源码' }).click();
     await otherPage.getByLabel('Markdown 原文').fill('# 另一窗口的版本');
     const winning = otherPage.waitForResponse((response) => response.request().method() === 'PUT');
     await otherPage.getByRole('button', { name: '保存便签' }).click();

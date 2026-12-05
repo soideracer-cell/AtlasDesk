@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { expect } from '@playwright/test';
+import { BoardState } from '../../shared/src/index.js';
 import { endpointPath, readConnection } from '../../server/src/mcp/connection.js';
 import { connectMcp, launchMcp } from '../../server/test/mcp-client.js';
 import { demoNodeId, temporaryBoard } from '../fixtures/temporary-board.js';
@@ -58,7 +59,12 @@ test('copies a connection prompt and a working MCP configuration from the author
       });
       await page.goto(app.origin);
       await connect(page, app.token);
-      await page.getByRole('button', { name: '连接 Agent' }).click();
+      await expect(page.getByRole('button', { name: '连接 Agent' })).toHaveCount(0);
+      await page.getByRole('button', { name: '画布菜单' }).click();
+      await page
+        .getByRole('group', { name: '画布操作' })
+        .getByRole('button', { name: '连接 Agent' })
+        .click();
       const dialog = page.getByRole('dialog', { name: '连接 Agent' });
       await expect(dialog).toContainText('--import-root');
       await dialog.getByRole('button', { name: '复制给 Agent' }).click();
@@ -184,7 +190,17 @@ test('a stdio MCP client groups and moves nodes, the browser animates, and the l
     await expect(page.getByRole('group', { name: zone.title })).toBeVisible();
     await expect(page.getByRole('group', { name: secondZone.title })).toBeVisible();
     const saved = await client.snapshot();
-    expect(saved.board).toEqual(JSON.parse(await readFile(join(root, 'board.json'), 'utf8')));
+    const persisted = BoardState.parse(
+      JSON.parse(await readFile(join(root, 'board.json'), 'utf8')),
+    );
+    expect(persisted.schemaVersion).toBe(9);
+    const agentNodes = persisted.nodes.map((node) => {
+      if (node.kind !== 'markdown' || !node.managed) throw new Error('Expected managed Markdown');
+      const agentNode = { ...node };
+      delete agentNode.managed;
+      return agentNode;
+    });
+    expect(saved.board).toEqual({ ...persisted, schemaVersion: 1, nodes: agentNodes });
 
     await page.reload();
     await connect(page, app.token);

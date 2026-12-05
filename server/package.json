@@ -1,6 +1,6 @@
 {
   "name": "@atlasdesk/server",
-  "version": "0.2.1",
+  "version": "0.4.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,7 +18,13 @@
     "ipaddr.js": "^2.5.0",
     "mdast-util-from-markdown": "^2.1.0",
     "parse5": "^8.1.1",
+    "pdfjs-dist": "6.5.438",
+    "saxes": "6.0.0",
     "sharp": "^0.35.6",
+    "yauzl": "3.4.0",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/yauzl": "^3.4.0"
   }
 }

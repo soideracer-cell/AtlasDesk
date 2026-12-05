@@ -40,7 +40,11 @@ async function replace(temp: string, target: string, move: DiskOperations['renam
   await move(temp, target);
 }
 
-export async function atomicWrite(target: string, data: string, operations: DiskOperations) {
+export async function atomicWrite(
+  target: string,
+  data: string | Uint8Array,
+  operations: DiskOperations,
+) {
   const directory = dirname(target);
   const temp = join(directory, `.atlasdesk-${randomUUID()}.tmp`);
   const handle = await open(temp, 'wx', 0o600);

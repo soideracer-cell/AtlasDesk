@@ -1,9 +1,27 @@
-import { BOARDS_PATH, BoardList, BoardSummary, MAX_NODES } from '@atlasdesk/shared';
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  BOARDS_PATH,
+  BoardList,
+  BoardSummary,
+  BoardTitleConflict,
+  MAX_NODES,
+} from '@atlasdesk/shared';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { AgentConnection } from './agent/AgentConnection.js';
 import { localHeaders } from './api/local-headers.js';
 import { useBoard } from './api/use-board.js';
 import { Canvas } from './canvas/Canvas.js';
+import { usePopupDismissal } from './workspace/use-popup-dismissal.js';
+
+const TransferCardsDialog = lazy(() => import('./workspace/TransferCardsDialog.js'));
+const TransferUndoDialog = lazy(() => import('./workspace/TransferUndoDialog.js'));
 
 const uiSessionPath = '/api/v1/ui-session';
 const lastBoardKey = 'atlasdesk.last-board';
@@ -105,6 +123,12 @@ function preferredBoard() {
   }
 }
 
+interface RenameDraft {
+  title: string;
+  expectedTitle: string;
+  problem: string;
+}
+
 function Session({ token, onExpired, onDisconnect }: SessionProps) {
   const [library, setLibrary] = useState<ReturnType<typeof BoardList.parse> | null>(null);
   const [selectedId, setSelectedId] = useState(preferredBoard);
@@ -113,6 +137,16 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
   const [name, setName] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [problem, setProblem] = useState('');
+  const [boardMenu, setBoardMenu] = useState<'closed' | 'actions' | RenameDraft>('closed');
+  const [renaming, setRenaming] = useState(false);
+  const draft = typeof boardMenu === 'object' ? boardMenu : null;
+  const controls = usePopupDismissal(
+    (name !== null || boardMenu !== 'closed') && !creating && !renaming,
+    () => {
+      setBoardMenu('closed');
+      setName(null);
+    },
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -137,6 +171,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
 
   function select(id: string) {
     setSelectedId(id);
+    setBoardMenu('closed');
     try {
       localStorage.setItem(lastBoardKey, id);
     } catch {
@@ -169,6 +204,53 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       setAttempt((value) => value + 1);
     } finally {
       setCreating(false);
+    }
+  }
+
+  function updateBoardTitle({ id, title }: BoardSummary) {
+    setLibrary(
+      (current) =>
+        current && {
+          ...current,
+          boards: current.boards.map((board) => (board.id === id ? { ...board, title } : board)),
+        },
+    );
+  }
+
+  async function renameBoard(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    if (!draft || renaming) return;
+    const title = draft.title.trim();
+    if (!title || title === draft.expectedTitle) return;
+    setRenaming(true);
+    setBoardMenu({ ...draft, problem: '' });
+    try {
+      const headers = localHeaders(token);
+      headers.set('Content-Type', 'application/json');
+      const response = await fetch(`${BOARDS_PATH}/${id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ title, expectedTitle: draft.expectedTitle }),
+      });
+      if (response.status === 401) return onExpired();
+      if (response.status === 409) {
+        const { currentTitle } = BoardTitleConflict.parse(await response.json()).error;
+        updateBoardTitle({ id, title: currentTitle });
+        setBoardMenu({
+          ...draft,
+          expectedTitle: currentTitle,
+          problem: `当前名称已改为「${currentTitle}」。请确认后再保存。`,
+        });
+        return;
+      }
+      if (!response.ok) throw new Error('Could not rename board');
+      updateBoardTitle(BoardSummary.parse(await response.json()));
+      setBoardMenu('closed');
+    } catch {
+      setBoardMenu({ ...draft, problem: '未确认改名是否成功，请核对画布名称后重试。' });
+      setAttempt((value) => value + 1);
+    } finally {
+      setRenaming(false);
     }
   }
 
@@ -220,13 +302,20 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       onDisconnect={onDisconnect}
       boardId={active.id}
       boardTitle={active.title}
-      boardControls={
-        <div className="board-controls">
-          <label>
-            画布{' '}
+      copyTargets={library.boards.filter(({ id }) => id !== active.id)}
+      selectBoard={select}
+      boardControls={(openAgent, openTransferCards, openTransferUndo) => (
+        <div className="workspace-identity" ref={controls}>
+          <h1 className="workspace-brand">
+            <span className="workspace-brand-mark" aria-hidden="true" />
+            AtlasDesk
+          </h1>
+          <label className="board-switcher">
+            <span>画布</span>
             <select
               value={active.id}
-              disabled={creating}
+              title={active.title}
+              disabled={creating || renaming}
               onChange={(event) => select(event.target.value)}
             >
               {library.boards.map(({ id, title }) => (
@@ -235,20 +324,43 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
                 </option>
               ))}
             </select>
+            <span className="workspace-chevron" aria-hidden="true" />
           </label>
           <button
             type="button"
+            className="board-menu-trigger"
+            aria-label="画布菜单"
+            title="画布菜单"
+            aria-expanded={boardMenu !== 'closed'}
+            onClick={() => {
+              setBoardMenu(boardMenu === 'closed' ? 'actions' : 'closed');
+              setName(null);
+            }}
+            disabled={creating || renaming}
+          >
+            ⋯
+          </button>
+          <button
+            type="button"
+            className="new-board-trigger"
+            aria-label="新建画布"
+            title="新建画布"
             aria-expanded={name !== null}
             onClick={() => {
               setName(name === null ? '' : null);
               setProblem('');
+              setBoardMenu('closed');
             }}
-            disabled={creating}
+            disabled={creating || renaming}
           >
-            新建画布
+            <span aria-hidden="true">＋</span>
+            <span>新建画布</span>
           </button>
           {name !== null && (
-            <form className="board-create" onSubmit={(event) => void create(event)}>
+            <form
+              className="workspace-popup workspace-form board-popup"
+              onSubmit={(event) => void create(event)}
+            >
               <label>
                 画布名称{' '}
                 <input
@@ -256,17 +368,104 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
                   maxLength={80}
                   onChange={(event) => setName(event.target.value)}
                   disabled={creating}
+                  autoFocus
                   required
                 />
               </label>
-              <button type="submit" disabled={creating || !name.trim()}>
+              <button
+                type="submit"
+                className="workspace-primary"
+                disabled={creating || !name.trim()}
+              >
                 {creating ? '正在创建…' : '创建画布'}
               </button>
               {problem && <p role="alert">{problem}</p>}
             </form>
           )}
+          {boardMenu === 'actions' && (
+            <div
+              className="workspace-popup workspace-menu board-popup"
+              role="group"
+              aria-label="画布操作"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setBoardMenu({ title: active.title, expectedTitle: active.title, problem: '' })
+                }
+              >
+                重命名
+              </button>
+              <button
+                type="button"
+                disabled={!openAgent}
+                onClick={() => {
+                  setBoardMenu('closed');
+                  openAgent?.();
+                }}
+              >
+                连接 Agent
+              </button>
+              {(['copy', 'move'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  disabled={!openTransferCards}
+                  onClick={() => {
+                    setBoardMenu('closed');
+                    openTransferCards?.(mode);
+                  }}
+                >
+                  {mode === 'move' ? '移动到画布' : '复制到画布'}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={!openTransferUndo}
+                onClick={() => {
+                  setBoardMenu('closed');
+                  openTransferUndo?.();
+                }}
+              >
+                撤销跨画布操作
+              </button>
+            </div>
+          )}
+          {draft && (
+            <form
+              className="workspace-popup workspace-form board-popup"
+              onSubmit={(event) => void renameBoard(event, active.id)}
+            >
+              <label>
+                新名称{' '}
+                <input
+                  value={draft.title}
+                  maxLength={80}
+                  onChange={(event) => setBoardMenu({ ...draft, title: event.target.value })}
+                  disabled={renaming}
+                  autoFocus
+                  required
+                />
+              </label>
+              <div className="workspace-form-actions">
+                <button
+                  type="submit"
+                  className="workspace-primary"
+                  disabled={
+                    renaming || !draft.title.trim() || draft.title.trim() === draft.expectedTitle
+                  }
+                >
+                  {renaming ? '正在保存…' : '保存名称'}
+                </button>
+                <button type="button" onClick={() => setBoardMenu('closed')} disabled={renaming}>
+                  取消
+                </button>
+              </div>
+              {draft.problem && <p role="alert">{draft.problem}</p>}
+            </form>
+          )}
         </div>
-      }
+      )}
     />
   );
 }
@@ -277,37 +476,63 @@ function BoardSession({
   onDisconnect,
   boardId,
   boardTitle,
+  copyTargets,
+  selectBoard,
   boardControls,
-}: SessionProps & { boardId: string; boardTitle: string; boardControls: ReactNode }) {
+}: SessionProps & {
+  boardId: string;
+  boardTitle: string;
+  copyTargets: readonly BoardSummary[];
+  selectBoard: (id: string) => void;
+  boardControls: (
+    openAgent: (() => void) | null,
+    openTransferCards: ((mode: 'copy' | 'move') => void) | null,
+    openTransferUndo: (() => void) | null,
+  ) => ReactNode;
+}) {
   const { board, connection, actions } = useBoard(token, onExpired, boardId);
   const [showAgentConnection, setShowAgentConnection] = useState(false);
+  const [transferMode, setTransferMode] = useState<'copy' | 'move' | null>(null);
+  const [showTransferUndo, setShowTransferUndo] = useState(false);
+  const controls = boardControls(
+    board ? () => setShowAgentConnection(true) : null,
+    board && copyTargets.length ? setTransferMode : null,
+    board && copyTargets.length ? () => setShowTransferUndo(true) : null,
+  );
+  const sessionControls = (
+    <div className="desktop-session">
+      {board && (
+        <span className="board-capacity">
+          {board.nodes.length} / {MAX_NODES} 张卡片
+        </span>
+      )}
+      <span className="workspace-connection" role="status" data-connection={connection}>
+        {connection === 'connecting'
+          ? '正在读取画布'
+          : connection === 'ready'
+            ? '已连接'
+            : '连接中断，正在重试'}
+      </span>
+      <button type="button" onClick={onDisconnect}>
+        断开连接
+      </button>
+    </div>
+  );
   return (
     <>
-      <header className="desktop-header">
-        <h1>AtlasDesk</h1>
-        {boardControls}
-        <div className="desktop-session">
-          {board && (
-            <span className="board-capacity">
-              {board.nodes.length} / {MAX_NODES} 张卡片
-            </span>
-          )}
-          <span role="status">
-            {connection === 'connecting'
-              ? '正在读取画布'
-              : connection === 'ready'
-                ? '已连接'
-                : '连接中断，正在重试'}
-          </span>
-          <button type="button" disabled={!board} onClick={() => setShowAgentConnection(true)}>
-            连接 Agent
-          </button>
-          <button type="button" onClick={onDisconnect}>
-            断开连接
-          </button>
-        </div>
-      </header>
-      {board && <Canvas key={board.boardId} board={board} actions={actions} />}
+      {board ? (
+        <Canvas
+          board={board}
+          actions={actions}
+          boardControls={controls}
+          sessionControls={sessionControls}
+        />
+      ) : (
+        <header className="desktop-header workspace-header">
+          {controls}
+          {sessionControls}
+        </header>
+      )}
       {showAgentConnection && (
         <AgentConnection
           token={token}
@@ -316,6 +541,30 @@ function BoardSession({
           onExpired={onExpired}
           close={() => setShowAgentConnection(false)}
         />
+      )}
+      {transferMode && board && (
+        <Suspense fallback={null}>
+          <TransferCardsDialog
+            mode={transferMode}
+            board={board}
+            boards={copyTargets}
+            token={token}
+            onExpired={onExpired}
+            close={() => setTransferMode(null)}
+            openBoard={selectBoard}
+          />
+        </Suspense>
+      )}
+      {showTransferUndo && (
+        <Suspense fallback={null}>
+          <TransferUndoDialog
+            boardId={boardId}
+            boards={[{ id: boardId, title: boardTitle }, ...copyTargets]}
+            token={token}
+            onExpired={onExpired}
+            close={() => setShowTransferUndo(false)}
+          />
+        </Suspense>
       )}
     </>
   );

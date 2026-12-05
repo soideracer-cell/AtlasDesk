@@ -59,3 +59,14 @@ export function intersects(a: Rect, b: Rect): boolean {
     a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
   );
 }
+
+export function enclosingRect(first: Rect, others: readonly Rect[]): Rect {
+  const x = Math.min(first.x, ...others.map((rect) => rect.x));
+  const y = Math.min(first.y, ...others.map((rect) => rect.y));
+  return {
+    x,
+    y,
+    width: Math.max(first.x + first.width, ...others.map((rect) => rect.x + rect.width)) - x,
+    height: Math.max(first.y + first.height, ...others.map((rect) => rect.y + rect.height)) - y,
+  };
+}

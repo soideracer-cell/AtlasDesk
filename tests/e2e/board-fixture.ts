@@ -32,7 +32,14 @@ export async function startBoard(
     offline = false,
     desktop = false,
     importRoot,
-  }: { init?: boolean; offline?: boolean; desktop?: boolean; importRoot?: string } = {},
+    toolsRoot,
+  }: {
+    init?: boolean;
+    offline?: boolean;
+    desktop?: boolean;
+    importRoot?: string;
+    toolsRoot?: string;
+  } = {},
 ) {
   const port = await findPort();
   const origin = `http://${host}:${port}`;
@@ -49,6 +56,7 @@ export async function startBoard(
       ...(desktop ? ['--desktop'] : []),
       ...(offline ? [] : ['--disable-auto-link-preview']),
       ...(importRoot ? ['--import-root', importRoot] : []),
+      ...(toolsRoot ? ['--tools-root', toolsRoot] : []),
       ...(offline ? ['--enable-link-preview'] : []),
     ],
     { windowsHide: true },

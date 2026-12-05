@@ -1,10 +1,9 @@
-import { ImageMeta, MAX_IMAGE_BYTES } from '@atlasdesk/shared';
 import type { FastifyRequest } from 'fastify';
 import { BoardError } from '../storage/board-store.js';
 
-export async function readImageUpload(request: FastifyRequest) {
+export async function readFileUpload(request: FastifyRequest, maxBytes: number) {
   if (!request.isMultipart())
-    throw new BoardError('UNSUPPORTED_MEDIA', 'Expected a multipart image upload');
+    throw new BoardError('UNSUPPORTED_MEDIA', 'Expected a multipart file upload');
   let json: string | undefined;
   let bytes: Buffer | undefined;
   let count = 0;
@@ -15,7 +14,7 @@ export async function readImageUpload(request: FastifyRequest) {
       fields: 2,
       files: 2,
       fieldSize: 2048,
-      fileSize: MAX_IMAGE_BYTES + 1,
+      fileSize: maxBytes + 1,
     },
   })) {
     count++;
@@ -36,13 +35,13 @@ export async function readImageUpload(request: FastifyRequest) {
   }
   if (malformed || count !== 2 || json === undefined || !bytes)
     throw new BoardError('BAD_REQUEST', 'Expected meta followed by one file');
-  let raw: unknown;
+  if (bytes.length > maxBytes)
+    throw new BoardError('PAYLOAD_TOO_LARGE', 'File exceeds the upload byte limit');
+  let meta: unknown;
   try {
-    raw = JSON.parse(json);
+    meta = JSON.parse(json);
   } catch (cause) {
-    throw new BoardError('BAD_REQUEST', 'Invalid image metadata JSON', undefined, { cause });
+    throw new BoardError('BAD_REQUEST', 'Invalid file metadata JSON', undefined, { cause });
   }
-  const meta = ImageMeta.safeParse(raw);
-  if (!meta.success) throw new BoardError('VALIDATION_ERROR', 'Invalid image metadata');
-  return { meta: meta.data, bytes };
+  return { meta, bytes };
 }

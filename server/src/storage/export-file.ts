@@ -8,6 +8,39 @@ import { checkedDirectory, hasCode } from './paths.js';
 const invalidCharacters = /[\\/:*?"<>|\u0000-\u001f]/g;
 const windowsDevice = /^(?:con|conin\$|conout\$|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
 
+function limitBytes(value: string, limit: number) {
+  let bytes = 0;
+  let end = 0;
+  for (const character of value) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > limit) break;
+    end += character.length;
+  }
+  return value.slice(0, end);
+}
+
+function safeFileNameParts(filename: string) {
+  const cleaned = filename
+    .replace(invalidCharacters, '_')
+    .trim()
+    .replace(/[. ]+$/, '');
+  const extension = extname(cleaned);
+  const ext = limitBytes(extension, 230).replace(/[. ]+$/, '');
+  const sanitized = cleaned.slice(0, cleaned.length - extension.length);
+  const safeName =
+    !sanitized || windowsDevice.test(sanitized.replace(/[. ]+$/, ''))
+      ? `文件-${sanitized || '导出'}`
+      : sanitized;
+  // Leave room within the longest filename for the collision suffix " (1000)".
+  const trimmed = limitBytes(safeName, 248 - Buffer.byteLength(ext));
+  return { stem: ext ? trimmed : trimmed.replace(/[. ]+$/, ''), ext };
+}
+
+export function safeFileName(filename: string) {
+  const { stem, ext } = safeFileNameParts(filename);
+  return `${stem}${ext}`;
+}
+
 export async function exportFile(
   root: string,
   filename: string,
@@ -18,26 +51,17 @@ export async function exportFile(
     if (!hasCode(error, 'EEXIST')) throw error;
   });
   const directory = await checkedDirectory(root, 'exports');
-  const ext = extname(filename);
-  const sanitized = filename
-    .slice(0, -ext.length)
-    .replace(invalidCharacters, '_')
-    .trim()
-    .replace(/[. ]+$/, '');
-  const safeName =
-    !sanitized || windowsDevice.test(sanitized) ? `文件-${sanitized || '导出'}` : sanitized;
-  const characters = Array.from(safeName);
-  while (Buffer.byteLength(characters.join('')) > 235) characters.pop();
-  const stem = characters.join('').replace(/[. ]+$/, '');
+  const { stem, ext } = safeFileNameParts(filename);
   const staged = join(directory, `.atlasdesk-export-${randomUUID()}.tmp`);
   try {
     await writeImmutableFile(staged, body, disk);
     for (let count = 0; count < 1000; count++) {
       const name = `${stem}${count ? ` (${count + 1})` : ''}${ext}`;
+      const path = join(directory, name);
       try {
         // Linking the completed bytes publishes a new filename without replacing an existing file.
-        await link(staged, join(directory, name));
-        return { name };
+        await link(staged, path);
+        return { name, path };
       } catch (error) {
         if (!hasCode(error, 'EEXIST')) throw error;
       }

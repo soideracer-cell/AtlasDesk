@@ -72,6 +72,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'frontend/src/notes/themes/LICENSE') `
         -Destination (Join-Path $app 'MARKDOWN-THEME-LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows/README.txt') -Destination $app
+    $releaseNotes = Join-Path $project "docs/RELEASE_v$version.md"
+    if (Test-Path -LiteralPath $releaseNotes -PathType Leaf) {
+        Copy-Item -LiteralPath $releaseNotes -Destination $app
+    }
     $launcher = Join-Path $app 'AtlasDesk.exe'
     & $compiler /nologo /target:exe /platform:x64 "/out:$launcher" (Join-Path $PSScriptRoot 'windows/Launcher.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Windows launcher compilation failed.' }

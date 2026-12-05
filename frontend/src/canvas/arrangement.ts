@@ -1,4 +1,5 @@
 import {
+  GRID_SIZE,
   MAX_AXIS,
   type BatchArrangeRequest,
   type BoardState,
@@ -13,12 +14,26 @@ import { containsCenter, resizeZone, type ZoneEdge } from './zone-geometry.js';
 export type DragIntent =
   | { kind: 'node'; id: string; position: Point }
   | { kind: 'zone'; id: string; delta: Point }
+  | { kind: 'zone-group'; id: string; zoneIds: readonly string[]; delta: Point }
   | { kind: 'resize-zone'; id: string; edge: ZoneEdge; delta: Point; snap: boolean };
+type ZoneTranslation = Extract<DragIntent, { kind: 'zone' | 'zone-group' }>;
 
-export function findDropZone(zones: readonly Zone[], node: CanvasNode, position: Point) {
+export const zoneMoveKeys: Readonly<Record<string, Point>> = {
+  ArrowUp: { x: 0, y: -GRID_SIZE },
+  ArrowDown: { x: 0, y: GRID_SIZE },
+  ArrowLeft: { x: -GRID_SIZE, y: 0 },
+  ArrowRight: { x: GRID_SIZE, y: 0 },
+};
+
+export function findDropZone(
+  zones: readonly Zone[],
+  node: Pick<CanvasNode, 'width' | 'height' | 'zoneId'>,
+  position: Point,
+) {
+  const bounds = { ...position, width: node.width, height: node.height };
   let candidate: string | null = null;
   for (const zone of zones) {
-    if (!containsCenter(zone, node, position)) continue;
+    if (!containsCenter(zone, bounds)) continue;
     if (zone.id === node.zoneId) return zone.id;
     candidate = zone.id;
   }
@@ -57,19 +72,28 @@ export function zoneRemoval(board: BoardState, id: string): BatchArrangeRequest 
   };
 }
 
-export function translateZone(board: BoardState, id: string, requested: Point) {
-  const zone = board.zones.find((item) => item.id === id);
-  if (!zone) return;
-  const members = board.nodes.filter((node) => node.zoneId === id);
-  const points = [zone, ...members];
+export function translateZones(board: BoardState, intent: ZoneTranslation) {
+  if (intent.kind === 'zone-group') {
+    const group = board.zoneGroups?.find(({ id }) => id === intent.id);
+    if (
+      group?.zoneIds.length !== intent.zoneIds.length ||
+      intent.zoneIds.some((id) => !group.zoneIds.includes(id))
+    )
+      return;
+  }
+  const ids = new Set(intent.kind === 'zone' ? [intent.id] : intent.zoneIds);
+  const zones = board.zones.filter(({ id }) => ids.has(id));
+  if (zones.length !== ids.size) return;
+  const members = board.nodes.filter(({ zoneId }) => zoneId !== null && ids.has(zoneId));
+  const points = [...zones, ...members];
   function constrain(axis: 'x' | 'y') {
     const coordinates = points.map((point) => point[axis]);
     return Math.min(
       MAX_AXIS - Math.max(...coordinates),
-      Math.max(-MAX_AXIS - Math.min(...coordinates), requested[axis]),
+      Math.max(-MAX_AXIS - Math.min(...coordinates), intent.delta[axis]),
     );
   }
-  return { zone, members, delta: { x: constrain('x'), y: constrain('y') } };
+  return { zones, members, ids, delta: { x: constrain('x'), y: constrain('y') } };
 }
 
 export function plus(point: Point, delta: Point): Point {
@@ -81,12 +105,15 @@ export function arrangementFor(
   intent: DragIntent,
   expectedRevision: number,
 ): BatchArrangeRequest | undefined {
-  if (intent.kind === 'zone') {
-    const group = translateZone(board, intent.id, intent.delta);
+  if (intent.kind === 'zone' || intent.kind === 'zone-group') {
+    const group = translateZones(board, intent);
     if (!group) return;
     return {
       expectedRevision,
-      zoneOps: [{ op: 'upsert', zone: { ...group.zone, ...plus(group.zone, group.delta) } }],
+      zoneOps: group.zones.map((zone) => ({
+        op: 'upsert',
+        zone: { ...zone, ...plus(zone, group.delta) },
+      })),
       moves: group.members.map((node) => ({ nodeId: node.id, ...plus(node, group.delta) })),
     };
   }

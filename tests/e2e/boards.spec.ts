@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   AGENT_SETUP_PATH,
@@ -10,6 +10,7 @@ import {
   BoardList,
   BoardState,
   BoardSummary,
+  BoardTitleConflict,
   CREATE_LINK_PATH,
   MAX_NODES,
 } from '../../shared/src/index.js';
@@ -51,6 +52,7 @@ test('creates named boards, keeps notes and MCP board-specific, and reopens the 
     const study = await create('学习资料');
     await expect(legacyCard).toHaveCount(0);
     await page.getByRole('button', { name: '新建便签' }).click();
+    await page.getByRole('button', { name: '源码' }).click();
     await page.getByRole('textbox', { name: 'Markdown 原文' }).fill('# 学习计划');
     await page.getByRole('button', { name: '保存便签' }).click();
     await expect(page.getByRole('heading', { name: '学习计划' })).toBeVisible();
@@ -107,6 +109,131 @@ test('creates named boards, keeps notes and MCP board-specific, and reopens the 
   } finally {
     await app?.stop();
     await Promise.all([legacy.dispose(), source.dispose(), destination.dispose()]);
+  }
+});
+
+test('renames both boards, preserves concurrent drafts, and reconnects with the original Agent settings after restart', async ({
+  page,
+  request,
+}) => {
+  const folder = await temporaryBoard();
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  let defaultAgent: Awaited<ReturnType<typeof launchMcp>> | undefined;
+  try {
+    const original = await startBoard(folder.root);
+    app = original;
+    await page.goto(original.origin);
+    await connect(page, original.token);
+    const selector = page.getByRole('combobox', { name: '画布', exact: true });
+    const defaultId = await selector.inputValue();
+    await expect(selector.locator('option:checked')).toHaveText('默认画布');
+    await expect(readFile(join(folder.root, 'title.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+
+    async function readSetup({ origin, token }: typeof original, boardId: string) {
+      const response = await request.get(`${origin}${AGENT_SETUP_PATH}`, {
+        headers: { Authorization: `Bearer ${token}`, [BOARD_HEADER]: boardId },
+      });
+      expect(response.ok()).toBe(true);
+      return AgentSetup.parse(await response.json());
+    }
+
+    async function openRename(title: string) {
+      await page.getByRole('button', { name: '画布菜单' }).click();
+      await page.getByRole('button', { name: '重命名', exact: true }).click();
+      await page.getByRole('textbox', { name: '新名称' }).fill(title);
+    }
+
+    const defaultSetup = await readSetup(original, defaultId);
+    defaultAgent = await launchMcp(defaultSetup);
+    const initial = await defaultAgent.snapshot();
+    const zoneId = randomUUID();
+    await defaultAgent.arrange({
+      expectedRevision: initial.board.revision,
+      zoneOps: [
+        {
+          op: 'upsert',
+          zone: { id: zoneId, title: '收藏', x: 80, y: 80, width: 520, height: 360 },
+        },
+      ],
+      moves: [{ nodeId: demoNodeId, x: 160, y: 140, zoneId }],
+    });
+    const defaultBefore = await defaultAgent.snapshot();
+    const defaultManifest = await readFile(join(folder.root, 'board.json'), 'utf8');
+    await openRename('  科技收藏  ');
+    await page.getByRole('button', { name: '保存名称' }).click();
+    await expect(selector.locator('option:checked')).toHaveText('科技收藏');
+    await expect(selector).toHaveValue(defaultId);
+    expect(await defaultAgent.snapshot()).toEqual(defaultBefore);
+    expect(await readFile(join(folder.root, 'board.json'), 'utf8')).toBe(defaultManifest);
+    expect(JSON.parse(await readFile(join(folder.root, 'title.json'), 'utf8'))).toEqual({
+      id: defaultId,
+      title: '科技收藏',
+    });
+
+    await page.getByRole('button', { name: '新建画布' }).click();
+    await page.getByRole('textbox', { name: '画布名称' }).fill('资料');
+    await page.getByRole('button', { name: '创建画布', exact: true }).click();
+    await expect(selector.locator('option:checked')).toHaveText('资料');
+    const otherId = await selector.inputValue();
+    const otherSetup = await readSetup(original, otherId);
+    const otherRoot = join(folder.root, 'boards', otherId);
+    const otherManifest = await readFile(join(otherRoot, 'board.json'), 'utf8');
+
+    await openRename('随身资料');
+    const competing = await Promise.all(
+      ['资料甲', '资料乙'].map((title) =>
+        request.patch(`${original.origin}${BOARDS_PATH}/${otherId}`, {
+          headers: { Authorization: `Bearer ${original.token}` },
+          data: { title, expectedTitle: '资料' },
+        }),
+      ),
+    );
+    expect(competing.map((response) => response.status()).sort()).toEqual([200, 409]);
+    const winner = BoardSummary.parse(await competing.find((response) => response.ok())?.json());
+    const conflict = await competing.find((response) => response.status() === 409)?.json();
+    expect(BoardTitleConflict.parse(conflict).error.currentTitle).toBe(winner.title);
+    await page.getByRole('button', { name: '保存名称' }).click();
+    await expect(page.getByRole('alert')).toContainText(winner.title);
+    await expect(page.getByRole('textbox', { name: '新名称' })).toHaveValue('随身资料');
+    await expect(selector.locator('option:checked')).toHaveText(winner.title);
+    await page.getByRole('button', { name: '保存名称' }).click();
+    await expect(selector.locator('option:checked')).toHaveText('随身资料');
+    await expect(selector).toHaveValue(otherId);
+    expect(await readFile(join(otherRoot, 'board.json'), 'utf8')).toBe(otherManifest);
+    expect(JSON.parse(await readFile(join(otherRoot, 'title.json'), 'utf8'))).toEqual({
+      id: otherId,
+      title: '随身资料',
+    });
+
+    await defaultAgent.close();
+    defaultAgent = undefined;
+    await original.stop();
+    app = undefined;
+    const restarted = await startBoard(folder.root);
+    app = restarted;
+    await page.goto(restarted.origin);
+    await connect(page, restarted.token);
+    for (const [id, title, setup, expected] of [
+      [defaultId, '科技收藏', defaultSetup, defaultBefore.board],
+      [otherId, '随身资料', otherSetup, BoardState.parse(JSON.parse(otherManifest))],
+    ] as const) {
+      await selector.selectOption({ label: title });
+      await expect(selector).toHaveValue(id);
+      await expect(page.getByRole('region', { name: '画布' })).toBeVisible();
+      expect(await readSetup(restarted, id)).toEqual(setup);
+      const mcp = await launchMcp(setup);
+      try {
+        expect((await mcp.snapshot()).board).toEqual(expected);
+      } finally {
+        await mcp.close();
+      }
+    }
+  } finally {
+    await defaultAgent?.close();
+    await app?.stop();
+    await folder.dispose();
   }
 });
 

@@ -8,10 +8,18 @@ const run = promisify(execFile);
 const launcher = fileURLToPath(new URL('../../../AtlasDesk.exe', import.meta.url));
 const bundled = process.platform === 'win32' && existsSync(launcher);
 const windows = process.env.SystemRoot ?? 'C:\\Windows';
+const powershell = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const proxyScript = Buffer.from(
   '$ErrorActionPreference="Stop"; $ProgressPreference="SilentlyContinue";' +
     '$url=[uri]$env:ATLASDESK_PROXY_TARGET; $proxy=[Net.WebRequest]::GetSystemWebProxy().GetProxy($url);' +
     'if ($null -ne $proxy -and $proxy -ne $url) { [Console]::WriteLine($proxy.AbsoluteUri) }',
+  'utf16le',
+).toString('base64');
+const openDocumentScript = Buffer.from(
+  '$ErrorActionPreference="Stop"; ' +
+    '$start = New-Object Diagnostics.ProcessStartInfo; ' +
+    '$start.UseShellExecute = $true; $start.FileName = $env:ATLASDESK_OPEN_COPY; ' +
+    '[void][Diagnostics.Process]::Start($start)',
   'utf16le',
 ).toString('base64');
 
@@ -23,7 +31,7 @@ export async function windowsProxyFor(url: URL, signal: AbortSignal) {
   const { stdout } = bundled
     ? await run(launcher, ['--system-proxy', target.href], options)
     : await run(
-        join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        powershell,
         ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', proxyScript],
         { ...options, env: { ...process.env, ATLASDESK_PROXY_TARGET: target.href } },
       );
@@ -39,6 +47,20 @@ export async function windowsProxyFor(url: URL, signal: AbortSignal) {
   )
     throw new Error('Unsupported Windows proxy');
   return proxy;
+}
+
+export async function openWindowsDocument(path: string) {
+  const options = { windowsHide: true, timeout: 8000 };
+  if (bundled) await run(launcher, ['--open-file', path], options);
+  else
+    await run(
+      powershell,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', openDocumentScript],
+      {
+        ...options,
+        env: { ...process.env, ATLASDESK_OPEN_COPY: path },
+      },
+    );
 }
 
 export async function revealWindowsFile(path: string) {

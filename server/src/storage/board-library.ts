@@ -1,13 +1,48 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BoardSummary, Id, type AgentSetup } from '@atlasdesk/shared';
-import { diskOperations, writeImmutableFile } from './atomic-write.js';
+import {
+  BoardCopyMapping,
+  BoardCopyRequest,
+  BoardMoveRequest,
+  BoardSummary,
+  Id,
+  MAX_COPY_CARDS,
+  type AgentSetup,
+  type RenameBoardRequest,
+} from '@atlasdesk/shared';
+import { z } from 'zod';
+import {
+  atomicWrite,
+  diskOperations,
+  ReplacedFileSyncError,
+  writeImmutableFile,
+} from './atomic-write.js';
 import { BoardError, BoardStore } from './board-store.js';
 import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 
 const directoryName = 'boards';
 const metadataName = 'title.json';
+const copyFolder = 'copy-operations';
+const ReservedTransfer = z.union([BoardCopyRequest, BoardMoveRequest]);
+const CopyIntent = z.strictObject({
+  sourceBoardId: Id,
+  request: ReservedTransfer,
+  mappings: z.array(BoardCopyMapping).min(1).max(MAX_COPY_CARDS),
+});
+
+async function readCopyIntent(path: string, size: number) {
+  if (size > 64 * 1024) throw new Error('Copy intent exceeds its size limit');
+  const intent = CopyIntent.parse(JSON.parse(await readFile(path, 'utf8')));
+  const { mappings, request } = intent;
+  if (
+    mappings.length !== request.nodeIds.length ||
+    mappings.some(({ sourceNodeId }, index) => sourceNodeId !== request.nodeIds[index]) ||
+    new Set(mappings.map(({ targetNodeId }) => targetNodeId)).size !== mappings.length
+  )
+    throw new Error('Invalid copy mapping');
+  return intent;
+}
 
 export interface OpenBoard {
   store: BoardStore;
@@ -17,6 +52,8 @@ export interface OpenBoard {
 
 export class BoardLibrary {
   private readonly opened = new Map<string, Promise<OpenBoard>>();
+  private titleWrites = Promise.resolve();
+  private copyWrites = Promise.resolve();
   private closing = false;
 
   constructor(
@@ -32,10 +69,9 @@ export class BoardLibrary {
       entries.flatMap((entry) => {
         if (!entry.isDirectory() || !Id.safeParse(entry.name).success || !directory) return [];
         return [
-          this.readSummary(directory, entry.name).catch(() => ({
-            id: entry.name,
-            title: `画布 ${entry.name.slice(0, 8)}`,
-          })),
+          checkedDirectory(directory, entry.name)
+            .then((boardRoot) => this.readSummary(boardRoot, entry.name))
+            .catch(() => this.fallbackSummary(entry.name)),
         ];
       }),
     );
@@ -43,10 +79,10 @@ export class BoardLibrary {
       (first, second) =>
         first.title.localeCompare(second.title) || first.id.localeCompare(second.id),
     );
-    return {
-      defaultBoardId: this.initialId,
-      boards: [{ id: this.initialId, title: '默认画布' }, ...added],
-    };
+    const initial = await this.readSummary(this.root, this.initialId).catch(() =>
+      this.fallbackSummary(this.initialId),
+    );
+    return { defaultBoardId: this.initialId, boards: [initial, ...added] };
   }
 
   async create(title: string): Promise<BoardSummary> {
@@ -66,6 +102,44 @@ export class BoardLibrary {
     return board;
   }
 
+  rename(id: string, { title, expectedTitle }: RenameBoardRequest) {
+    if (this.closing) throw new BoardError('STORAGE_UNAVAILABLE', 'AtlasDesk is closing');
+    const result = this.titleWrites.then(async () => {
+      try {
+        let boardRoot = this.root;
+        if (id !== this.initialId) {
+          // Take the board's normal directory lock before writing its metadata.
+          await this.open(id);
+          boardRoot = await this.additionalRoot(id);
+        }
+        const current = await this.readSummary(boardRoot, id).catch((error: unknown) => {
+          if (hasCode(error, 'ENOENT')) return this.fallbackSummary(id);
+          throw error;
+        });
+        if (current.title !== expectedTitle) return { board: current, conflict: true };
+        if (current.title === title) return { board: current, conflict: false };
+
+        const board = { id, title };
+        const path = await checkedFile(boardRoot, boardRoot, metadataName, true);
+        await atomicWrite(path, JSON.stringify(board), diskOperations);
+        return { board, conflict: false };
+      } catch (error) {
+        if (error instanceof BoardError) throw error;
+        throw new BoardError(
+          error instanceof ReplacedFileSyncError ? 'COMMIT_UNCERTAIN' : 'STORAGE_UNAVAILABLE',
+          'Could not save board title',
+          undefined,
+          { cause: error },
+        );
+      }
+    });
+    this.titleWrites = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   open(id: string): Promise<OpenBoard> {
     if (this.closing) throw new BoardError('STORAGE_UNAVAILABLE', 'AtlasDesk is closing');
     const active = this.opened.get(id);
@@ -80,6 +154,8 @@ export class BoardLibrary {
 
   async close() {
     this.closing = true;
+    await this.titleWrites;
+    await this.copyWrites;
     const releases = await Promise.allSettled(
       [...this.opened.values()].map(async (board) => {
         await (await board).close();
@@ -91,6 +167,114 @@ export class BoardLibrary {
         failures.map((failure) => failure.reason),
         'Could not close a board',
       );
+  }
+
+  reserveCopy(sourceBoardId: string, input: BoardCopyRequest | BoardMoveRequest) {
+    if (this.closing) throw new BoardError('STORAGE_UNAVAILABLE', 'AtlasDesk is closing');
+    const request = ReservedTransfer.parse(input);
+    const progress = this.copyWrites.then(async () => {
+      try {
+        await mkdir(join(this.root, copyFolder), { mode: 0o700 }).catch((error: unknown) => {
+          if (!hasCode(error, 'EEXIST')) throw error;
+        });
+        const directory = await checkedDirectory(this.root, copyFolder);
+        const path = await checkedFile(directory, directory, `${request.operationId}.json`, true);
+        const entry = await lstat(path).catch((error: unknown) => {
+          if (hasCode(error, 'ENOENT')) return undefined;
+          throw error;
+        });
+        if (entry) {
+          const intent = await readCopyIntent(path, entry.size);
+          if (
+            intent.sourceBoardId !== sourceBoardId ||
+            JSON.stringify(intent.request) !== JSON.stringify(request)
+          )
+            throw new BoardError(
+              'COPY_CONFLICT',
+              'Copy operation ID is reserved for a different request',
+            );
+          return intent.mappings;
+        }
+        const mappings = request.nodeIds.map((sourceNodeId) => ({
+          sourceNodeId,
+          targetNodeId: randomUUID(),
+        }));
+        await atomicWrite(
+          path,
+          JSON.stringify({ sourceBoardId, request, mappings }),
+          diskOperations,
+        );
+        return mappings;
+      } catch (error) {
+        if (error instanceof BoardError) throw error;
+        throw new BoardError(
+          'STORAGE_UNAVAILABLE',
+          'Could not reserve the copy operation',
+          undefined,
+          { cause: error },
+        );
+      }
+    });
+    this.copyWrites = progress.then(
+      () => undefined,
+      () => undefined,
+    );
+    return progress;
+  }
+
+  async pendingMoves(sourceBoardId: string, settled: ReadonlySet<string>) {
+    const transfers = await this.scanTransfers((id) => !settled.has(id));
+    return transfers.flatMap(({ intent }) =>
+      intent.sourceBoardId === sourceBoardId && 'sourceLayout' in intent.request
+        ? [intent.request]
+        : [],
+    );
+  }
+
+  async transferHistory(boardId: string) {
+    const transfers = await this.scanTransfers();
+    return transfers.filter(
+      ({ intent }) => intent.sourceBoardId === boardId || intent.request.targetBoardId === boardId,
+    );
+  }
+
+  async transferIntent(id: string) {
+    try {
+      if (!Id.safeParse(id).success) throw new Error('Invalid operation ID');
+      const directory = await checkedDirectory(this.root, copyFolder);
+      return (await this.readTransfer(directory, id)).intent;
+    } catch (error) {
+      throw new BoardError('UNDO_UNAVAILABLE', 'Could not verify the transfer record', undefined, {
+        cause: error,
+      });
+    }
+  }
+
+  private async readTransfer(directory: string, id: string) {
+    const path = await checkedFile(directory, directory, `${id}.json`);
+    const stats = await lstat(path);
+    const intent = await readCopyIntent(path, stats.size);
+    if (intent.request.operationId !== id)
+      throw new Error('Invalid operation ID in transfer record');
+    return { intent, modified: stats.mtimeMs };
+  }
+
+  private async scanTransfers(include?: (id: string) => boolean) {
+    const directory = await checkedDirectory(this.root, copyFolder).catch((error: unknown) => {
+      if (hasCode(error, 'ENOENT')) return undefined;
+      throw error;
+    });
+    if (!directory) return [];
+    const entries = await readdir(directory, { withFileTypes: true });
+    const transfers: Awaited<ReturnType<BoardLibrary['readTransfer']>>[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const id = entry.name.slice(0, -5);
+      if ((include && !include(id)) || !Id.safeParse(id).success) continue;
+      const record = await this.readTransfer(directory, id).catch(() => undefined);
+      if (record) transfers.push(record);
+    }
+    return transfers.sort((a, b) => b.modified - a.modified);
   }
 
   private async directory(create = false) {
@@ -105,8 +289,11 @@ export class BoardLibrary {
     });
   }
 
-  private async readSummary(directory: string, id: string) {
-    const boardRoot = await checkedDirectory(directory, id);
+  private fallbackSummary(id: string): BoardSummary {
+    return { id, title: id === this.initialId ? '默认画布' : `画布 ${id.slice(0, 8)}` };
+  }
+
+  private async readSummary(boardRoot: string, id: string) {
     const metadata = await checkedFile(boardRoot, boardRoot, metadataName);
     if ((await lstat(metadata)).size > 1024) throw new Error('Invalid board title file.');
     const summary = BoardSummary.parse(JSON.parse(await readFile(metadata, 'utf8')));
@@ -114,14 +301,17 @@ export class BoardLibrary {
     return summary;
   }
 
-  private async openAdditional(id: string) {
+  private async additionalRoot(id: string) {
     const directory = await this.directory();
     if (!directory || !Id.safeParse(id).success || id === this.initialId)
       throw new BoardError('NOT_FOUND', 'Board not found');
-    const boardRoot = await checkedDirectory(directory, id).catch((error: unknown) => {
+    return checkedDirectory(directory, id).catch((error: unknown) => {
       if (hasCode(error, 'ENOENT')) throw new BoardError('NOT_FOUND', 'Board not found');
       throw error;
     });
-    return this.openBoard(boardRoot, id);
+  }
+
+  private async openAdditional(id: string) {
+    return this.openBoard(await this.additionalRoot(id), id);
   }
 }

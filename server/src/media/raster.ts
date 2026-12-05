@@ -59,7 +59,11 @@ function animated(bytes: Buffer, ext: AssetRef['ext']): boolean {
   return false;
 }
 
-export async function normalizeRaster(bytes: Buffer, icon = false): Promise<Raster> {
+export async function normalizeRaster(
+  bytes: Buffer,
+  icon = false,
+  canvasSize?: number,
+): Promise<Raster> {
   if (bytes.length > (icon ? MAX_ICON_BYTES : MAX_IMAGE_BYTES))
     throw new RasterError('PAYLOAD_TOO_LARGE', 'Image exceeds byte limit');
   const ext = rasterKind(bytes);
@@ -86,8 +90,15 @@ export async function normalizeRaster(bytes: Buffer, icon = false): Promise<Rast
     ) {
       throw new RasterError('VALIDATION_ERROR', 'Unsupported image dimensions or format');
     }
+    image.rotate();
+    if (canvasSize)
+      image.resize({
+        width: canvasSize,
+        height: canvasSize,
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
     normalized = await image
-      .rotate()
       .toFormat(icon ? 'png' : format)
       .timeout({ seconds: 2 })
       .toBuffer();

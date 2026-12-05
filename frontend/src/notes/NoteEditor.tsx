@@ -5,17 +5,35 @@ import {
   type MarkdownNode,
   type Point,
 } from '@atlasdesk/shared';
-import { useDeferredValue, useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  lazy,
+  Suspense,
+  useDeferredValue,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import type { NoteActions, SaveResult } from '../api/use-board.js';
 import { MarkdownPreview } from './MarkdownPreview.js';
+import type { RichMarkdownReader } from './RichNoteEditor.js';
+
+const RichNoteEditor = lazy(() => import('./RichNoteEditor.js'));
 
 export type EditorTarget =
-  | { kind: 'create'; id: string; position: Point; revision: number }
+  | {
+      kind: 'create';
+      id: string;
+      position: Point;
+      revision: number;
+      zone?: { id: string; title: string };
+    }
   | { kind: 'edit'; node: MarkdownNode; revision: number };
 
 type Operation = 'save' | 'delete';
 type Feedback = { operation: Operation; result: Exclude<SaveResult, { kind: 'saved' }> };
-const documentModes = { split: '分栏', edit: '仅编辑', preview: '仅预览' } as const;
+const documentModes = { rich: '正文', source: '源码', split: '分栏', preview: '仅预览' } as const;
+type DocumentMode = keyof typeof documentModes;
 const readingThemes = { light: '浅色', dark: '深色', warm: '暖色' } as const;
 type ReadingTheme = keyof typeof readingThemes;
 const appearanceLabels = { paper: '素纸', ruled: '横线纸', grid: '方格纸' } as const;
@@ -36,14 +54,17 @@ export function NoteEditor({
   board,
   actions,
   close,
+  onCreated,
 }: {
   target: EditorTarget;
   board: BoardState;
   actions: NoteActions;
   close: () => void;
+  onCreated?: (id: string, result: Extract<SaveResult, { kind: 'saved' }>) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const writePending = useRef(false);
+  const readRichDraft = useRef<RichMarkdownReader | null>(null);
   const [draft, setDraft] = useState<string | null>(target.kind === 'create' ? '' : null);
   const previewDraft = useDeferredValue(draft);
   const originalAppearance =
@@ -51,7 +72,10 @@ export function NoteEditor({
   const [appearance, setAppearance] = useState<NoteAppearance>(originalAppearance);
   const [originalText, setOriginalText] = useState(target.kind === 'create' ? '' : null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [view, setView] = useState<keyof typeof documentModes>('split');
+  const [view, setView] = useState<DocumentMode>('rich');
+  const [richBytes, setRichBytes] = useState<number | null>(null);
+  const [sourceNotice, setSourceNotice] = useState('');
+  const [richWarning, setRichWarning] = useState(false);
   const [theme, setTheme] = useState(savedTheme);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -87,15 +111,26 @@ export function NoteEditor({
     return () => abort.abort();
   }, [target, loadMarkdown]);
 
+  const sourceBytes = draft === null ? 0 : new TextEncoder().encode(draft).length;
   const sizeExceeded =
-    draft !== null && new TextEncoder().encode(draft).length > MAX_MARKDOWN_BYTES;
-  const canSave = draft !== null && !sizeExceeded && !saving;
+    (view === 'rich' ? (richBytes ?? sourceBytes) : sourceBytes) > MAX_MARKDOWN_BYTES;
+  const canSave =
+    draft !== null && !sizeExceeded && !saving && (view !== 'rich' || richBytes !== null);
   const latestNode =
     target.kind === 'edit' && board.nodes.find((node) => node.id === target.node.id);
   const conflict = feedback?.result.kind === 'conflict' ? feedback : null;
 
   async function apply(operation: Operation, revision: number) {
     if (writePending.current || (operation === 'save' && !canSave)) return;
+    const rendered =
+      operation === 'save' && view === 'rich' ? readRichDraft.current?.() : undefined;
+    if (rendered && !rendered.safe) {
+      setRichWarning(true);
+      return;
+    }
+    const markdown = rendered?.markdown ?? draft ?? '';
+    if (operation === 'save' && new TextEncoder().encode(markdown).length > MAX_MARKDOWN_BYTES)
+      return;
     writePending.current = true;
     setSaving(true);
     setConfirmDelete(false);
@@ -108,19 +143,22 @@ export function NoteEditor({
         result = await actions.createMarkdown({
           id: target.id,
           ...target.position,
-          markdown: draft ?? '',
+          ...(target.zone && { zoneId: target.zone.id, stageIfFull: true }),
+          markdown,
           ...(appearance === 'paper' ? {} : { appearance }),
           expectedRevision: revision,
         });
       } else {
         result = await actions.updateMarkdown(target.node.id, {
-          markdown: draft ?? '',
+          markdown,
           expectedRevision: revision,
           ...(appearance === originalAppearance ? {} : { appearance }),
         });
       }
-      if (result.kind === 'saved') close();
-      else setFeedback({ operation, result });
+      if (result.kind === 'saved') {
+        if (target.kind === 'create') onCreated?.(target.id, result);
+        close();
+      } else setFeedback({ operation, result });
     } finally {
       writePending.current = false;
       setSaving(false);
@@ -156,6 +194,36 @@ export function NoteEditor({
     }
   }
 
+  function changeView(mode: DocumentMode) {
+    if (view === mode) return;
+    if (view === 'rich') {
+      const rendered = readRichDraft.current?.();
+      if (rendered && !rendered.safe) {
+        setRichWarning(true);
+        return;
+      }
+      if (rendered) setDraft(rendered.markdown);
+    }
+    if (mode === 'rich') {
+      setSourceNotice('');
+      setRichBytes(null);
+    }
+    setRichWarning(false);
+    setView(mode);
+  }
+
+  function requestClose() {
+    if (saving) return;
+    const rendered = view === 'rich' ? readRichDraft.current?.() : undefined;
+    const hasChanges =
+      (rendered?.markdown ?? draft) !== originalText ||
+      rendered?.safe === false ||
+      appearance !== originalAppearance;
+    if (confirmDiscard) setConfirmDiscard(false);
+    else if (hasChanges) setConfirmDiscard(true);
+    else close();
+  }
+
   return (
     <dialog
       ref={dialog}
@@ -163,11 +231,19 @@ export function NoteEditor({
       className="note-editor"
       onCancel={(event) => {
         event.preventDefault();
-        if (saving) return;
-        if (!confirmDiscard && (draft !== originalText || appearance !== originalAppearance))
-          setConfirmDiscard(true);
-        else if (!confirmDiscard) close();
-        else setConfirmDiscard(false);
+        requestClose();
+      }}
+      onKeyDownCapture={(event) => {
+        // ProseMirror consumes Escape before it can dispatch the dialog's cancel event.
+        if (
+          event.key === 'Escape' &&
+          !event.nativeEvent.isComposing &&
+          event.target instanceof HTMLElement &&
+          event.target.isContentEditable
+        ) {
+          event.preventDefault();
+          requestClose();
+        }
       }}
     >
       <form onSubmit={submit}>
@@ -175,16 +251,19 @@ export function NoteEditor({
           <h2 id="note-editor-title">
             {target.kind === 'create' ? '新建 Markdown 便签' : '编辑 Markdown 便签'}
           </h2>
+          {target.kind === 'create' && target.zone && <p>加入分区「{target.zone.title}」</p>}
           {target.kind === 'edit' && target.node.name && <p>{target.node.name}</p>}
         </header>
         <div className="note-editor-toolbar">
           <div className="note-editor-views" role="group" aria-label="编辑器布局">
-            {(Object.keys(documentModes) as (keyof typeof documentModes)[]).map((mode) => (
+            {(Object.keys(documentModes) as DocumentMode[]).map((mode) => (
               <button
                 key={mode}
                 type="button"
+                data-view-mode={mode}
                 aria-pressed={view === mode}
-                onClick={() => setView(mode)}
+                disabled={saving}
+                onClick={() => changeView(mode)}
               >
                 {documentModes[mode]}
               </button>
@@ -217,8 +296,46 @@ export function NoteEditor({
             </select>
           </label>
         </div>
+        {sourceNotice && (
+          <p role="status" className="note-source-notice">
+            {sourceNotice}
+          </p>
+        )}
+        {richWarning && (
+          <div className="note-source-notice">
+            <p role="alert">
+              这次编辑无法可靠转换成 Markdown。可先复制正文改动，再回到切换前的源码。
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setRichWarning(false);
+                setView('source');
+              }}
+            >
+              打开切换前的源码
+            </button>
+          </div>
+        )}
         {draft === null ? (
           <p role="status">{loadError ?? '正在读取原文'}</p>
+        ) : view === 'rich' ? (
+          <Suspense fallback={<p role="status">正在加载正文编辑器</p>}>
+            <RichNoteEditor
+              source={draft}
+              disabled={saving}
+              theme={theme}
+              readDraft={readRichDraft}
+              change={(markdown) => {
+                setRichWarning(false);
+                setRichBytes(new TextEncoder().encode(markdown).length);
+              }}
+              fallback={(message) => {
+                setSourceNotice(message);
+                setView('source');
+              }}
+            />
+          </Suspense>
         ) : (
           <div className="note-editor-columns" data-view={view}>
             <div className="note-editor-pane note-editor-source" hidden={view === 'preview'}>
@@ -234,7 +351,7 @@ export function NoteEditor({
             <section
               className="note-editor-pane note-editor-reading"
               aria-label="实时预览"
-              hidden={view === 'edit'}
+              hidden={view === 'source'}
             >
               <h3>实时预览</h3>
               <div className="note-editor-preview" data-reading={theme}>
@@ -247,6 +364,7 @@ export function NoteEditor({
             </section>
           </div>
         )}
+        {view === 'rich' && sizeExceeded && <p role="alert">便签超过 128 KiB。</p>}
 
         {feedback?.result.kind === 'failed' && <p role="alert">{feedback.result.message}</p>}
         {conflict && conflict.result.kind === 'conflict' && (

@@ -29,6 +29,12 @@ internal static class Launcher
                 RevealFile(args[1]);
                 return 0;
             }
+            if (args[0] == "--open-file") {
+                string file = Path.GetFullPath(args[1]);
+                if (!File.Exists(file)) throw new FileNotFoundException("AtlasDesk attachment is unavailable.");
+                Process.Start(new ProcessStartInfo { FileName = file, UseShellExecute = true });
+                return 0;
+            }
             throw new ArgumentException("Unrecognized AtlasDesk launcher mode.");
         }
         catch (Exception error)
@@ -77,7 +83,8 @@ internal static class Launcher
         if (autoOpen && OpenBoard(data)) return 0;
 
         var arguments = new List<string> {
-            Path.Combine(app, "server", "dist", "main.js"), "--desktop", "--data-dir", data, "--import-root", inbox
+            Path.Combine(app, "server", "dist", "main.js"), "--desktop", "--data-dir", data,
+            "--import-root", inbox, "--tools-root", root
         };
         if (!Directory.EnumerateFileSystemEntries(data).Any())
             arguments.Add("--init");

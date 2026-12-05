@@ -1,4 +1,4 @@
-import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { connectMcp } from '../../server/test/mcp-client.js';
@@ -59,9 +59,12 @@ test('runs creation, local media, Agent layout and a restart with the same isola
       await page.goto(started.origin);
       await connect(page, started.token);
       await page.getByRole('button', { name: '新建便签' }).click();
+      await page.getByRole('button', { name: '源码' }).click();
       await page.getByLabel('Markdown 原文').fill(`# ${title}\n\n内容保存在本机。`);
       await page.getByRole('button', { name: '保存便签' }).click();
-      const note = page.getByRole('article', { name: 'Markdown 便签' });
+      const note = page
+        .locator('article.canvas-node-markdown')
+        .filter({ has: page.getByRole('heading', { name: title }) });
       await expect(note.getByRole('heading', { name: title })).toBeVisible();
 
       const box = await note.boundingBox();
@@ -123,7 +126,7 @@ test('runs creation, local media, Agent layout and a restart with the same isola
     }
 
     await clearTestLock(folder.root);
-    await unlink(join(income.root, filename));
+    await expect(readFile(join(income.root, filename))).rejects.toMatchObject({ code: 'ENOENT' });
     const reopened = await startBoard(folder.root, { offline: true });
     try {
       const mcp = await connectMcp(folder.root);
@@ -145,15 +148,15 @@ test('runs creation, local media, Agent layout and a restart with the same isola
         'href',
         'https://example.net/agent-offline',
       );
-      const downloaded = page.waitForEvent('download');
-      await page
-        .getByRole('article', { name: filename })
-        .getByRole('button', { name: '下载文件' })
-        .click();
-      const file = await downloaded;
-      expect(file.suggestedFilename()).toBe(filename);
-      expect(await readFile(await file.path(), 'utf8')).toBe(fileContents);
+      const file = committed.board.nodes.find(
+        (node) => node.kind === 'file' && node.name === filename,
+      );
+      if (file?.kind !== 'file') throw new Error('Expected the Agent attachment');
+      expect(await readFile(join(folder.root, 'files', file.id, file.name), 'utf8')).toBe(
+        fileContents,
+      );
       const attachmentCard = page.getByRole('article', { name: filename });
+      await expect(attachmentCard.getByRole('button', { name: '下载文件' })).toHaveCount(0);
       await expect(
         attachmentCard.getByRole('button', { name: '在资源管理器中显示' }),
       ).toBeVisible();

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { access, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DEFAULT_API_PORT, DEV_UI_PORT, LOOPBACK_HOST } from '@atlasdesk/shared';
@@ -13,6 +13,7 @@ import { DESKTOP_CONNECTION_FILE, LOCK_NAME } from './storage/directory-lock.js'
 import { allowFileImports } from './storage/import-directory.js';
 import { privateDataDirectory } from './storage/paths.js';
 import { revealWindowsFile, windowsProxyFor } from './windows/desktop.js';
+import { openExternalCopy } from './windows/external-tools.js';
 
 async function main() {
   const { values } = parseArgs({
@@ -21,6 +22,7 @@ async function main() {
       dev: { type: 'boolean', default: false },
       desktop: { type: 'boolean', default: false },
       'data-dir': { type: 'string' },
+      'tools-root': { type: 'string' },
       'import-root': { type: 'string' },
       init: { type: 'boolean', default: false },
       'recover-legacy-lock': { type: 'boolean', default: false },
@@ -53,6 +55,7 @@ async function main() {
     dataDirectory,
     staticRoot ? [workspace, staticRoot] : [workspace],
   );
+  const toolsRoot = resolve(values['tools-root'] ?? privateDirectory);
   const importDirectory =
     values['import-root'] === undefined
       ? undefined
@@ -120,6 +123,10 @@ async function main() {
       proxyFor: process.platform === 'win32' ? windowsProxyFor : undefined,
     },
     revealFile: process.platform === 'win32' ? revealWindowsFile : undefined,
+    openAttachment:
+      process.platform === 'win32'
+        ? (path, format) => openExternalCopy(toolsRoot, format, path)
+        : undefined,
   });
   const closeMcp = await listenForMcp(privateDirectory, store, importDirectory, slots).catch(
     async (error: unknown) => {

@@ -1,33 +1,40 @@
 import {
   ARRANGE_PATH,
+  ZONE_GROUPS_PATH,
   RETRY_ICONS_PATH,
   ASSETS_PATH,
   BOARD_PATH,
+  BOARD_SEARCH_PATH,
+  BoardSearchResult,
   BoardState,
+  CREATE_MANAGED_FILE_PATH,
   CREATE_MARKDOWN_PATH,
-  CREATE_IMAGE_PATH,
   CREATE_LINK_PATH,
-  ExportResult,
-  ImageMutationResult,
+  ManagedFileMutationResult,
   IconRetryResult,
   LinkMutationResult,
   LinkPreviewResult,
   MarkdownContent,
+  MarkdownCardPreview,
   MarkdownMutationResult,
   MutationResult,
   NODES_PATH,
   type BatchArrangeRequest,
+  type AttachmentMeta,
   type CreateMarkdownRequest,
   type CreateLinkRequest,
-  type ImageMeta,
+  type UpdateLinkTitleRequest,
+  type RenameManagedFileRequest,
   type UpdateMarkdownRequest,
   type PreviewOutcome,
+  type ZoneGroupRequest,
 } from '@atlasdesk/shared';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localHeaders } from './local-headers.js';
+import { PreviewImageCache } from './preview-image-cache.js';
 
 export type SaveResult =
-  | { kind: 'saved'; revision: number; outcome?: PreviewOutcome }
+  | { kind: 'saved'; revision: number; outcome?: PreviewOutcome; stagedForZoneId?: string }
   | { kind: 'conflict'; revision: number }
   | { kind: 'failed'; message: string };
 
@@ -40,11 +47,17 @@ export interface NoteActions {
 
 export interface BoardActions extends NoteActions {
   saveArrangement: (request: BatchArrangeRequest) => Promise<SaveResult>;
+  updateZoneGroups: (request: ZoneGroupRequest) => Promise<SaveResult>;
+  searchBoard: (query: string, signal: AbortSignal) => Promise<BoardSearchResult>;
   loadAsset: (id: string, signal: AbortSignal) => Promise<Blob>;
+  loadAttachmentPreview: (id: string, assetId: string, signal: AbortSignal) => Promise<Blob | null>;
+  loadMarkdownPreview: (id: string, signal: AbortSignal) => Promise<MarkdownCardPreview>;
   revealFile: (id: string) => Promise<void>;
-  exportNode: (id: string) => Promise<{ name: string }>;
-  createImage: (meta: ImageMeta, file: File) => Promise<SaveResult>;
+  openManagedFile: (id: string) => Promise<void>;
+  renameManagedFile: (id: string, request: RenameManagedFileRequest) => Promise<SaveResult>;
+  importManagedFile: (meta: AttachmentMeta, file: File) => Promise<SaveResult>;
   createLink: (request: CreateLinkRequest) => Promise<SaveResult>;
+  updateLinkTitle: (id: string, request: UpdateLinkTitleRequest) => Promise<SaveResult>;
   refreshLink: (id: string, expectedRevision: number, requested?: true) => Promise<SaveResult>;
   retryIcons: () => Promise<ReturnType<typeof IconRetryResult.parse>>;
 }
@@ -59,6 +72,11 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
   const minimumRevision = useRef(0);
   const writing = useRef(false);
   const notes = useRef(new Map<string, MarkdownContent>());
+  const { images, headers: previewHeaders } = useMemo(
+    () => ({ images: new PreviewImageCache(), headers: localHeaders(token, selectedBoardId) }),
+    [token, selectedBoardId],
+  );
+  useEffect(() => () => images.clear(), [images]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -162,15 +180,64 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
 
   const loadAsset = useCallback(
     async (id: string, signal: AbortSignal) => {
-      const response = await fetch(`${ASSETS_PATH}/${id}`, {
+      const path = `${ASSETS_PATH}/${id}?view=canvas`;
+      const blob = await images.read(path, signal, async (requestSignal) => {
+        const response = await fetch(path, {
+          headers: previewHeaders,
+          cache: 'no-store',
+          signal: requestSignal,
+        });
+        if (response.status === 401 && !requestSignal.aborted) onExpired();
+        if (response.status === 404 && !requestSignal.aborted) refresh.current();
+        if (!response.ok) throw new Error('Could not load local asset');
+        return response.blob();
+      });
+      if (!blob) throw new Error('Could not load local asset');
+      return blob;
+    },
+    [images, onExpired, previewHeaders],
+  );
+
+  const loadAttachmentPreview = useCallback(
+    async (id: string, assetId: string, signal: AbortSignal) => {
+      const path = `${NODES_PATH}/${id}/file-preview/${assetId}`;
+      return images.read(path, signal, async (requestSignal) => {
+        const response = await fetch(path, {
+          headers: previewHeaders,
+          signal: requestSignal,
+        });
+        if (response.status === 401 && !requestSignal.aborted) onExpired();
+        if (response.status === 204) return null;
+        if (!response.ok) throw new Error('Could not load attachment preview');
+        return response.blob();
+      });
+    },
+    [images, onExpired, previewHeaders],
+  );
+
+  const loadMarkdownPreview = useCallback(
+    async (id: string, signal: AbortSignal) => {
+      const response = await fetch(`${NODES_PATH}/${id}/markdown-preview`, {
         headers: localHeaders(token, selectedBoardId),
-        cache: 'no-store',
         signal,
       });
       if (response.status === 401 && !signal.aborted) onExpired();
-      if (response.status === 404 && !signal.aborted) refresh.current();
-      if (!response.ok) throw new Error('Could not load local asset');
-      return response.blob();
+      if (!response.ok) throw new Error('Could not load note preview');
+      return MarkdownCardPreview.parse(await response.json());
+    },
+    [token, onExpired, selectedBoardId],
+  );
+
+  const searchBoard = useCallback(
+    async (query: string, signal: AbortSignal) => {
+      const response = await fetch(`${BOARD_SEARCH_PATH}?${new URLSearchParams({ q: query })}`, {
+        headers: localHeaders(token, selectedBoardId),
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      });
+      if (response.status === 401 && !signal.aborted) onExpired();
+      if (!response.ok) throw new Error('Could not search board');
+      return BoardSearchResult.parse(await response.json());
     },
     [token, onExpired, selectedBoardId],
   );
@@ -188,26 +255,16 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
     [token, onExpired, selectedBoardId],
   );
 
-  const exportNode = useCallback(
-    async (id: string) => {
-      const response = await fetch(`${NODES_PATH}/${id}/export`, {
-        method: 'POST',
-        headers: localHeaders(token, selectedBoardId),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status === 401) onExpired();
-      if (!response.ok) throw new Error('Could not export local file');
-      return ExportResult.parse(await response.json());
-    },
-    [token, onExpired, selectedBoardId],
-  );
-
   async function mutate(
     path: string,
     method: 'POST' | 'PUT' | 'DELETE',
     body: object,
     schema: {
-      parse: (data: unknown) => { revision: number; outcome?: PreviewOutcome };
+      parse: (data: unknown) => {
+        revision: number;
+        outcome?: PreviewOutcome;
+        stagedForZoneId?: string;
+      };
     } = MutationResult,
   ): Promise<SaveResult> {
     if (writing.current) return { kind: 'failed', message: '已有写入正在保存，请稍后重试。' };
@@ -231,6 +288,8 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
         };
         if (body.error?.code === 'ID_EXISTS')
           return { kind: 'failed', message: '该节点 ID 已存在，请核对画布。' };
+        if (body.error?.code === 'ZONE_GROUP_CONFLICT')
+          return { kind: 'failed', message: '编组或区内卡片已有变化，请核对当前分区后重试。' };
         const revision = body.error?.currentRevision;
         if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
           throw new Error('Invalid conflict response');
@@ -244,22 +303,28 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
         } | null;
         if (body?.error?.code === 'BOARD_LIMIT_EXCEEDED')
           return { kind: 'failed', message: '当前画布已达到容量上限，请移除部分卡片或切换画布。' };
+        if (body?.error?.code === 'ZONE_NO_SPACE')
+          return {
+            kind: 'failed',
+            message: '分区已没有安全空位。请先收紧卡片或手动调整分区边界。',
+          };
         if (response.status === 413)
           return {
             kind: 'failed',
-            message: multipart ? '图片超过 10 MiB。' : '便签超过 128 KiB。',
+            message: multipart ? '文件超过该格式的大小限制。' : '便签超过 128 KiB。',
           };
-        if (multipart && (response.status === 415 || response.status === 422)) {
-          return {
-            kind: 'failed',
-            message: '无法导入该图片。请使用可解码的静态 PNG、JPEG 或 WebP。',
-          };
-        }
+        if (multipart && (response.status === 415 || response.status === 422))
+          return { kind: 'failed', message: '无法导入文件，请核对文件名和格式。' };
         return { kind: 'failed', message: '未收到保存确认，请核对画布后再试。' };
       }
       const result = schema.parse(await response.json());
       minimumRevision.current = Math.max(minimumRevision.current, result.revision);
-      return { kind: 'saved', revision: result.revision, outcome: result.outcome };
+      return {
+        kind: 'saved',
+        revision: result.revision,
+        outcome: result.outcome,
+        ...(result.stagedForZoneId && { stagedForZoneId: result.stagedForZoneId }),
+      };
     } catch {
       return { kind: 'failed', message: '与本机服务通信失败，请核对画布后再试。' };
     } finally {
@@ -268,10 +333,21 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
     }
   }
 
+  function upload(meta: AttachmentMeta, file: File) {
+    const form = new FormData();
+    form.append('meta', JSON.stringify(meta));
+    form.append('file', file, 'upload');
+    return form;
+  }
+
   const actions: BoardActions = {
     saveArrangement: (request) => mutate(ARRANGE_PATH, 'POST', request),
+    updateZoneGroups: (request) => mutate(ZONE_GROUPS_PATH, 'POST', request),
+    searchBoard,
     loadMarkdown,
     loadAsset,
+    loadAttachmentPreview,
+    loadMarkdownPreview,
     retryIcons: async () => {
       const response = await fetch(RETRY_ICONS_PATH, {
         method: 'POST',
@@ -283,14 +359,22 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
       return IconRetryResult.parse(await response.json());
     },
     revealFile,
-    exportNode,
-    createImage: (meta, file) => {
-      const form = new FormData();
-      form.append('meta', JSON.stringify({ ...meta, name: file.name || undefined }));
-      form.append('file', file, file.name || 'image');
-      return mutate(CREATE_IMAGE_PATH, 'POST', form, ImageMutationResult);
+    openManagedFile: async (id) => {
+      const response = await fetch(`${NODES_PATH}/${id}/open-file`, {
+        method: 'POST',
+        headers: localHeaders(token, selectedBoardId),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (response.status === 401) onExpired();
+      if (!response.ok) throw new Error('Could not open managed file');
+      refresh.current();
     },
+    renameManagedFile: (id, request) => mutate(`${NODES_PATH}/${id}/filename`, 'PUT', request),
+    importManagedFile: (meta, file) =>
+      mutate(CREATE_MANAGED_FILE_PATH, 'POST', upload(meta, file), ManagedFileMutationResult),
     createLink: (request) => mutate(CREATE_LINK_PATH, 'POST', request, LinkMutationResult),
+    updateLinkTitle: (id, request) =>
+      mutate(`${NODES_PATH}/${id}/link-title`, 'PUT', request, LinkMutationResult),
     refreshLink: (id, expectedRevision, requested) =>
       mutate(
         `${NODES_PATH}/${id}/refresh-preview`,

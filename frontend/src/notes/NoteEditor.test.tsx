@@ -98,6 +98,7 @@ it('updates preview while typing and persists only after explicit Save', async (
     revision: 0,
   };
   render(<NoteEditor target={target} board={board} actions={actions} close={close} />);
+  fireEvent.click(screen.getByRole('button', { name: '分栏' }));
   fireEvent.change(screen.getByLabelText('Markdown 原文'), { target: { value: '# 今天' } });
   expect(
     within(screen.getByRole('region', { name: '实时预览' })).getByRole('heading', { name: '今天' }),
@@ -131,6 +132,7 @@ it('preserves the draft on conflict and requires comparing the new note before s
   const target: EditorTarget = { kind: 'edit', node, revision: 0 };
   const close = vi.fn();
   const view = render(<NoteEditor target={target} board={board} actions={actions} close={close} />);
+  await actor.click(screen.getByRole('button', { name: '源码' }));
   const source = await screen.findByLabelText<HTMLTextAreaElement>('Markdown 原文');
   fireEvent.change(source, { target: { value: '我的草稿' } });
   await actor.click(screen.getByRole('button', { name: '保存便签' }));

@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip } from 'node:zlib';
+import { MAX_LINK_TITLE_LENGTH } from '@atlasdesk/shared';
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { MAX_ICON_BYTES, type Raster, type RasterSlots } from './raster.js';
 import { normalizeSiteIcon } from './site-icon.js';
@@ -29,7 +30,13 @@ const iconTypes = new Set([
 
 export type PreviewScan =
   | { outcome: 'disabled' | 'unavailable' }
-  | { outcome: 'available'; title?: string; description?: string; icon?: Raster };
+  | {
+      outcome: 'available';
+      title?: string;
+      originalTitle?: string;
+      description?: string;
+      icon?: Raster;
+    };
 
 export interface PreviewOptions {
   enabled?: boolean;
@@ -100,13 +107,19 @@ function readMetadata(bytes: Buffer) {
         icons.push(href);
     }
   }
-  const title = plainMetadata(metadata.get('og:title'), 160) ?? plainMetadata(titleText, 160);
+  const originalTitle = plainMetadata(titleText, MAX_LINK_TITLE_LENGTH);
+  const title = plainMetadata(metadata.get('og:title'), MAX_LINK_TITLE_LENGTH) ?? originalTitle;
   const description =
     plainMetadata(metadata.get('og:description'), 240) ??
     plainMetadata(metadata.get('description'), 240);
   const logo = metadata.get('og:logo');
   if (logo) icons.push(logo);
-  return { title, description, icons };
+  return {
+    title,
+    originalTitle: originalTitle === title ? undefined : originalTitle,
+    description,
+    icons,
+  };
 }
 
 async function completeBeforeDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -188,10 +201,17 @@ export class LinkPreview {
       );
       const {
         title,
+        originalTitle,
         description,
         icons: declared,
-      } = page ? readMetadata(page.bytes) : { title: undefined, description: undefined, icons: [] };
-      const metadata = { ...(title && { title }), ...(description && { description }) };
+      } = page
+        ? readMetadata(page.bytes)
+        : { title: undefined, originalTitle: undefined, description: undefined, icons: [] };
+      const metadata = {
+        ...(title && { title }),
+        ...(originalTitle && { originalTitle }),
+        ...(description && { description }),
+      };
       const pageUrl = page?.url ?? source;
       const fallbackIcon = new URL('/favicon.ico', pageUrl);
       const icons = new Map<string, URL>();

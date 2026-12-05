@@ -1,11 +1,14 @@
 import {
+  attachmentPreviewKind,
+  fileDisplayName,
   imageFileName,
+  linkTitles,
   parseCardUrl,
   type FileNode,
   type ImageNode,
   type LinkNode,
 } from '@atlasdesk/shared';
-import { memo, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { BoardActions } from '../api/use-board.js';
 
 const AssetImage = memo(function AssetImage({
@@ -15,9 +18,9 @@ const AssetImage = memo(function AssetImage({
   fallback,
 }: {
   assetId: string;
-  load: BoardActions['loadAsset'];
+  load: (id: string, signal: AbortSignal) => Promise<Blob | null>;
   alt: string;
-  fallback?: string;
+  fallback?: ReactNode;
 }) {
   const [result, setResult] = useState<{ id: string; src: string | null } | null>(null);
   useEffect(() => {
@@ -26,8 +29,8 @@ const AssetImage = memo(function AssetImage({
     void load(assetId, controller.signal).then(
       (blob) => {
         if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
-        setResult({ id: assetId, src: objectUrl });
+        if (blob) objectUrl = URL.createObjectURL(blob);
+        setResult({ id: assetId, src: objectUrl ?? null });
       },
       () => {
         if (!controller.signal.aborted) setResult({ id: assetId, src: null });
@@ -41,11 +44,10 @@ const AssetImage = memo(function AssetImage({
 
   const src = result?.id === assetId ? result.src : undefined;
   if (src) return <img src={src} alt={alt} draggable={false} />;
+  if (fallback !== undefined) return fallback;
   return alt ? (
     <p className="note-card-message">{src === null ? '无法读取图片' : '正在加载图片'}</p>
-  ) : (
-    (fallback ?? null)
-  );
+  ) : null;
 });
 
 export const LinkBadge = memo(function LinkBadge({
@@ -70,35 +72,31 @@ export const LinkBadge = memo(function LinkBadge({
 
 function FileCard({
   node,
-  load,
+  loadPreview,
   reveal,
+  editFileName,
+  openAttachment,
   remove,
 }: {
   node: FileNode;
-  load: BoardActions['loadAsset'];
+  loadPreview: BoardActions['loadAttachmentPreview'];
   reveal: BoardActions['revealFile'];
+  editFileName: (node: FileNode | ImageNode) => void;
+  openAttachment: (id: string) => void;
   remove: (id: string, kind: 'link' | 'file') => void;
 }) {
-  const [status, setStatus] = useState<'ready' | 'loading' | 'revealing'>('ready');
+  const [status, setStatus] = useState<'ready' | 'revealing'>('ready');
   const [failure, setFailure] = useState('');
-
-  async function download() {
-    setStatus('loading');
-    setFailure('');
-    try {
-      const blob = await load(node.asset.id, AbortSignal.timeout(30_000));
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = node.name;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      setFailure('下载失败，请重试。');
-    } finally {
-      setStatus('ready');
-    }
-  }
+  const loadThumbnail = useCallback(
+    (assetId: string, signal: AbortSignal) => loadPreview(node.id, assetId, signal),
+    [loadPreview, node.id],
+  );
+  const kind = attachmentPreviewKind(node.name);
+  const formatBadge = (
+    <span className="card-kind-mark" aria-hidden="true">
+      {/\.([a-z0-9]{1,5})$/i.exec(node.name)?.[1]?.toUpperCase() ?? '文件'}
+    </span>
+  );
 
   async function openExplorer() {
     setStatus('revealing');
@@ -115,10 +113,27 @@ function FileCard({
   return (
     <>
       <div className="link-card-main">
-        <span className="file-card-name" title={node.name}>
-          {node.name}
-        </span>
-        <span className="file-card-size">{node.bytes.toLocaleString('zh-CN')} 字节</span>
+        {kind ? (
+          <span className="file-preview-media">
+            <AssetImage
+              assetId={node.asset.id}
+              load={loadThumbnail}
+              alt={kind === 'pdf' ? 'PDF 首页缩略图' : '电子书封面'}
+              fallback={formatBadge}
+            />
+          </span>
+        ) : (
+          formatBadge
+        )}
+        <div className="file-card-info">
+          <span className="file-card-name" title={fileDisplayName(node)}>
+            {fileDisplayName(node)}
+          </span>
+          <span className="file-card-size" title={node.name}>
+            {node.displayName && `${node.name} · `}
+            {node.bytes.toLocaleString('zh-CN')} 字节
+          </span>
+        </div>
       </div>
       {failure && (
         <span className="file-card-error" role="alert">
@@ -126,11 +141,20 @@ function FileCard({
         </span>
       )}
       <div className="link-card-footer">
-        <button type="button" onClick={() => void download()} disabled={status !== 'ready'}>
-          {status === 'loading' ? '正在下载' : '下载文件'}
+        <button type="button" onClick={() => openAttachment(node.id)} disabled={status !== 'ready'}>
+          打开
         </button>
-        <button type="button" onClick={() => void openExplorer()} disabled={status !== 'ready'}>
-          {status === 'revealing' ? '正在打开…' : '在资源管理器中显示'}
+        <button type="button" onClick={() => editFileName(node)} disabled={status !== 'ready'}>
+          改名
+        </button>
+        <button
+          type="button"
+          onClick={() => void openExplorer()}
+          disabled={status !== 'ready'}
+          aria-label="在资源管理器中显示"
+          title="在资源管理器中选中托管文件"
+        >
+          {status === 'revealing' ? '打开中…' : '文件夹'}
         </button>
         <button
           className="media-delete"
@@ -149,33 +173,52 @@ function FileCard({
 export const MediaCard = memo(function MediaCard({
   node,
   load,
+  loadPreview,
   reveal,
   remove,
-  exportImage,
   refresh,
+  editLinkTitle,
+  editFileName,
+  openAttachment,
   previewing,
 }: {
   node: ImageNode | LinkNode | FileNode;
   load: BoardActions['loadAsset'];
+  loadPreview: BoardActions['loadAttachmentPreview'];
   reveal: BoardActions['revealFile'];
   remove: (id: string, kind: 'link' | 'file' | 'image') => void;
-  exportImage: (id: string) => void;
   refresh: (id: string) => void;
+  editLinkTitle: (node: LinkNode) => void;
+  editFileName: (node: FileNode | ImageNode) => void;
+  openAttachment: (id: string) => void;
   previewing: boolean;
 }) {
   if (node.kind === 'image') {
-    const name = node.name ?? imageFileName(node);
+    const name = fileDisplayName(node);
     return (
       <>
         <div className="canvas-image-content">
           <AssetImage assetId={node.asset.id} load={load} alt="画布图片" />
         </div>
         <div className="canvas-image-actions">
-          <span className="managed-file-name" title={name}>
+          <span
+            className="managed-file-name"
+            title={node.displayName ? `原文件名：${node.name ?? imageFileName(node)}` : name}
+          >
             {name}
           </span>
-          <button type="button" onClick={() => exportImage(node.id)}>
-            导出图片
+          <button type="button" onClick={() => openAttachment(node.id)}>
+            打开
+          </button>
+          <button
+            type="button"
+            onClick={() => void reveal(node.id)}
+            aria-label="在资源管理器中显示"
+          >
+            文件夹
+          </button>
+          <button type="button" onClick={() => editFileName(node)}>
+            改名
           </button>
           <button
             className="media-delete"
@@ -190,7 +233,16 @@ export const MediaCard = memo(function MediaCard({
     );
   }
   if (node.kind === 'file')
-    return <FileCard node={node} load={load} reveal={reveal} remove={remove} />;
+    return (
+      <FileCard
+        node={node}
+        loadPreview={loadPreview}
+        reveal={reveal}
+        editFileName={editFileName}
+        openAttachment={openAttachment}
+        remove={remove}
+      />
+    );
 
   const url = parseCardUrl(node.url);
   const parsed = url ? new URL(url) : undefined;
@@ -205,7 +257,8 @@ export const MediaCard = memo(function MediaCard({
       (hash, letter) => (Math.imul(hash, 31) + letter.charCodeAt(0)) >>> 0,
       0,
     ) % 4;
-  const hasPreview = Boolean(node.title || node.description || node.favicon);
+  const { page, legacy } = linkTitles(node);
+  const hasPreview = Boolean(page || legacy || node.description || node.favicon);
   const previewLabel = hasPreview ? '刷新网页预览' : '获取网页预览';
 
   return (
@@ -260,6 +313,14 @@ export const MediaCard = memo(function MediaCard({
               {previewing ? '获取中…' : hasPreview ? '刷新预览' : '获取预览'}
             </button>
           )}
+          <button
+            type="button"
+            aria-label="网址标题与摘要"
+            onClick={() => editLinkTitle(node)}
+            disabled={previewing}
+          >
+            标题
+          </button>
           <button
             className="media-delete"
             type="button"

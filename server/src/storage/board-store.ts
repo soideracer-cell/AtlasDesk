@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, realpath, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createReadStream } from 'node:fs';
+import { mkdir, open, readFile, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
+import { dirname, extname, join } from 'node:path';
+import { Readable } from 'node:stream';
 import {
   applyArrangement,
+  appendPositionInZone,
+  compactZone,
+  BoardSchemaVersion,
   BoardState,
+  FileName,
   FILE_NODE_SIZE,
+  GRID_SIZE,
   IMAGE_NODE_SIZE,
   LINK_NODE_SIZE,
   MARKDOWN_NODE_SIZE,
@@ -14,28 +21,57 @@ import {
   MAX_MARKDOWN_BYTES,
   MAX_IMAGE_BYTES,
   MAX_NODES,
+  IMPORT_FILE_LIMITS,
   intersects,
   decodeMarkdown,
+  effectiveLinkTitle,
+  externalAttachmentFormat,
   imageFileName,
+  isManagedFile,
+  hasSeparateFileFields,
   importFileKind,
+  linkTitles,
   markdownFileName,
   parseCardUrl,
-  referencedAsset,
+  referencedAssets,
+  supportsExternalEdit,
   type AttachmentRef,
+  type AttachmentMeta,
   type AssetRef,
   type BatchArrangeRequest,
+  type BoardCopyMapping,
+  type BoardCopyPreview,
+  type BoardCopyRequest,
+  type BoardCopyResult,
+  type BoardCopySelection,
+  type BoardMovePreview,
+  type BoardMoveRequest,
+  type BoardMoveResult,
+  type BoardMoveSelection,
+  type BoardTransferUndoResult,
   type CanvasNode,
   type CreateLinkRequest,
   type CreateMarkdownRequest,
+  type ExternalAttachmentRequest,
+  type ExternalEditApply,
+  type ExternalEditApplyResult,
+  type ExternalEditCheck,
+  type FileNode,
   type ImageMeta,
   type ImageNode,
   type LinkNode,
+  type ManagedFileNode,
+  type FileCardNode,
   type MarkdownContent,
   type MarkdownNode,
   type MutationResult,
   type PreviewOutcome,
   type Point,
+  type Rect,
+  type UpdateLinkTitleRequest,
+  type UpdateFileDisplayNameRequest,
   type UpdateMarkdownRequest,
+  type ZoneGroupRequest,
 } from '@atlasdesk/shared';
 import type { PreviewScan } from '../media/link-preview.js';
 import { normalizeRaster, RasterError, type Raster } from '../media/raster.js';
@@ -48,10 +84,41 @@ import {
   writeImmutableFile,
 } from './atomic-write.js';
 import { acquireLock, LOCK_NAME } from './directory-lock.js';
-import { exportFile } from './export-file.js';
+import { exportFile, safeFileName } from './export-file.js';
+import {
+  archiveLegacyNotes,
+  legacyNotePath,
+  migrateLegacyNotes,
+  originalMarkdownNodes,
+  readMarkdownBytes,
+} from './legacy-markdown.js';
+import {
+  discardManagedFile,
+  fileStamp,
+  isSafeManagedName,
+  managedFileInspector,
+  managedFilePath,
+  recoverManagedOperations,
+  stageManagedFile,
+  startManagedOperation,
+} from './managed-files.js';
+import {
+  listExternalSessions,
+  readExternalSession,
+  readStableExternalCopy,
+  writeExternalCopy,
+} from './external-copy.js';
 import type { ReadImportFile } from './import-directory.js';
-import { checkedDirectory, checkedFile } from './paths.js';
+import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 import { SnapshotReader } from './snapshot-reader.js';
+import type { BoardSearch } from './board-search.js';
+import {
+  captureMoveUndo,
+  loadMoveUndo,
+  restoreMoveNodes,
+  saveMoveUndo,
+  transferNodeDigest,
+} from './transfer-undo.js';
 
 const BOARD_FILE = 'board.json';
 const BACKUP_FILE = 'board.json.bak';
@@ -67,6 +134,16 @@ type BoardErrorCode =
   | 'BUSY'
   | 'VALIDATION_ERROR'
   | 'BOARD_LIMIT_EXCEEDED'
+  | 'ZONE_NO_SPACE'
+  | 'ZONE_GROUP_CONFLICT'
+  | 'COPY_CONFLICT'
+  | 'COPY_EDITS_PENDING'
+  | 'MOVE_COMPACTION_BLOCKED'
+  | 'MOVE_SOURCE_CHANGED'
+  | 'MOVE_TARGET_CHANGED'
+  | 'MOVE_TARGET_NOT_SAVED'
+  | 'UNDO_CONFLICT'
+  | 'UNDO_UNAVAILABLE'
   | 'STORAGE_UNAVAILABLE'
   | 'COMMIT_UNCERTAIN';
 
@@ -86,7 +163,6 @@ type StoredAsset = { ref: AssetRef | AttachmentRef; bytes: Buffer };
 interface Mutation<T extends object> {
   candidate: BoardState;
   fields: T;
-  notes?: MarkdownContent[];
   assets?: StoredAsset[];
 }
 
@@ -103,51 +179,275 @@ function assertRevision(board: BoardState, expectedRevision: number) {
   }
 }
 
-function linkNode(
-  { id, x, y, url }: Pick<CreateLinkRequest, 'id' | 'x' | 'y' | 'url'>,
-  title: string | null,
-): LinkNode {
-  return { id, x, y, kind: 'link', zoneId: null, ...LINK_NODE_SIZE, url, title, favicon: null };
+type Placement = Point & { zoneId?: string };
+
+function stagingPosition(board: BoardState, zone: Rect, size: Pick<Rect, 'width' | 'height'>) {
+  const obstacles = [...board.zones, ...board.nodes];
+  const gap = GRID_SIZE / 2;
+  for (const point of [
+    { x: zone.x + zone.width + gap, y: zone.y },
+    { x: zone.x - size.width - gap, y: zone.y },
+    { x: zone.x, y: zone.y + zone.height + gap },
+    { x: zone.x, y: zone.y - size.height - gap },
+  ]) {
+    if (
+      point.x >= -MAX_AXIS &&
+      point.y >= -MAX_AXIS &&
+      point.x + size.width <= MAX_AXIS &&
+      point.y + size.height <= MAX_AXIS &&
+      !obstacles.some((other) => intersects({ ...point, ...size }, other))
+    )
+      return point;
+  }
+  const point = importPositions(obstacles).next().value;
+  return point && point.y + size.height <= MAX_AXIS ? point : undefined;
 }
 
-type NamedPosition = { id: string; x: number; y: number; name?: string };
+function creationPosition(
+  board: BoardState,
+  { x, y, zoneId, stageIfFull }: Placement & { stageIfFull?: true },
+  size: Pick<Rect, 'width' | 'height'>,
+): { position: Placement; stagedForZoneId?: string } {
+  if (!zoneId) return { position: { x, y } };
+  const zone = board.zones.find(({ id }) => id === zoneId);
+  if (!zone) throw new BoardError('NOT_FOUND', 'Zone not found');
+  const position = appendPositionInZone(zone, board.nodes, size);
+  if (position) return { position: { ...position, zoneId } };
+  if (stageIfFull) {
+    const staged = stagingPosition(board, zone, size);
+    if (staged) return { position: staged, stagedForZoneId: zoneId };
+  }
+  throw new BoardError('ZONE_NO_SPACE', 'Zone has no room for another card');
+}
 
-function createNoteAt({ name, ...position }: NamedPosition, markdown: string) {
-  const note = { contentId: randomUUID(), markdown };
-  const node: MarkdownNode = {
-    ...position,
-    ...MARKDOWN_NODE_SIZE,
-    kind: 'markdown',
-    zoneId: null,
-    contentId: note.contentId,
-    ...(name && { name }),
+function linkNode({
+  id,
+  x,
+  y,
+  url,
+  title,
+  zoneId,
+}: Pick<CreateLinkRequest, 'id' | 'url' | 'title'> & Placement): LinkNode {
+  return {
+    id,
+    x,
+    y,
+    kind: 'link',
+    zoneId: zoneId ?? null,
+    ...LINK_NODE_SIZE,
+    url,
+    title: title ?? null,
+    ...(title && { titles: { custom: title } }),
+    favicon: null,
   };
-  return { node, note };
 }
 
-function createImageAt({ name, ...position }: NamedPosition, image: Raster) {
+type NamedPosition = Placement & { id: string; name?: string };
+
+function createAttachmentAt(
+  { id, x, y, zoneId, name }: NamedPosition & { name: string },
+  bytes: Buffer,
+) {
+  if (!FileName.safeParse(name).success)
+    throw new BoardError('VALIDATION_ERROR', 'Invalid attachment filename');
+  if (bytes.length > MAX_ATTACHMENT_BYTES)
+    throw new BoardError('PAYLOAD_TOO_LARGE', 'Attachment exceeds 25 MiB');
+  const ref: AttachmentRef = { id: randomUUID(), ext: 'bin' };
+  const node: FileNode = {
+    id,
+    x,
+    y,
+    zoneId: zoneId ?? null,
+    name,
+    ...FILE_NODE_SIZE,
+    kind: 'file',
+    bytes: bytes.length,
+    asset: ref,
+  };
+  return { node, asset: { ref, bytes } };
+}
+
+async function importThumbnail(
+  bytes: Buffer,
+  decode: (bytes: Buffer) => Promise<Raster>,
+  name?: string,
+): Promise<Raster | undefined> {
+  try {
+    return await decode(bytes);
+  } catch (error) {
+    // Keep named imports as opaque files when a safe image cannot be produced.
+    if (name && bytes.length <= MAX_IMAGE_BYTES && error instanceof RasterError) return undefined;
+    throw error;
+  }
+}
+
+async function managedNodeData(
+  name: string,
+  bytes: number,
+  readBytes: () => Promise<Buffer>,
+  decodeImage: (bytes: Buffer) => Promise<Raster>,
+  appearance?: MarkdownNode['appearance'],
+) {
+  const kind = importFileKind(name);
+  const limit = IMPORT_FILE_LIMITS[kind];
+  if (extname(name).toLowerCase() !== '.pdf' && bytes > limit)
+    throw new BoardError('PAYLOAD_TOO_LARGE', 'File exceeds byte limit');
+  if (kind === 'markdown') {
+    try {
+      decodeMarkdown(await readBytes());
+    } catch (cause) {
+      throw new BoardError('VALIDATION_ERROR', 'Markdown must be UTF-8', undefined, { cause });
+    }
+    return {
+      ...MARKDOWN_NODE_SIZE,
+      kind,
+      contentId: randomUUID(),
+      ...(appearance && appearance !== 'paper' && { appearance }),
+    };
+  }
+  const image =
+    kind === 'image' ? await importThumbnail(await readBytes(), decodeImage, name) : undefined;
+  if (image)
+    return {
+      ...IMAGE_NODE_SIZE,
+      kind: 'image' as const,
+      asset: { id: randomUUID(), ext: image.ext },
+    };
+  return {
+    ...FILE_NODE_SIZE,
+    kind: 'file' as const,
+    asset: { id: randomUUID(), ext: 'bin' as const },
+    bytes,
+  };
+}
+
+function createImageAt({ name, ...position }: NamedPosition, bytes: Buffer, image?: Raster) {
+  if (!image) {
+    if (!name) throw new BoardError('VALIDATION_ERROR', 'Attachment filename is required');
+    const { node, asset } = createAttachmentAt({ ...position, name }, bytes);
+    return { node, assets: [asset] };
+  }
   const ref = { id: randomUUID(), ext: image.ext };
+  const originalAsset: AttachmentRef = { id: randomUUID(), ext: 'bin' };
   const node: ImageNode = {
     ...position,
     ...IMAGE_NODE_SIZE,
     kind: 'image',
-    zoneId: null,
+    zoneId: position.zoneId ?? null,
     asset: ref,
-    ...(name && { name }),
+    originalAsset,
+    name: name ?? `图片-${position.id.slice(0, 8)}.${image.ext}`,
   };
-  return { node, asset: { ref, bytes: image.bytes } };
+  return {
+    node,
+    assets: [
+      { ref, bytes: image.bytes },
+      { ref: originalAsset, bytes },
+    ],
+  };
 }
 
-function* importPositions(nodes: readonly CanvasNode[]): Generator<Point> {
+function* importPositions(
+  obstacles: readonly Rect[],
+  footprint?: Pick<Rect, 'width' | 'height'>,
+): Generator<Point> {
   const sizes = [FILE_NODE_SIZE, LINK_NODE_SIZE, MARKDOWN_NODE_SIZE, IMAGE_NODE_SIZE];
-  const width = Math.max(...sizes.map((size) => size.width));
-  const height = Math.max(...sizes.map((size) => size.height));
+  const width = footprint?.width ?? Math.max(...sizes.map((size) => size.width));
+  const height = footprint?.height ?? Math.max(...sizes.map((size) => size.height));
   for (let y = 32; y <= MAX_AXIS; y += height + 24) {
     for (let column = 0; column < 4; column++) {
       const x = 32 + column * (width + 24);
-      if (!nodes.some((node) => intersects(node, { x, y, width, height }))) yield { x, y };
+      if (!obstacles.some((obstacle) => intersects(obstacle, { x, y, width, height })))
+        yield { x, y };
     }
   }
+}
+
+function prepareCopy(source: BoardState, target: BoardState, request: BoardCopySelection) {
+  if (source.boardId === target.boardId || request.targetBoardId !== target.boardId)
+    throw new BoardError('VALIDATION_ERROR', 'Select a different target board');
+  assertRevision(source, request.sourceRevision);
+  if (target.nodes.length + request.nodeIds.length > MAX_NODES)
+    throw new BoardError('BOARD_LIMIT_EXCEEDED', 'The target board does not have enough capacity');
+  const byId = new Map(source.nodes.map((node) => [node.id, node]));
+  const zone = target.zones.find(({ id }) => id === request.targetZoneId) ?? null;
+  if (request.targetZoneId && !zone) throw new BoardError('NOT_FOUND', 'Target zone not found');
+
+  const originals = request.nodeIds.map((id) => {
+    const node = byId.get(id);
+    if (!node) throw new BoardError('NOT_FOUND', 'Source card not found');
+    return node;
+  });
+  const occupied = [...target.nodes];
+  const positions = importPositions([...target.zones, ...occupied], {
+    width: Math.max(...originals.map(({ width }) => width)),
+    height: Math.max(...originals.map(({ height }) => height)),
+  });
+  const placements: BoardCopyPreview['placements'] = [];
+  for (const node of originals) {
+    const size = { width: node.width, height: node.height };
+    const position = zone ? appendPositionInZone(zone, occupied, size) : positions.next().value;
+    if (!position || position.y + size.height > MAX_AXIS)
+      throw new BoardError('ZONE_NO_SPACE', 'The destination does not have a free position');
+    if (zone) occupied.push({ ...node, ...position, zoneId: zone.id });
+    placements.push({ sourceNodeId: node.id, ...size, ...position });
+  }
+  return { originals, placements, zone };
+}
+
+function prepareMoveSource(board: BoardState, request: BoardMoveSelection) {
+  if (board.revision !== request.sourceRevision)
+    throw new BoardError('MOVE_SOURCE_CHANGED', 'The source board has changed', board.revision);
+  const selected = new Set(request.nodeIds);
+  const removed = board.nodes.filter(({ id }) => selected.has(id));
+  if (removed.length !== selected.size)
+    throw new BoardError('MOVE_SOURCE_CHANGED', 'A source card no longer exists', board.revision);
+  let nodes = board.nodes.filter(({ id }) => !selected.has(id));
+  let compactedCards = 0;
+  if (request.sourceLayout === 'compact') {
+    const affected = new Set(removed.map(({ zoneId }) => zoneId));
+    for (const zone of board.zones) {
+      if (!affected.has(zone.id)) continue;
+      const plan = compactZone(zone, nodes);
+      if (plan.kind !== 'ready')
+        throw new BoardError('MOVE_COMPACTION_BLOCKED', 'A source zone cannot be compacted');
+      const movements = new Map(plan.moves.map(({ nodeId, x, y }) => [nodeId, { x, y }]));
+      nodes = nodes.map((node) =>
+        movements.has(node.id) ? { ...node, ...movements.get(node.id) } : node,
+      );
+      compactedCards += movements.size;
+    }
+  }
+  return { nodes, compactedCards };
+}
+
+type StoredExternalSession = Awaited<ReturnType<typeof readExternalSession>>;
+type ReadExternalCopy = Extract<
+  Awaited<ReturnType<typeof readStableExternalCopy>>,
+  { outcome: 'read' }
+>;
+
+function externalSessionApplied(board: BoardState, session: StoredExternalSession) {
+  return board.nodes.some(
+    (node) =>
+      node.kind === 'file' &&
+      (node.id === session.id ||
+        (node.id === session.nodeId &&
+          node.previousVersions?.some((version) => version.replacedBySession === session.id))),
+  );
+}
+
+function inspectExternalEdit(
+  board: BoardState,
+  session: StoredExternalSession,
+  copy: ReadExternalCopy,
+): ExternalEditCheck {
+  if (externalSessionApplied(board, session)) return { outcome: 'applied' };
+  const node = board.nodes.find(({ id }) => id === session.nodeId);
+  const info = { digest: copy.digest, bytes: copy.bytes.length };
+  if (node?.kind !== 'file') return { outcome: 'deleted', ...info };
+  if (session.baseDigest === copy.digest) return { outcome: 'unchanged' };
+  return { outcome: node.asset.id === session.baseAssetId ? 'changed' : 'conflict', ...info };
 }
 
 function findLink(board: BoardState, id: string): LinkNode {
@@ -177,21 +477,32 @@ function serialize(board: BoardState) {
 }
 
 async function validateReferences(root: string, board: BoardState) {
-  const notes = await checkedDirectory(root, 'notes');
   const assets = await checkedDirectory(root, 'assets');
+  const managed = board.nodes.filter(isManagedFile);
+  if (managed.length) {
+    // Missing files can still have cards. Invalid or redirected paths remain errors.
+    await checkInBatches(managed, await managedFileInspector(root));
+  }
   const noteIds = new Set<string>();
   const assetNames = new Set<string>();
   for (const node of board.nodes) {
+    if (isManagedFile(node)) continue;
     if (node.kind === 'markdown') noteIds.add(node.contentId);
-    const asset = referencedAsset(node);
-    if (asset) assetNames.add(`${asset.id}.${asset.ext}`);
+    for (const asset of referencedAssets(node)) assetNames.add(`${asset.id}.${asset.ext}`);
   }
-  for (const id of noteIds) await checkedFile(root, notes, `${id}.md`);
-  for (const name of assetNames) await checkedFile(root, assets, name);
+  await checkInBatches([...noteIds], (id) => legacyNotePath(root, id));
+  await checkInBatches([...assetNames], (name) => checkedFile(root, assets, name));
 }
 
-async function loadBoard(root: string) {
-  const file = await checkedFile(root, root, BOARD_FILE);
+async function checkInBatches<T>(items: readonly T[], check: (item: T) => Promise<unknown>) {
+  const batchSize = 24;
+  for (let offset = 0; offset < items.length; offset += batchSize) {
+    await Promise.all(items.slice(offset, offset + batchSize).map(check));
+  }
+}
+
+async function loadBoard(root: string, filename = BOARD_FILE, recoverFiles = false) {
+  const file = await checkedFile(root, root, filename);
   const handle = await open(file, 'r');
   let raw: unknown;
   try {
@@ -207,12 +518,18 @@ async function loadBoard(root: string) {
   } finally {
     await handle.close();
   }
-  if (raw && typeof raw === 'object' && 'schemaVersion' in raw && raw.schemaVersion !== 1) {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'schemaVersion' in raw &&
+    !BoardSchemaVersion.safeParse(raw.schemaVersion).success
+  ) {
     throw new Error('Unsupported board.json schemaVersion.');
   }
   const parsed = BoardState.safeParse(raw);
   if (!parsed.success)
     throw new Error('board.json failed board schema validation.', { cause: parsed.error });
+  if (recoverFiles) await recoverManagedOperations(root, parsed.data);
   await validateReferences(root, parsed.data);
   return parsed.data;
 }
@@ -223,6 +540,7 @@ export class BoardStore {
   private closing?: Promise<void>;
   private frozen = false;
   private readonly snapshots = new SnapshotReader();
+  private readonly markdownBeingSaved = new Map<string, MarkdownContent>();
 
   private constructor(
     private readonly root: string,
@@ -255,7 +573,6 @@ export class BoardStore {
         if (entries.some((name) => name !== LOCK_NAME)) {
           throw new Error('--init requires an empty data directory.');
         }
-        await mkdir(join(root, 'notes'), { mode: 0o700 });
         await mkdir(join(root, 'assets'), { mode: 0o700 });
         const empty: BoardState = {
           schemaVersion: 1,
@@ -266,7 +583,14 @@ export class BoardStore {
         };
         await atomicWrite(join(root, BOARD_FILE), serialize(empty), disk);
       }
-      return new BoardStore(root, await loadBoard(root), release, disk);
+      const original = await loadBoard(root, BOARD_FILE, true);
+      const current = await migrateLegacyNotes(root, original, disk);
+      if (current !== original) {
+        // The migration preserves card IDs, contents, positions and the logical revision.
+        await atomicWrite(join(root, BOARD_FILE), serialize(current), disk);
+      }
+      await archiveLegacyNotes(root, disk);
+      return new BoardStore(root, current, release, disk);
     } catch (error) {
       await release();
       throw error;
@@ -283,8 +607,462 @@ export class BoardStore {
     return this.current;
   }
 
+  private async pendingCopyEdits(source: BoardStore) {
+    const [origin, destination] = await Promise.all([
+      source.listExternalEdits(),
+      this.listExternalEdits(),
+    ]);
+    return [...origin, ...destination].some((edit) => !edit.applied);
+  }
+
+  async previewCopy(source: BoardStore, request: BoardCopySelection): Promise<BoardCopyPreview> {
+    const board = this.read();
+    const { placements, zone } = prepareCopy(source.read(), board, request);
+    return {
+      targetRevision: board.revision,
+      targetZone: zone,
+      placements,
+      pendingEdits: await this.pendingCopyEdits(source),
+    };
+  }
+
+  async previewMove(source: BoardStore, request: BoardMoveSelection): Promise<BoardMovePreview> {
+    const { compactedCards } = prepareMoveSource(source.read(), request);
+    return { ...(await this.previewCopy(source, request)), compactedCards };
+  }
+
+  async copyCards(
+    source: BoardStore,
+    request: BoardCopyRequest | BoardMoveRequest,
+    mappings: BoardCopyMapping[],
+  ): Promise<BoardCopyResult> {
+    const { operationId, targetBoardId } = request;
+    const installed: ManagedFileNode[] = [];
+    const { copiedRevision } = await this.mutate(undefined, async (board) => {
+      const receipt = board.copyReceipts?.find((entry) => entry.operationId === operationId);
+      if (receipt) return { candidate: board, fields: { copiedRevision: receipt.revision } };
+      assertRevision(board, request.targetRevision);
+      const origin = source.read();
+      const { originals, placements, zone } = prepareCopy(origin, board, request);
+      if ('sourceLayout' in request) prepareMoveSource(origin, request);
+      if (!request.savedOnly && (await this.pendingCopyEdits(source)))
+        throw new BoardError(
+          'COPY_EDITS_PENDING',
+          'Confirm that only saved versions should be copied',
+        );
+
+      const assets: StoredAsset[] = [];
+      const remapped = new Map<string, string>();
+      let remaining = MAX_IMPORT_BYTES;
+      function account(bytes: number) {
+        remaining -= bytes;
+        if (remaining < 0)
+          throw new BoardError('PAYLOAD_TOO_LARGE', 'Copied contents exceed 100 MiB');
+      }
+      async function copyAsset<T extends AssetRef | AttachmentRef>(ref: T): Promise<T> {
+        const existing = remapped.get(ref.id);
+        if (existing) return { ...ref, id: existing };
+        const bytes = await source.readAssetBytes(ref);
+        account(bytes.length);
+        const next = { ...ref, id: randomUUID() };
+        remapped.set(ref.id, next.id);
+        assets.push({ ref: next, bytes });
+        return next;
+      }
+
+      const copies: CanvasNode[] = [];
+      for (const [index, node] of originals.entries()) {
+        const { x, y } = placements[index]!;
+        const copy = { ...node, id: mappings[index]!.targetNodeId, x, y, zoneId: zone?.id ?? null };
+        assertNewNode(board, copy.id);
+        if (isManagedFile(node) && isManagedFile(copy)) {
+          if (copy.kind === 'markdown') copy.contentId = randomUUID();
+          else copy.asset = { ...copy.asset, id: randomUUID() };
+          const saved = await this.copyManagedFile(source, node, copy);
+          installed.push(saved);
+          copies.push(saved);
+          continue;
+        }
+        switch (copy.kind) {
+          case 'markdown': {
+            const bytes = await readMarkdownBytes(
+              await legacyNotePath(source.root, copy.contentId),
+            );
+            account(bytes.length);
+            copy.name ??= markdownFileName({ id: node.id, name: copy.name });
+            copy.contentId = randomUUID();
+            const saved = await this.installFile(copy, bytes);
+            installed.push(saved);
+            copies.push(saved);
+            continue;
+          }
+          case 'file':
+            copy.asset = await copyAsset(copy.asset);
+            if (copy.previousVersions) {
+              const versions: typeof copy.previousVersions = [];
+              for (const version of copy.previousVersions)
+                versions.push({
+                  ...version,
+                  asset: await copyAsset(version.asset),
+                  replacedBySession: randomUUID(),
+                });
+              copy.previousVersions = versions;
+            }
+            break;
+          case 'image':
+            copy.name ??= imageFileName({ ...copy, id: node.id });
+            copy.asset = await copyAsset(copy.asset);
+            if (copy.originalAsset) copy.originalAsset = await copyAsset(copy.originalAsset);
+            break;
+          case 'link':
+            if (copy.favicon) copy.favicon = await copyAsset(copy.favicon);
+            break;
+        }
+        copies.push(copy);
+      }
+      assertRevision(source.read(), request.sourceRevision);
+      const revision = board.revision + 1;
+      const candidate: BoardState = {
+        ...board,
+        nodes: [...board.nodes, ...copies],
+        copyReceipts: [
+          ...(board.copyReceipts ?? []),
+          { operationId, revision, undoDigest: transferNodeDigest(copies) },
+        ],
+      };
+      return { candidate, fields: { copiedRevision: revision }, assets };
+    }).catch(async (error: unknown) => {
+      await this.discardFailedCopies(installed, error);
+      throw error;
+    });
+    return { operationId, targetBoardId, revision: copiedRevision, mappings };
+  }
+
+  async finishMove(
+    target: BoardStore,
+    request: BoardMoveRequest,
+    mappings: BoardCopyMapping[],
+    disposition: 'move' | 'copy',
+  ): Promise<BoardMoveResult> {
+    const { operationId, targetBoardId } = request;
+    const sourceId = this.read().boardId;
+    if (sourceId === targetBoardId || target.read().boardId !== targetBoardId)
+      throw new BoardError('VALIDATION_ERROR', 'Select a different target board');
+
+    return this.withBoardWrite(target, async () => {
+      const board = this.read();
+      const receipt = target
+        .read()
+        .copyReceipts?.find((entry) => entry.operationId === operationId);
+      if (!receipt)
+        throw new BoardError('MOVE_TARGET_NOT_SAVED', 'The target copy has no commit receipt');
+      const result = { operationId, targetBoardId, revision: receipt.revision, mappings };
+      const settled = board.moveReceipts?.find((entry) => entry.operationId === operationId);
+      if (settled) return { ...result, outcome: settled.outcome };
+
+      let persisted: BoardState;
+      try {
+        persisted = await loadBoard(target.root);
+      } catch (error) {
+        throw new BoardError(
+          'STORAGE_UNAVAILABLE',
+          'Could not verify the saved target board',
+          undefined,
+          { cause: error },
+        );
+      }
+      const targetIds = new Set(persisted.nodes.map(({ id }) => id));
+      if (
+        persisted.boardId !== targetBoardId ||
+        !persisted.copyReceipts?.some(
+          (entry) => entry.operationId === operationId && entry.revision === receipt.revision,
+        ) ||
+        mappings.some(({ targetNodeId }) => !targetIds.has(targetNodeId)) ||
+        (disposition === 'move' && persisted.revision !== receipt.revision)
+      )
+        throw new BoardError(
+          'MOVE_TARGET_CHANGED',
+          'The target board changed after saving the copies',
+        );
+
+      let nodes = board.nodes;
+      let undoDigest: string | undefined;
+      if (disposition === 'move') {
+        nodes = prepareMoveSource(board, request).nodes;
+        const sourceIds = new Set(request.nodeIds);
+        if (!(await this.managedFilesCurrent(board.nodes.filter(({ id }) => sourceIds.has(id)))))
+          throw new BoardError(
+            'MOVE_SOURCE_CHANGED',
+            'A source file was edited outside the canvas',
+          );
+        if (
+          !(await target.managedFilesCurrent(
+            persisted.nodes.filter(({ id }) =>
+              mappings.some(({ targetNodeId }) => targetNodeId === id),
+            ),
+          ))
+        )
+          throw new BoardError(
+            'MOVE_TARGET_CHANGED',
+            'A target file was edited outside the canvas',
+          );
+        if (!request.savedOnly && (await target.pendingCopyEdits(this)))
+          throw new BoardError('COPY_EDITS_PENDING', 'An external edit is pending');
+        const snapshot = captureMoveUndo(board, nodes, request.nodeIds);
+        undoDigest = await saveMoveUndo(this.root, operationId, snapshot, this.disk).catch(
+          (error: unknown) => {
+            throw new BoardError(
+              'STORAGE_UNAVAILABLE',
+              'Could not preserve the original move positions',
+              undefined,
+              { cause: error },
+            );
+          },
+        );
+      }
+      const outcome = disposition === 'move' ? 'moved' : 'copied';
+      await this.commitWithRemovals(
+        board,
+        {
+          ...board,
+          nodes,
+          moveReceipts: [
+            ...(board.moveReceipts ?? []),
+            {
+              operationId,
+              revision: board.revision + 1,
+              outcome,
+              ...(undoDigest && { undoDigest }),
+            },
+          ],
+        },
+        disposition === 'move' ? board.nodes.filter(({ id }) => request.nodeIds.includes(id)) : [],
+      );
+      return { ...result, outcome };
+    });
+  }
+
+  async undoTransfer(
+    target: BoardStore,
+    request: BoardCopyRequest | BoardMoveRequest,
+    mappings: BoardCopyMapping[],
+  ): Promise<BoardTransferUndoResult> {
+    const { operationId } = request;
+    if (target === this || target.read().boardId !== request.targetBoardId)
+      throw new BoardError('VALIDATION_ERROR', 'Invalid transfer target');
+    return this.withBoardWrite(target, async () => {
+      const board = this.read();
+      const destination = target.read();
+      const copied = destination.copyReceipts?.find((entry) => entry.operationId === operationId);
+      const moved = board.moveReceipts?.find((entry) => entry.operationId === operationId);
+      if (!copied || ('sourceLayout' in request && !moved))
+        throw new BoardError('UNDO_UNAVAILABLE', 'The transfer has not been finalized');
+      const result: BoardTransferUndoResult = {
+        operationId,
+        kind: moved?.outcome === 'moved' ? 'move' : 'copy',
+      };
+      if (
+        destination.undoReceipts?.some(
+          (entry) => entry.operationId === operationId && entry.phase === 'done',
+        )
+      )
+        return result;
+
+      const targetIds = new Set(mappings.map(({ targetNodeId }) => targetNodeId));
+      const copies = destination.nodes.filter(({ id }) => targetIds.has(id));
+      const baseline =
+        copied.undoDigest ??
+        (await target.legacyCopyDigest(destination, operationId, copied.revision, targetIds));
+      if (
+        copies.length !== targetIds.size ||
+        !(await target.matchesTransferDigest(copies, baseline)) ||
+        !(await target.managedFilesCurrent(copies))
+      )
+        throw new BoardError('UNDO_CONFLICT', 'A target card changed after the transfer');
+      if (
+        (await target.listExternalEdits()).some(
+          ({ applied, nodeId }) => !applied && targetIds.has(nodeId),
+        )
+      )
+        throw new BoardError('UNDO_CONFLICT', 'A target card has an unfinished external edit');
+
+      if (moved?.outcome === 'moved' && 'sourceLayout' in request) {
+        const restored = board.undoReceipts?.find(
+          (entry) => entry.operationId === operationId && entry.phase === 'restored',
+        );
+        if (!restored) {
+          const original = await (async () => {
+            if (moved.undoDigest) return loadMoveUndo(this.root, operationId, moved.undoDigest);
+            const backup = await loadBoard(this.root, BACKUP_FILE);
+            if (backup.boardId !== board.boardId) throw new Error('Invalid source backup');
+            return captureMoveUndo(
+              backup,
+              prepareMoveSource(backup, request).nodes,
+              request.nodeIds,
+            );
+          })().catch((error: unknown) => {
+            throw new BoardError(
+              'UNDO_UNAVAILABLE',
+              'Could not verify the original source positions',
+              undefined,
+              { cause: error },
+            );
+          });
+          const selected = new Set(request.nodeIds);
+          if (
+            original.boardId !== board.boardId ||
+            original.revision !== request.sourceRevision ||
+            original.nodes.length !== selected.size ||
+            original.nodes.some(({ id }) => !selected.has(id))
+          )
+            throw new BoardError(
+              'UNDO_UNAVAILABLE',
+              'The original source record does not match the operation',
+            );
+          const nodes = restoreMoveNodes(board, original);
+          if (!nodes)
+            throw new BoardError('UNDO_CONFLICT', 'A source position, zone or card has changed');
+          const recreated: ManagedFileNode[] = [];
+          try {
+            for (const node of original.nodes) {
+              if (!isManagedFile(node)) {
+                if (node.kind === 'markdown')
+                  recreated.push(
+                    await this.installFile(
+                      node,
+                      await readMarkdownBytes(await legacyNotePath(this.root, node.contentId)),
+                    ),
+                  );
+                continue;
+              }
+              const mapped = mappings.find(({ sourceNodeId }) => sourceNodeId === node.id);
+              const from = copies.find(({ id }) => id === mapped?.targetNodeId);
+              if (!from || !isManagedFile(from))
+                throw new BoardError('UNDO_CONFLICT', 'The managed target file is missing');
+              recreated.push(await this.copyManagedFile(target, from, node));
+            }
+            const byId = new Map(recreated.map((node) => [node.id, node]));
+            const restored = nodes.map((node) => byId.get(node.id) ?? node);
+            await this.commit(board, {
+              ...board,
+              nodes: restored,
+              undoReceipts: [
+                ...(board.undoReceipts ?? []),
+                {
+                  operationId,
+                  revision: board.revision + 1,
+                  phase: 'restored',
+                  digest: transferNodeDigest(restored.filter(({ id }) => selected.has(id))),
+                },
+              ],
+            });
+          } catch (error) {
+            await this.discardFailedCopies(recreated, error);
+            throw error;
+          }
+        }
+        // A failed or interrupted restore must never result in deletion on the other board.
+        const persisted = await loadBoard(this.root).catch((error: unknown) => {
+          throw new BoardError(
+            'STORAGE_UNAVAILABLE',
+            'Could not verify the restored source board',
+            undefined,
+            { cause: error },
+          );
+        });
+        const proof = persisted.undoReceipts?.find((entry) => entry.operationId === operationId);
+        const sourceIds = new Set(request.nodeIds);
+        const restoredNodes = persisted.nodes.filter(({ id }) => sourceIds.has(id));
+        if (
+          persisted.boardId !== board.boardId ||
+          proof?.phase !== 'restored' ||
+          restoredNodes.length !== sourceIds.size ||
+          !(await this.matchesTransferDigest(restoredNodes, proof.digest)) ||
+          !(await this.managedFilesCurrent(restoredNodes))
+        )
+          throw new BoardError('UNDO_CONFLICT', 'The restored source cards have changed');
+      }
+
+      await target.commitWithRemovals(
+        destination,
+        {
+          ...destination,
+          nodes: destination.nodes.filter(({ id }) => !targetIds.has(id)),
+          undoReceipts: [
+            ...(destination.undoReceipts ?? []),
+            { operationId, revision: destination.revision + 1, phase: 'done' },
+          ],
+        },
+        copies,
+      );
+      return result;
+    });
+  }
+
+  private async legacyCopyDigest(
+    board: BoardState,
+    operationId: string,
+    revision: number,
+    ids: ReadonlySet<string>,
+  ) {
+    const snapshot =
+      board.revision === revision
+        ? board
+        : await loadBoard(this.root, BACKUP_FILE).catch(() => undefined);
+    if (
+      !snapshot ||
+      snapshot.boardId !== board.boardId ||
+      snapshot.revision !== revision ||
+      !snapshot.copyReceipts?.some(
+        (entry) => entry.operationId === operationId && entry.revision === revision,
+      )
+    )
+      throw new BoardError(
+        'UNDO_UNAVAILABLE',
+        'The original target card versions cannot be verified',
+      );
+    return transferNodeDigest(snapshot.nodes.filter(({ id }) => ids.has(id)));
+  }
+
+  private async matchesTransferDigest(nodes: CanvasNode[], digest: string | undefined) {
+    if (transferNodeDigest(nodes) === digest) return true;
+    if (!nodes.some((node) => node.kind === 'markdown' && isManagedFile(node))) return false;
+    // A migrated note can still match a receipt issued before it acquired a managed path.
+    const originals = new Map(
+      (await originalMarkdownNodes(this.root)).map((node) => [node.id, node]),
+    );
+    const legacy = nodes.map((node) => {
+      const original = originals.get(node.id);
+      if (!original || node.kind !== 'markdown' || !isManagedFile(node)) return node;
+      const migrated = {
+        ...original,
+        name: safeFileName(markdownFileName(original)),
+        managed: node.managed,
+      };
+      return transferNodeDigest([node]) === transferNodeDigest([migrated]) ? original : node;
+    });
+    return transferNodeDigest(legacy) === digest;
+  }
+
+  private withBoardWrite<T>(other: BoardStore, write: () => Promise<T>): Promise<T> {
+    const [first, second] =
+      this.read().boardId < other.read().boardId ? [this, other] : [other, this];
+    return first.enqueueWrite(() => second.enqueueWrite(write));
+  }
+
   snapshot() {
-    return this.snapshots.capture(this.read(), (contentId) => this.readMarkdownVersion(contentId));
+    return this.enqueueWrite(() =>
+      this.snapshots.capture(this.read(), (contentId) => this.readMarkdownVersion(contentId)),
+    );
+  }
+
+  search(reader: BoardSearch, query: string, signal: AbortSignal) {
+    return reader.search(
+      this.read(),
+      query,
+      (contentId) => this.readMarkdownVersion(contentId),
+      signal,
+    );
   }
 
   scheduleLinkPreviews(schedule: ((links: readonly LinkNode[]) => void) | undefined) {
@@ -299,18 +1077,53 @@ export class BoardStore {
     });
   }
 
+  updateZoneGroups(request: ZoneGroupRequest): Promise<MutationResult> {
+    return this.mutate(request.expectedRevision, (board) => {
+      const groups = board.zoneGroups ?? [];
+      if (request.op === 'delete') {
+        const zoneGroups = groups.filter(({ id }) => id !== request.groupId);
+        if (zoneGroups.length === groups.length)
+          throw new BoardError('NOT_FOUND', 'Zone group not found');
+        return { candidate: { ...board, zoneGroups }, fields: {} };
+      }
+      const { group } = request;
+      if (groups.some(({ id }) => id === group.id))
+        throw new BoardError('ID_EXISTS', 'Zone group ID already exists');
+      const known = new Set(board.zones.map(({ id }) => id));
+      const grouped = new Set(groups.flatMap(({ zoneIds }) => zoneIds));
+      if (group.zoneIds.some((id) => !known.has(id) || grouped.has(id))) {
+        throw new BoardError('ZONE_GROUP_CONFLICT', 'Every member must exist and be ungrouped');
+      }
+      return {
+        candidate: {
+          ...board,
+          schemaVersion: board.schemaVersion < 3 ? 3 : board.schemaVersion,
+          zoneGroups: [...groups, group],
+        },
+        fields: {},
+      };
+    });
+  }
+
   importItems(
     { expectedRevision, items }: ImportRequest,
     readFile?: ReadImportFile,
     decodeImage: (bytes: Buffer) => Promise<Raster> = normalizeRaster,
   ) {
-    return this.mutate(expectedRevision, async (board) => {
+    return this.enqueueWrite(async () => {
+      const board = this.read();
+      assertRevision(board, expectedRevision);
       if (board.nodes.length + items.length > MAX_NODES)
         throw new BoardError('BOARD_LIMIT_EXCEEDED', 'Board node limit has been reached');
       const positions = importPositions(board.nodes);
       const nodes: CanvasNode[] = [];
-      const notes: MarkdownContent[] = [];
-      const assets: StoredAsset[] = [];
+      const files: {
+        path: string;
+        source: Awaited<ReturnType<ReadImportFile>>;
+        node: FileCardNode;
+        index: number;
+      }[] = [];
+      const seen = new Set<string>();
       let remaining = MAX_IMPORT_BYTES;
       for (const [index, item] of items.entries()) {
         const slot = positions.next();
@@ -320,7 +1133,7 @@ export class BoardStore {
         if (item.kind === 'link') {
           const url = parseCardUrl(item.url);
           if (!url) throw new BoardError('VALIDATION_ERROR', `Item ${index + 1}: Invalid URL`);
-          nodes.push(linkNode({ id, ...position, url }, item.title ?? null));
+          nodes.push(linkNode({ id, ...position, url, title: item.title }));
           continue;
         }
         if (!readFile)
@@ -330,63 +1143,23 @@ export class BoardStore {
           );
         const kind = importFileKind(item.path);
         const limit =
-          kind === 'markdown'
-            ? MAX_MARKDOWN_BYTES
-            : kind === 'image'
-              ? MAX_IMAGE_BYTES
-              : MAX_ATTACHMENT_BYTES;
+          extname(item.path).toLowerCase() === '.pdf' ? remaining : IMPORT_FILE_LIMITS[kind];
         try {
-          const file = await readFile(item.path, Math.min(remaining, limit));
-          remaining -= file.bytes.length;
-          switch (kind) {
-            case 'markdown': {
-              let markdown: string;
-              try {
-                markdown = decodeMarkdown(file.bytes);
-              } catch (error) {
-                throw new BoardError(
-                  'VALIDATION_ERROR',
-                  'Markdown must be valid UTF-8',
-                  undefined,
-                  { cause: error },
-                );
-              }
-              const { node, note } = createNoteAt({ id, ...position, name: file.name }, markdown);
-              nodes.push(node);
-              notes.push(note);
-              break;
-            }
-            case 'image': {
-              const { node, asset } = createImageAt(
-                { id, ...position, name: file.name },
-                await decodeImage(file.bytes),
-              );
-              remaining -= Math.max(0, asset.bytes.length - file.bytes.length);
-              if (remaining < 0)
-                throw new BoardError(
-                  'PAYLOAD_TOO_LARGE',
-                  'Batch exceeds the normalized byte limit',
-                );
-              nodes.push(node);
-              assets.push(asset);
-              break;
-            }
-            case 'file': {
-              const ref = { id: randomUUID(), ext: 'bin' } as const;
-              assets.push({ ref, bytes: file.bytes });
-              nodes.push({
-                id,
-                ...position,
-                ...FILE_NODE_SIZE,
-                kind: 'file',
-                zoneId: null,
-                name: file.name,
-                bytes: file.bytes.length,
-                asset: ref,
-              });
-              break;
-            }
-          }
+          const source = await readFile(item.path, Math.min(remaining, limit));
+          if (seen.has(source.identity))
+            throw new BoardError('VALIDATION_ERROR', 'The same file appears more than once');
+          seen.add(source.identity);
+          remaining -= source.bytes.length;
+          const name = safeFileName(source.name);
+          const data = await managedNodeData(
+            name,
+            source.bytes.length,
+            async () => source.bytes,
+            decodeImage,
+          );
+          const node = { ...position, ...data, id, name, zoneId: null };
+          files.push({ path: item.path, source, node, index: nodes.length });
+          nodes.push(node);
         } catch (error) {
           if (!(error instanceof BoardError || error instanceof RasterError)) throw error;
           throw new BoardError(error.code, `Item ${index + 1}: ${error.message}`, undefined, {
@@ -394,30 +1167,121 @@ export class BoardStore {
           });
         }
       }
-      return {
-        candidate: { ...board, nodes: [...board.nodes, ...nodes] },
-        fields: { nodes },
-        notes,
-        assets,
-      };
-    }).then((result) => {
-      this.onLinksAdded?.(result.nodes.filter((node) => node.kind === 'link'));
-      return result;
+      const installed: ManagedFileNode[] = [];
+      let saved: MutationResult;
+      try {
+        for (const { node, source, index } of files) {
+          const managed = await this.installFile(node, source.bytes);
+          installed.push(managed);
+          nodes[index] = managed;
+        }
+        if (installed.length) await this.disk.syncDirectory(join(this.root, 'files'));
+        saved = await this.commit(board, { ...board, nodes: [...board.nodes, ...nodes] });
+      } catch (error) {
+        await this.discardFailedCopies(installed, error);
+        throw error;
+      }
+      const fileMoves = [];
+      // The committed cards stay in place if a source cannot be removed.
+      for (const [index, { path, source, node }] of files.entries()) {
+        const managed = installed[index]!;
+        const outcome = (await this.managedFilesCurrent([managed]))
+          ? await source.removeOriginal()
+          : 'managed-file-unavailable';
+        fileMoves.push({ path, nodeId: node.id, outcome });
+      }
+      this.onLinksAdded?.(nodes.filter((node) => node.kind === 'link'));
+      return { ...saved, nodes, ...(fileMoves.length && { fileMoves }) };
     });
   }
 
-  createMarkdown(request: CreateMarkdownRequest) {
-    const { id, x, y, markdown, name, appearance, expectedRevision } = request;
-    checkMarkdownLength(markdown);
-    return this.mutate(expectedRevision, (board) => {
-      assertNewNode(board, id);
-      const created = createNoteAt({ id, x, y, name }, markdown);
-      const node =
-        appearance && appearance !== 'paper' ? { ...created.node, appearance } : created.node;
+  private async installFile(node: FileCardNode, bytes: Buffer): Promise<ManagedFileNode> {
+    const name = safeFileName(this.fileName(node));
+    const path = await managedFilePath(this.root, node.id, name, true);
+    try {
+      await writeImmutableFile(path, bytes, this.disk);
+      return { ...node, name, managed: { stamp: (await fileStamp(path)).stamp } };
+    } catch (error) {
+      if (!hasCode(error, 'EEXIST')) await unlink(path).catch(() => undefined);
+      await rmdir(dirname(path)).catch(() => undefined);
+      throw new BoardError('STORAGE_UNAVAILABLE', 'Could not store the managed file', undefined, {
+        cause: error,
+      });
+    }
+  }
+
+  async createManagedMarkdown(request: CreateMarkdownRequest) {
+    checkMarkdownLength(request.markdown);
+    return this.importManagedFile(
+      { ...request, name: request.name ?? markdownFileName(request) },
+      Readable.from([Buffer.from(request.markdown, 'utf8')]),
+      request.appearance,
+    );
+  }
+
+  async importManagedFile(
+    request: AttachmentMeta,
+    stream: Readable,
+    appearance?: MarkdownNode['appearance'],
+  ) {
+    const incoming = await stageManagedFile(this.root, stream, this.disk).catch(
+      (cause: unknown) => {
+        throw new BoardError('STORAGE_UNAVAILABLE', 'Could not store imported file', undefined, {
+          cause,
+        });
+      },
+    );
+    let published: ManagedFileNode | undefined;
+    try {
+      return await this.mutate(request.expectedRevision, async (board) => {
+        assertNewNode(board, request.id);
+        const name = safeFileName(request.name);
+        const managed = await fileStamp(incoming);
+        const data = await managedNodeData(
+          name,
+          managed.size,
+          () => readFile(incoming),
+          normalizeRaster,
+          appearance,
+        );
+        const { position, stagedForZoneId } = creationPosition(board, request, data);
+        const destination = await managedFilePath(this.root, request.id, name, true);
+        await this.disk.rename(incoming, destination);
+        published = {
+          ...position,
+          ...data,
+          name,
+          id: request.id,
+          zoneId: position.zoneId ?? null,
+          managed: { stamp: (await fileStamp(destination)).stamp },
+        };
+        await this.disk.syncDirectory(dirname(destination));
+        return {
+          candidate: { ...board, nodes: [...board.nodes, published] },
+          fields: { node: published, ...(stagedForZoneId && { stagedForZoneId }) },
+        };
+      });
+    } catch (error) {
+      if (published && !(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
+        await discardManagedFile(this.root, published.id, published.name).catch(() => undefined);
+      throw error;
+    } finally {
+      await unlink(incoming).catch(() => undefined);
+    }
+  }
+
+  createAttachment(request: AttachmentMeta, bytes: Buffer) {
+    return this.mutate(request.expectedRevision, (board) => {
+      assertNewNode(board, request.id);
+      const { position, stagedForZoneId } = creationPosition(board, request, FILE_NODE_SIZE);
+      const { node, asset } = createAttachmentAt(
+        { id: request.id, name: request.name, ...position },
+        bytes,
+      );
       return {
         candidate: { ...board, nodes: [...board.nodes, node] },
-        fields: { node },
-        notes: [created.note],
+        fields: { node, ...(stagedForZoneId && { stagedForZoneId }) },
+        assets: [asset],
       };
     });
   }
@@ -437,53 +1301,128 @@ export class BoardStore {
 
   updateMarkdown(id: string, { expectedRevision, markdown, appearance }: UpdateMarkdownRequest) {
     checkMarkdownLength(markdown);
-    return this.mutate(expectedRevision, async (board) => {
+    return this.enqueueWrite(async () => {
+      const board = this.read();
+      assertRevision(board, expectedRevision);
       const current = findMarkdown(board, id);
+      if (!isManagedFile(current))
+        throw new BoardError('STORAGE_UNAVAILABLE', 'Markdown has not been migrated');
+      const path = await managedFilePath(this.root, id, current.name);
+      if ((await fileStamp(path)).stamp !== current.managed.stamp)
+        throw new BoardError(
+          'REVISION_CONFLICT',
+          'Markdown was changed outside the canvas',
+          board.revision + 1,
+        );
       const previous = await this.readMarkdownVersion(current.contentId);
       const contentChanged = markdown !== previous.markdown;
       const currentAppearance = current.appearance ?? 'paper';
       const nextAppearance = appearance ?? currentAppearance;
       if (!contentChanged && nextAppearance === currentAppearance)
-        return { candidate: board, fields: { node: current } };
+        return { node: current, revision: board.revision, changed: false };
       const contentId = contentChanged ? randomUUID() : current.contentId;
       const node = { ...current, contentId };
       if (nextAppearance === 'paper') delete node.appearance;
       else node.appearance = nextAppearance;
-      return {
-        candidate: {
+      let pending: Awaited<ReturnType<typeof startManagedOperation>> | undefined;
+      let saved: MutationResult;
+      try {
+        if (contentChanged) {
+          this.markdownBeingSaved.set(current.contentId, previous);
+          pending = await startManagedOperation(
+            this.root,
+            current,
+            { before: current.name, after: null, replaceWithContentId: contentId },
+            this.disk,
+          );
+          await atomicWrite(path, markdown, this.disk);
+          node.managed = { stamp: (await fileStamp(path)).stamp };
+        }
+        const candidate = {
           ...board,
-          nodes: board.nodes.map((existing) => (existing.id === id ? node : existing)),
-        },
-        fields: { node },
-        notes: contentChanged ? [{ contentId, markdown }] : [],
-      };
+          nodes: board.nodes.map((entry) => (entry.id === id ? node : entry)),
+        };
+        saved = await this.commit(board, candidate);
+      } catch (error) {
+        if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
+          await pending?.finish(false);
+        if (error instanceof BoardError) throw error;
+        throw new BoardError(
+          'STORAGE_UNAVAILABLE',
+          'Could not update the managed Markdown file',
+          undefined,
+          { cause: error },
+        );
+      } finally {
+        this.markdownBeingSaved.delete(current.contentId);
+      }
+      await pending?.finish(true);
+      return { ...saved, node };
     });
   }
 
   deleteNode(id: string, expectedRevision: number): Promise<MutationResult> {
-    return this.mutate(expectedRevision, (board) => {
+    return this.enqueueWrite(async () => {
+      const board = this.read();
+      assertRevision(board, expectedRevision);
+      const removed = board.nodes.find((node) => node.id === id);
+      if (!removed) throw new BoardError('NOT_FOUND', 'Node not found');
       const nodes = board.nodes.filter((node) => node.id !== id);
-      if (nodes.length === board.nodes.length) throw new BoardError('NOT_FOUND', 'Node not found');
-      return { candidate: { ...board, nodes }, fields: {} };
+      const candidate = { ...board, nodes };
+      if (isManagedFile(removed))
+        return this.commitManagedOperation(board, candidate, removed, null);
+      const result = await this.commit(board, candidate);
+      if (removed.kind !== 'link') await this.releaseLegacySource(removed, candidate);
+      return result;
     });
   }
 
-  createImage({ id, x, y, name, expectedRevision }: ImageMeta, image: Raster) {
-    return this.mutate(expectedRevision, (board) => {
+  async createImage(request: ImageMeta, bytes: Buffer) {
+    if (bytes.length > MAX_IMAGE_BYTES)
+      throw new BoardError('PAYLOAD_TOO_LARGE', 'Image exceeds byte limit');
+    const image = await importThumbnail(bytes, normalizeRaster, request.name);
+    return this.mutate(request.expectedRevision, (board) => {
+      const { id, name } = request;
       assertNewNode(board, id);
-      const { node, asset } = createImageAt({ id, x, y, name }, image);
+      const { position, stagedForZoneId } = creationPosition(
+        board,
+        request,
+        image ? IMAGE_NODE_SIZE : FILE_NODE_SIZE,
+      );
+      const { node, assets } = createImageAt({ id, ...position, name }, bytes, image);
       return {
         candidate: { ...board, nodes: [...board.nodes, node] },
-        fields: { node },
-        assets: [asset],
+        fields: { node, ...(stagedForZoneId && { stagedForZoneId }) },
+        assets,
       };
     });
   }
 
-  async readAsset(id: string) {
+  async readAsset(id: string, canvasPreview = false) {
+    const managed = this.read().nodes.find(
+      (node) =>
+        node.kind !== 'link' &&
+        node.kind !== 'markdown' &&
+        node.asset.id === id &&
+        isManagedFile(node),
+    );
+    if (managed && isManagedFile(managed) && managed.kind !== 'markdown') {
+      const path = await managedFilePath(this.root, managed.id, managed.name);
+      if (managed.kind === 'image') {
+        if ((await stat(path)).size > MAX_IMAGE_BYTES)
+          throw new BoardError('PAYLOAD_TOO_LARGE', 'Image exceeds byte limit');
+        return normalizeRaster(await readFile(path), false, canvasPreview ? 768 : undefined);
+      }
+      if ((await stat(path)).size > MAX_ATTACHMENT_BYTES)
+        throw new BoardError(
+          'PAYLOAD_TOO_LARGE',
+          'Use the managed file path for large attachments',
+        );
+      return { ext: managed.asset.ext, bytes: await readFile(path) };
+    }
     const ref = this.read()
-      .nodes.map(referencedAsset)
-      .find((asset) => asset?.id === id);
+      .nodes.flatMap(referencedAssets)
+      .find((asset) => asset.id === id);
     if (!ref) throw new BoardError('NOT_FOUND', 'Asset not found');
     return { ext: ref.ext, bytes: await this.readAssetBytes(ref) };
   }
@@ -494,32 +1433,310 @@ export class BoardStore {
     return {
       nodeId: node.id,
       name: node.name ?? imageFileName(node),
-      bytes: await this.readAssetBytes(node.asset),
+      bytes: (await this.readAsset(node.asset.id)).bytes,
     };
   }
 
-  async attachmentPath(id: string) {
-    const node = this.read().nodes.find((candidate) => candidate.id === id);
-    if (node?.kind !== 'file') throw new BoardError('NOT_FOUND', 'Attachment not found');
+  async managedPreviewPath(node: FileNode) {
+    return isManagedFile(node) ? managedFilePath(this.root, node.id, node.name) : undefined;
+  }
+
+  private async managedFilesCurrent(nodes: readonly CanvasNode[]) {
+    for (const node of nodes.filter(isManagedFile)) {
+      const stamp = await managedFilePath(this.root, node.id, node.name)
+        .then(fileStamp)
+        .catch(() => undefined);
+      if (stamp?.stamp !== node.managed.stamp) return false;
+    }
+    return true;
+  }
+
+  private async copyManagedFile(
+    source: BoardStore,
+    original: ManagedFileNode,
+    destination: ManagedFileNode,
+  ) {
+    const from = await managedFilePath(source.root, original.id, original.name);
+    if ((await fileStamp(from)).stamp !== original.managed.stamp)
+      throw new BoardError(
+        'REVISION_CONFLICT',
+        'Source file changed outside the canvas',
+        source.read().revision,
+      );
+    const incoming = await stageManagedFile(this.root, createReadStream(from), this.disk);
     try {
-      return await this.assetPath(node.asset);
-    } catch (error) {
-      throw new BoardError('STORAGE_UNAVAILABLE', 'Could not locate attachment', undefined, {
-        cause: error,
-      });
+      if ((await fileStamp(from)).stamp !== original.managed.stamp)
+        throw new BoardError(
+          'REVISION_CONFLICT',
+          'Source file changed while copying',
+          source.read().revision,
+        );
+      const to = await managedFilePath(this.root, destination.id, destination.name, true);
+      await this.disk.rename(incoming, to);
+      try {
+        await this.disk.syncDirectory(dirname(to));
+        return { ...destination, managed: { stamp: (await fileStamp(to)).stamp } };
+      } catch (error) {
+        await unlink(to).catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      await unlink(incoming).catch(() => undefined);
     }
   }
 
-  async exportNode(id: string) {
+  private async discardFailedCopies(nodes: ManagedFileNode[], error: unknown) {
+    if (error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN') return;
+    for (const node of nodes)
+      await discardManagedFile(this.root, node.id, node.name).catch(() => undefined);
+  }
+
+  private async commitWithRemovals(board: BoardState, next: BoardState, nodes: CanvasNode[]) {
+    const pending: Awaited<ReturnType<typeof startManagedOperation>>[] = [];
+    let result: MutationResult;
+    try {
+      for (const node of nodes.filter(isManagedFile))
+        pending.push(
+          await startManagedOperation(
+            this.root,
+            node,
+            { before: node.name, after: null },
+            this.disk,
+          ),
+        );
+      result = await this.commit(board, next);
+    } catch (error) {
+      if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN')) {
+        for (const item of pending.reverse()) await item.finish(false);
+      }
+      throw error;
+    }
+    for (const item of pending) await item.finish(true);
+    return result;
+  }
+
+  private async legacySources(node: FileCardNode) {
+    if (node.kind === 'markdown') return [await legacyNotePath(this.root, node.contentId)];
+    const source = await this.assetPath(
+      node.kind === 'image' ? (node.originalAsset ?? node.asset) : node.asset,
+    );
+    return node.kind === 'image' && node.originalAsset
+      ? [source, await this.assetPath(node.asset)]
+      : [source];
+  }
+
+  private async releaseLegacySource(node: FileCardNode, board: BoardState) {
+    if (node.kind === 'markdown') return; // Keep the archive available for historical undo.
+    const others = board.nodes.filter((other) => !isManagedFile(other));
+    const referenced = others
+      .flatMap(referencedAssets)
+      .some(
+        ({ id }) =>
+          id === node.asset.id || (node.kind === 'image' && id === node.originalAsset?.id),
+      );
+    if (!referenced) {
+      const paths = await this.legacySources(node).catch(() => []);
+      for (const path of paths) await unlink(path).catch(() => undefined);
+    }
+  }
+
+  private async manageExisting(
+    board: BoardState,
+    node: FileCardNode,
+    name: string,
+    renamed = false,
+  ) {
+    const [source] = await this.legacySources(node);
+    const incoming = await stageManagedFile(this.root, createReadStream(source!), this.disk);
+    const path = await managedFilePath(this.root, node.id, name, true);
+    let installed = false;
+    try {
+      await this.disk.rename(incoming, path);
+      installed = true;
+      const stamp = (await fileStamp(path)).stamp;
+      const next: ManagedFileNode = { ...node, name, managed: { stamp } };
+      if (renamed && next.kind !== 'markdown') delete next.displayName;
+      if (next.kind === 'image') delete next.originalAsset;
+      const candidate = {
+        ...board,
+        nodes: board.nodes.map((entry) => (entry.id === node.id ? next : entry)),
+      };
+      const result = await this.commit(board, candidate);
+      await this.releaseLegacySource(node, candidate);
+      return { ...result, path };
+    } catch (error) {
+      if (installed && !(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN')) {
+        await unlink(path).catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      await unlink(incoming).catch(() => undefined);
+    }
+  }
+
+  managedPath(id: string): Promise<string> {
+    return this.enqueueWrite(async () => {
+      const board = this.read();
+      const node = board.nodes.find((entry) => entry.id === id);
+      if (!node || node.kind === 'link') throw new BoardError('NOT_FOUND', 'File card not found');
+      if (isManagedFile(node)) return managedFilePath(this.root, id, node.name);
+      return (await this.manageExisting(board, node, safeFileName(this.fileName(node)))).path;
+    });
+  }
+
+  private fileName(node: FileCardNode) {
+    if (node.kind === 'markdown') return markdownFileName(node);
+    return node.kind === 'image' ? (node.name ?? imageFileName(node)) : node.name;
+  }
+
+  renameManagedFile(id: string, expectedRevision: number, name: string) {
+    return this.enqueueWrite(async () => {
+      const board = this.read();
+      assertRevision(board, expectedRevision);
+      const node = board.nodes.find((entry) => entry.id === id);
+      if (!node || node.kind === 'link') throw new BoardError('NOT_FOUND', 'File card not found');
+      const original = this.fileName(node);
+      if (
+        !isSafeManagedName(name) ||
+        extname(original).toLowerCase() !== extname(name).toLowerCase()
+      )
+        throw new BoardError('VALIDATION_ERROR', 'File name is invalid or its extension changed');
+      if (!isManagedFile(node)) return this.manageExisting(board, node, name, true);
+      if (original === name) return { revision: board.revision, changed: false };
+      const renamed = { ...node, name };
+      if (renamed.kind !== 'markdown') delete renamed.displayName;
+      const candidate = {
+        ...board,
+        nodes: board.nodes.map((entry) => (entry.id === id ? renamed : entry)),
+      };
+      return this.commitManagedOperation(board, candidate, node, name);
+    });
+  }
+
+  private async commitManagedOperation(
+    board: BoardState,
+    next: BoardState,
+    node: ManagedFileNode,
+    name: string | null,
+  ) {
+    let pending: Awaited<ReturnType<typeof startManagedOperation>>;
+    try {
+      pending = await startManagedOperation(
+        this.root,
+        node,
+        { before: node.name, after: name },
+        this.disk,
+      );
+    } catch (cause) {
+      if (name === null && hasCode(cause, 'ENOENT')) {
+        const missing = await managedFilePath(this.root, node.id, node.name).then(
+          () => false,
+          (error: unknown) => hasCode(error, 'ENOENT'),
+        );
+        if (missing) return this.commit(board, next);
+      }
+      throw new BoardError('STORAGE_UNAVAILABLE', 'Could not move the managed file', undefined, {
+        cause,
+      });
+    }
+    let saved: MutationResult;
+    try {
+      const stamp = name
+        ? (await managedFilePath(this.root, node.id, name).then(fileStamp)).stamp
+        : undefined;
+      const candidate = stamp
+        ? {
+            ...next,
+            nodes: next.nodes.map((entry) =>
+              entry.id === node.id && isManagedFile(entry)
+                ? { ...entry, managed: { stamp } }
+                : entry,
+            ),
+          }
+        : next;
+      saved = await this.commit(board, candidate);
+    } catch (error) {
+      if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
+        await pending.finish(false);
+      throw error;
+    }
+    await pending.finish(true);
+    return saved;
+  }
+
+  private lastManagedRefresh = 0;
+  private managedRefresh?: Promise<unknown>;
+
+  async refreshManagedFiles() {
+    if (this.managedRefresh) return this.managedRefresh;
+    if (this.closing || Date.now() - this.lastManagedRefresh < 1000) return;
+    const files = this.read().nodes.filter(isManagedFile);
+    if (!files.length) return;
+    this.managedRefresh = this.scanManagedChanges(files).finally(() => {
+      this.lastManagedRefresh = Date.now();
+      this.managedRefresh = undefined;
+    });
+    return this.managedRefresh;
+  }
+
+  private async scanManagedChanges(files: ManagedFileNode[]) {
+    const inspect = await managedFileInspector(this.root);
+    const changes = new Map<string, ManagedFileNode>();
+    await checkInBatches(files, async (node) => {
+      const info = await inspect(node).catch(() => undefined);
+      if (info && info.stamp !== node.managed.stamp) changes.set(node.id, node);
+    });
+    if (!changes.size || this.closing) return;
+    await this.mutate(undefined, async (board) => {
+      let changed = false;
+      const nodes = [...board.nodes];
+      for (const [index, node] of nodes.entries()) {
+        const previous = changes.get(node.id);
+        if (
+          !previous ||
+          !isManagedFile(node) ||
+          node.name !== previous.name ||
+          node.managed.stamp !== previous.managed.stamp
+        )
+          continue;
+        // Recheck only changed files while holding the normal board write queue.
+        const info = await managedFilePath(this.root, node.id, node.name)
+          .then(fileStamp)
+          .catch(() => undefined);
+        if (!info || node.managed.stamp === info.stamp) continue;
+        changed = true;
+        const managed = { stamp: info.stamp };
+        if (node.kind === 'markdown') nodes[index] = { ...node, managed, contentId: randomUUID() };
+        else if (node.kind === 'file')
+          nodes[index] = {
+            ...node,
+            managed,
+            bytes: info.size,
+            asset: { ...node.asset, id: randomUUID() },
+          };
+        else nodes[index] = { ...node, managed, asset: { ...node.asset, id: randomUUID() } };
+      }
+      return { candidate: changed ? { ...board, nodes } : board, fields: {} };
+    });
+  }
+
+  async exportNode(id: string, attachmentOnly = false) {
     const node = this.read().nodes.find((candidate) => candidate.id === id);
-    if (node?.kind !== 'image' && node?.kind !== 'markdown')
+    if (
+      !node ||
+      node.kind === 'link' ||
+      isManagedFile(node) ||
+      (attachmentOnly && node.kind !== 'file')
+    )
       throw new BoardError('NOT_FOUND', 'Exportable canvas node not found');
     try {
-      if (node.kind === 'image')
+      if (node.kind === 'file' || node.kind === 'image')
         return await exportFile(
           this.root,
-          imageFileName(node),
-          await this.readAssetBytes(node.asset),
+          node.kind === 'file' ? node.name : imageFileName(node),
+          await this.readAssetBytes(
+            node.kind === 'image' ? (node.originalAsset ?? node.asset) : node.asset,
+          ),
           this.disk,
         );
       const stem = markdownFileName(node).replace(/\.(?:md|markdown)$/i, '');
@@ -533,14 +1750,228 @@ export class BoardStore {
     }
   }
 
-  createLink({ id, x, y, url, expectedRevision }: CreateLinkRequest) {
+  createExternalAttachmentCopy(id: string, request: ExternalAttachmentRequest) {
+    // Publish edit sessions in the same queue used to check them during a transfer undo.
+    if (request.mode === 'edit')
+      return this.enqueueWrite(() => this.writeAttachmentCopy(id, request));
+    return this.writeAttachmentCopy(id, request);
+  }
+
+  private async writeAttachmentCopy(id: string, { assetId, mode }: ExternalAttachmentRequest) {
+    const board = this.read();
+    const node = board.nodes.find((candidate) => candidate.id === id);
+    if (node?.kind !== 'file') throw new BoardError('NOT_FOUND', 'Attachment not found');
+    if (isManagedFile(node))
+      throw new BoardError('VALIDATION_ERROR', 'Open a managed file directly');
+    if (node.asset.id !== assetId)
+      throw new BoardError('REVISION_CONFLICT', 'Attachment has changed', board.revision);
+    const format = externalAttachmentFormat(node.name);
+    if (!format || (mode === 'edit' && !supportsExternalEdit(format)))
+      throw new BoardError('UNSUPPORTED_MEDIA', 'Unsupported external attachment format');
+
+    try {
+      const bytes = await this.readAssetBytes(node.asset);
+      const copy = await writeExternalCopy(
+        this.root,
+        node.name,
+        bytes,
+        mode === 'edit'
+          ? { mode, boardId: board.boardId, nodeId: node.id, baseAssetId: node.asset.id }
+          : { mode },
+        this.disk,
+      );
+      return { ...copy, format };
+    } catch (error) {
+      throw new BoardError('STORAGE_UNAVAILABLE', 'Could not create attachment copy', undefined, {
+        cause: error,
+      });
+    }
+  }
+
+  async listExternalEdits(nodeId?: string) {
+    const records = await listExternalSessions(this.root, this.read().boardId);
+    const board = this.read();
+    return records
+      .filter((record) => !nodeId || record.nodeId === nodeId)
+      .map((record) => ({
+        id: record.id,
+        nodeId: record.nodeId,
+        name: record.name,
+        path: record.path,
+        createdAt: record.createdAt,
+        applied: externalSessionApplied(board, record),
+      }));
+  }
+
+  private async externalSession(id: string) {
+    return readExternalSession(this.root, this.read().boardId, id).catch((error: unknown) => {
+      if (hasCode(error, 'ENOENT')) throw new BoardError('NOT_FOUND', 'Edit copy not found');
+      throw new BoardError('STORAGE_UNAVAILABLE', 'Could not read edit copy metadata', undefined, {
+        cause: error,
+      });
+    });
+  }
+
+  async checkExternalEdit(id: string): Promise<ExternalEditCheck> {
+    const session = await this.externalSession(id);
+    if (externalSessionApplied(this.read(), session)) return { outcome: 'applied' };
+    const copy = await readStableExternalCopy(session.path);
+    if (copy.outcome !== 'read') return { outcome: copy.outcome };
+    return inspectExternalEdit(this.read(), session, copy);
+  }
+
+  async applyExternalEdit(
+    id: string,
+    { action, digest }: ExternalEditApply,
+  ): Promise<ExternalEditApplyResult> {
+    const session = await this.externalSession(id);
+    if (externalSessionApplied(this.read(), session)) return { outcome: 'applied' };
+    const copy = await readStableExternalCopy(session.path);
+    if (copy.outcome !== 'read') return { outcome: copy.outcome };
+    if (copy.digest !== digest) return { outcome: 'stale-check' };
+
+    const saved = await this.mutate<{
+      result: ExternalEditCheck | { outcome: 'saved'; node: FileNode };
+    }>(undefined, (board) => {
+      const status = inspectExternalEdit(board, session, copy);
+      if (
+        action === 'new-card' &&
+        (status.outcome === 'deleted' || status.outcome === 'conflict')
+      ) {
+        assertNewNode(board, session.id);
+        const position = importPositions([...board.nodes, ...board.zones]).next().value;
+        if (!position)
+          throw new BoardError('BOARD_LIMIT_EXCEEDED', 'No attachment position available');
+        const { node, asset } = createAttachmentAt(
+          { id: session.id, name: session.name, ...position },
+          copy.bytes,
+        );
+        return {
+          candidate: { ...board, nodes: [...board.nodes, node] },
+          fields: { result: { outcome: 'saved', node } },
+          assets: [asset],
+        };
+      }
+      const current = board.nodes.find(({ id }) => id === session.nodeId);
+      if (action !== 'replace' || status.outcome !== 'changed' || current?.kind !== 'file')
+        return { candidate: board, fields: { result: status } };
+
+      const asset: AttachmentRef = { id: randomUUID(), ext: 'bin' };
+      const node: FileNode = {
+        ...current,
+        asset,
+        bytes: copy.bytes.length,
+        previousVersions: [
+          ...(current.previousVersions ?? []),
+          {
+            asset: current.asset,
+            bytes: current.bytes,
+            replacedBySession: session.id,
+          },
+        ],
+      };
+      return {
+        candidate: {
+          ...board,
+          nodes: board.nodes.map((entry) => (entry.id === current.id ? node : entry)),
+        },
+        fields: { result: { outcome: 'saved', node } },
+        assets: [{ ref: asset, bytes: copy.bytes }],
+      };
+    });
+    return saved.result.outcome === 'saved'
+      ? { ...saved.result, revision: saved.revision, changed: saved.changed }
+      : saved.result;
+  }
+
+  async exportAttachmentVersion(id: string, assetId: string) {
+    const node = this.read().nodes.find((entry) => entry.id === id);
+    const version =
+      node?.kind === 'file'
+        ? node.previousVersions?.find(({ asset }) => asset.id === assetId)
+        : undefined;
+    if (node?.kind !== 'file' || !version)
+      throw new BoardError('NOT_FOUND', 'Attachment version not found');
+    try {
+      return await exportFile(
+        this.root,
+        node.name,
+        await this.readAssetBytes(version.asset),
+        this.disk,
+      );
+    } catch (error) {
+      throw new BoardError(
+        'STORAGE_UNAVAILABLE',
+        'Could not export attachment version',
+        undefined,
+        { cause: error },
+      );
+    }
+  }
+
+  updateFileDisplayName(
+    id: string,
+    { expectedRevision, displayName }: UpdateFileDisplayNameRequest,
+  ) {
     return this.mutate(expectedRevision, (board) => {
-      assertNewNode(board, id);
-      const node = linkNode({ id, x, y, url }, null);
-      return { candidate: { ...board, nodes: [...board.nodes, node] }, fields: { node } };
+      const node = board.nodes.find((candidate) => candidate.id === id);
+      if (node?.kind !== 'file' && node?.kind !== 'image')
+        throw new BoardError('NOT_FOUND', 'File or image card not found');
+      if ((node.displayName ?? null) === displayName) return { candidate: board, fields: {} };
+      const next = { ...node };
+      if (displayName === null) delete next.displayName;
+      else next.displayName = displayName;
+      return {
+        candidate: {
+          ...board,
+          nodes: board.nodes.map((entry) => (entry.id === id ? next : entry)),
+        },
+        fields: {},
+      };
+    });
+  }
+
+  createLink(request: CreateLinkRequest) {
+    return this.mutate(request.expectedRevision, (board) => {
+      assertNewNode(board, request.id);
+      const { position, stagedForZoneId } = creationPosition(board, request, LINK_NODE_SIZE);
+      const node = linkNode({
+        id: request.id,
+        title: request.title,
+        url: request.url,
+        ...position,
+      });
+      return {
+        candidate: { ...board, nodes: [...board.nodes, node] },
+        fields: { node, ...(stagedForZoneId && { stagedForZoneId }) },
+      };
     }).then((result) => {
       this.onLinksAdded?.([result.node]);
       return result;
+    });
+  }
+
+  updateLinkTitle(id: string, { expectedRevision, title }: UpdateLinkTitleRequest) {
+    return this.mutate(expectedRevision, (board) => {
+      const current = findLink(board, id);
+      const titles = { ...linkTitles(current) };
+      if (title === null) {
+        if (!titles.custom && !titles.legacy)
+          return { candidate: board, fields: { node: current } };
+        delete titles.custom;
+        delete titles.legacy;
+      } else {
+        if (titles.custom === title) return { candidate: board, fields: { node: current } };
+        titles.custom = title;
+      }
+      const node = { ...current, titles, title: effectiveLinkTitle(titles) };
+      return {
+        candidate: {
+          ...board,
+          nodes: board.nodes.map((entry) => (entry.id === id ? node : entry)),
+        },
+        fields: { node },
+      };
     });
   }
 
@@ -573,7 +2004,9 @@ export class BoardStore {
   ): Promise<Mutation<{ node: LinkNode; outcome: PreviewOutcome }>> {
     if (scan.outcome !== 'available')
       return { candidate: board, fields: { node: current, outcome: scan.outcome } };
-    const title = scan.title ?? current.title;
+    const previousTitles = linkTitles(current);
+    const page = scan.title ?? previousTitles.page;
+    const original = scan.title ? scan.originalTitle : previousTitles.original;
     const description = scan.description ?? current.description;
     let favicon = current.favicon;
     let assets: StoredAsset[] | undefined;
@@ -588,12 +2021,20 @@ export class BoardStore {
     }
     if (
       favicon === current.favicon &&
-      title === current.title &&
+      page === previousTitles.page &&
+      original === previousTitles.original &&
       description === current.description
     ) {
       return { candidate: board, fields: { node: current, outcome: 'unchanged' } };
     }
-    const node = { ...current, title, ...(description && { description }), favicon };
+    const titles = { ...previousTitles, page, original };
+    const node = {
+      ...current,
+      ...(page && { titles }),
+      title: effectiveLinkTitle(titles),
+      ...(description && { description }),
+      favicon,
+    };
     return {
       candidate: {
         ...board,
@@ -605,27 +2046,26 @@ export class BoardStore {
   }
 
   close() {
-    this.closing ??= this.writes.then(this.release);
+    this.closing ??= Promise.allSettled([this.writes, this.managedRefresh]).then(this.release);
     return this.closing;
   }
 
   private async readMarkdownVersion(contentId: string): Promise<MarkdownContent> {
+    const previous = this.markdownBeingSaved.get(contentId);
+    if (previous) return previous;
     try {
-      const directory = await checkedDirectory(this.root, 'notes');
-      const path = await checkedFile(this.root, directory, `${contentId}.md`);
-      const handle = await open(path, 'r');
-      try {
-        if ((await handle.stat()).size > MAX_MARKDOWN_BYTES)
-          throw new Error('Markdown exceeds the file size limit');
-        const bytes = await handle.readFile();
-        if (bytes.length > MAX_MARKDOWN_BYTES)
-          throw new Error('Markdown exceeds the file size limit');
-        const markdown = decodeMarkdown(bytes);
-        return { contentId, markdown };
-      } finally {
-        await handle.close();
-      }
+      const managed = this.read().nodes.find(
+        (node) => node.kind === 'markdown' && node.contentId === contentId && isManagedFile(node),
+      );
+      const path =
+        managed && isManagedFile(managed)
+          ? await managedFilePath(this.root, managed.id, managed.name)
+          : await legacyNotePath(this.root, contentId);
+      const markdown = decodeMarkdown(await readMarkdownBytes(path));
+      return this.markdownBeingSaved.get(contentId) ?? { contentId, markdown };
     } catch (error) {
+      const pending = this.markdownBeingSaved.get(contentId);
+      if (pending) return pending;
       throw new BoardError('STORAGE_UNAVAILABLE', 'Could not read Markdown content', undefined, {
         cause: error,
       });
@@ -661,16 +2101,22 @@ export class BoardStore {
     expectedRevision: number | undefined,
     prepare: (board: BoardState) => Mutation<T> | Promise<Mutation<T>>,
   ): Promise<T & MutationResult> {
+    return this.enqueueWrite(async () => {
+      const board = this.read();
+      if (expectedRevision !== undefined) assertRevision(board, expectedRevision);
+      const { candidate, fields, assets } = await prepare(board);
+      if (candidate === board) return { ...fields, revision: board.revision, changed: false };
+      const mutation = await this.commit(board, candidate, assets);
+      return { ...fields, ...mutation };
+    });
+  }
+
+  private enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
     if (this.closing)
       return Promise.reject(new BoardError('STORAGE_UNAVAILABLE', 'Board is closing'));
     const result = this.writes.then(async () => {
       if (this.frozen) throw new BoardError('STORAGE_UNAVAILABLE', 'Writes require a restart');
-      const board = this.read();
-      if (expectedRevision !== undefined) assertRevision(board, expectedRevision);
-      const { candidate, fields, notes, assets } = await prepare(board);
-      if (candidate === board) return { ...fields, revision: board.revision, changed: false };
-      const mutation = await this.commit(board, candidate, notes, assets);
-      return { ...fields, ...mutation };
+      return write();
     });
     this.writes = result.then(
       () => undefined,
@@ -682,30 +2128,45 @@ export class BoardStore {
   private async commit(
     board: BoardState,
     candidate: BoardState,
-    notes?: MarkdownContent[],
     assets?: StoredAsset[],
   ): Promise<MutationResult> {
     if (board.revision === Number.MAX_SAFE_INTEGER) {
       throw new BoardError('BOARD_LIMIT_EXCEEDED', 'Board revision limit has been reached');
     }
-    const next = { ...candidate, revision: board.revision + 1 };
+    let schemaVersion = candidate.schemaVersion;
+    const copying = candidate.copyReceipts !== board.copyReceipts;
+    const finishingMove = candidate.moveReceipts !== board.moveReceipts;
+    const undoing = candidate.undoReceipts !== board.undoReceipts;
+    if (candidate.nodes.some(isManagedFile)) schemaVersion = 9;
+    else if (copying || undoing || (finishingMove && candidate.moveReceipts?.at(-1)?.undoDigest))
+      schemaVersion = Math.max(schemaVersion, 8) as typeof schemaVersion;
+    else if (candidate.moveReceipts && schemaVersion < 7) schemaVersion = 7;
+    else if (candidate.copyReceipts && schemaVersion < 6) schemaVersion = 6;
+    else if (
+      schemaVersion < 5 &&
+      candidate.nodes.some((node) => node.kind === 'file' && node.previousVersions)
+    )
+      schemaVersion = 5;
+    else if (schemaVersion < 4 && candidate.nodes.some(hasSeparateFileFields)) schemaVersion = 4;
+    else if (
+      schemaVersion === 1 &&
+      candidate.nodes.some((node) => node.kind === 'link' && node.titles)
+    )
+      schemaVersion = 2;
+    const next = { ...candidate, schemaVersion, revision: board.revision + 1 } satisfies BoardState;
+    if (copying || finishingMove || undoing) BoardState.parse(next);
     const nextText = serialize(next);
     let writingPrimary = false;
     try {
       const backup = await checkedFile(this.root, this.root, BACKUP_FILE, true);
       const primary = await checkedFile(this.root, this.root, BOARD_FILE);
-      if (notes?.length) {
-        const directory = await checkedDirectory(this.root, 'notes');
-        for (const { contentId, markdown } of notes) {
-          await writeImmutableFile(join(directory, `${contentId}.md`), markdown, this.disk);
-        }
-      }
       if (assets?.length) {
         const directory = await checkedDirectory(this.root, 'assets');
         for (const { ref, bytes } of assets) {
           await writeImmutableFile(join(directory, `${ref.id}.${ref.ext}`), bytes, this.disk);
         }
       }
+      if (copying || undoing) await validateReferences(this.root, next);
       await atomicWrite(backup, serialize(board), this.disk);
       writingPrimary = true;
       await atomicWrite(primary, nextText, this.disk);

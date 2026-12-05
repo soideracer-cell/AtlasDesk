@@ -2,17 +2,42 @@ import { timingSafeEqual } from 'node:crypto';
 import {
   AGENT_SETUP_PATH,
   ARRANGE_PATH,
+  ZONE_GROUPS_PATH,
+  ZoneGroupRequest,
   RETRY_ICONS_PATH,
   ASSETS_PATH,
   AssetParams,
+  attachmentPreviewKind,
   BOARD_HEADER,
   BOARD_PATH,
+  BOARD_SEARCH_PATH,
+  BOARD_COPY_PATH,
+  BoardCopySelection,
+  BoardCopyRequest,
+  BOARD_MOVE_PATH,
+  BoardMoveConfirmation,
+  BoardMoveRequest,
+  BoardMoveSelection,
+  BOARD_TRANSFER_UNDO_PATH,
+  BoardTransferUndoRequest,
+  type BoardTransferUndoItem,
+  EXTERNAL_EDITS_PATH,
+  ExternalAttachmentRequest,
+  ExternalEditApply,
   BOARDS_PATH,
+  BoardSearchQuery,
   CreateBoardRequest,
+  CREATE_ATTACHMENT_PATH,
+  CREATE_MANAGED_FILE_PATH,
+  RenameManagedFileRequest,
+  externalAttachmentFormat,
   CREATE_IMAGE_PATH,
+  AttachmentMeta,
+  ImageMeta,
   CREATE_LINK_PATH,
   CreateLinkRequest,
   MAX_IMAGE_BYTES,
+  MAX_ATTACHMENT_BYTES,
   CREATE_MARKDOWN_PATH,
   NODES_PATH,
   CreateMarkdownRequest,
@@ -20,22 +45,34 @@ import {
   Id,
   NodeParams,
   RefreshLinkRequest,
+  RenameBoardRequest,
   RevisionRequest,
+  UpdateLinkTitleRequest,
+  UpdateFileDisplayNameRequest,
   UpdateMarkdownRequest,
   type AgentSetup,
+  type ExternalAttachmentFormat,
+  type MarkdownCardPreview,
 } from '@atlasdesk/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { LinkPreview } from '../media/link-preview.js';
-import { normalizeRaster, rasterMime, type RasterSlots } from '../media/raster.js';
+import { rasterMime, type RasterSlots } from '../media/raster.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
+import { BoardSearch } from '../storage/board-search.js';
+import { AttachmentPreviews } from '../media/attachment-previews.js';
+import { summarizeMarkdownCard } from '../media/markdown-summary.js';
 import type { BoardLibrary } from '../storage/board-library.js';
-import { readImageUpload } from './image-upload.js';
+import { readFileUpload } from './file-upload.js';
+import { openWindowsDocument } from '../windows/desktop.js';
 
 function nodeId(params: unknown) {
   const parsed = NodeParams.safeParse(params);
   if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid node ID');
   return parsed.data.id;
 }
+
+const versionParams = NodeParams.extend(AssetParams.shape);
+const externalEditsQuery = NodeParams.partial();
 
 export function boardRoutes(
   app: FastifyInstance,
@@ -46,6 +83,7 @@ export function boardRoutes(
   {
     agentSetup,
     revealFile,
+    openAttachment,
     hasSession,
     library,
     onBoardOpen,
@@ -53,12 +91,17 @@ export function boardRoutes(
   }: {
     agentSetup?: AgentSetup;
     revealFile?: (path: string) => Promise<void>;
+    openAttachment?: (path: string, format: ExternalAttachmentFormat) => Promise<void>;
     hasSession: (request: FastifyRequest) => boolean;
     library?: BoardLibrary;
     onBoardOpen: (selected: BoardStore) => void;
     retryIcons: (selected: BoardStore) => { queued: number; missing: number };
   },
 ) {
+  const search = new BoardSearch();
+  const attachmentPreviews = new AttachmentPreviews();
+  app.addHook('onClose', () => attachmentPreviews.close());
+  const notePreviews = new Map<string, MarkdownCardPreview>();
   const ui = Buffer.from(`Bearer ${uiToken}`);
   const requireToken = async (request: FastifyRequest, reply: FastifyReply) => {
     const provided = Buffer.from(request.headers.authorization ?? '');
@@ -73,16 +116,20 @@ export function boardRoutes(
         });
   };
 
+  async function boardById(id: string) {
+    if (id === store.read().boardId) return { store, agentSetup };
+    if (!library) throw new BoardError('NOT_FOUND', 'Board not found');
+    const selected = await library.open(id);
+    onBoardOpen(selected.store);
+    return selected;
+  }
+
   async function selectBoard(request: FastifyRequest) {
     const header = request.headers[BOARD_HEADER];
     if (header === undefined) return { store, agentSetup };
     const id = Id.safeParse(header);
     if (!id.success) throw new BoardError('VALIDATION_ERROR', 'Invalid board ID');
-    if (id.data === store.read().boardId) return { store, agentSetup };
-    if (!library) throw new BoardError('NOT_FOUND', 'Board not found');
-    const selected = await library.open(id.data);
-    onBoardOpen(selected.store);
-    return selected;
+    return boardById(id.data);
   }
 
   app.get(BOARDS_PATH, { onRequest: requireToken }, async () => {
@@ -90,12 +137,175 @@ export function boardRoutes(
     const id = store.read().boardId;
     return { defaultBoardId: id, boards: [{ id, title: '默认画布' }] };
   });
-  if (library)
+  if (library) {
+    app.get(BOARD_TRANSFER_UNDO_PATH, { onRequest: requireToken }, async (request) => {
+      const boardId = (await selectBoard(request)).store.read().boardId;
+      const history: BoardTransferUndoItem[] = [];
+      for (const { intent, modified } of await library.transferHistory(boardId)) {
+        const { sourceBoardId, request: transfer, mappings } = intent;
+        const { targetBoardId, operationId } = transfer;
+        const source = await boardById(sourceBoardId).catch(() => undefined);
+        const target = await boardById(targetBoardId).catch(() => undefined);
+        if (!source?.store.ready || !target?.store.ready) continue;
+        const origin = source.store.read();
+        const destination = target.store.read();
+        const move = origin.moveReceipts?.find((receipt) => receipt.operationId === operationId);
+        if (
+          ('sourceLayout' in transfer && !move) ||
+          !destination.copyReceipts?.some((receipt) => receipt.operationId === operationId) ||
+          destination.undoReceipts?.some((receipt) => receipt.operationId === operationId)
+        )
+          continue;
+        history.push({
+          operationId,
+          kind: move?.outcome === 'moved' ? 'move' : 'copy',
+          sourceBoardId,
+          targetBoardId,
+          createdAt: new Date(modified).toISOString(),
+          count: mappings.length,
+          sourceRestored:
+            origin.undoReceipts?.some(
+              (receipt) => receipt.operationId === operationId && receipt.phase === 'restored',
+            ) ?? false,
+        });
+      }
+      return history;
+    });
+    app.post(
+      BOARD_TRANSFER_UNDO_PATH,
+      { onRequest: requireToken, bodyLimit: 1024 },
+      async (request) => {
+        const input = BoardTransferUndoRequest.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid undo request');
+        const boardId = (await selectBoard(request)).store.read().boardId;
+        const intent = await library.transferIntent(input.data.operationId);
+        if (intent.sourceBoardId !== boardId && intent.request.targetBoardId !== boardId)
+          throw new BoardError('NOT_FOUND', 'Transfer not found on this board');
+        const source = (await boardById(intent.sourceBoardId)).store;
+        const target = (await boardById(intent.request.targetBoardId)).store;
+        return source.undoTransfer(target, intent.request, intent.mappings);
+      },
+    );
+    app.get(BOARD_MOVE_PATH, { onRequest: requireToken }, async (request) => {
+      const source = (await selectBoard(request)).store;
+      const board = source.read();
+      const settled = new Set(board.moveReceipts?.map(({ operationId }) => operationId));
+      const pending = await library.pendingMoves(board.boardId, settled);
+      const confirmed: typeof pending = [];
+      for (const move of pending) {
+        const selected = await boardById(move.targetBoardId).catch(() => undefined);
+        if (!selected?.store.ready) continue;
+        if (
+          selected.store
+            .read()
+            .copyReceipts?.some(({ operationId }) => operationId === move.operationId) &&
+          !source.read().moveReceipts?.some(({ operationId }) => operationId === move.operationId)
+        )
+          confirmed.push(move);
+      }
+      return confirmed;
+    });
+    app.post(
+      `${BOARD_MOVE_PATH}/preview`,
+      { onRequest: requireToken, bodyLimit: 16 * 1024 },
+      async (request) => {
+        const input = BoardMoveSelection.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid move selection');
+        const source = (await selectBoard(request)).store;
+        const target = (await boardById(input.data.targetBoardId)).store;
+        return target.previewMove(source, input.data);
+      },
+    );
+    app.post(
+      BOARD_MOVE_PATH,
+      { onRequest: requireToken, bodyLimit: 16 * 1024 },
+      async (request) => {
+        const input = BoardMoveRequest.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid move request');
+        const source = (await selectBoard(request)).store;
+        const target = (await boardById(input.data.targetBoardId)).store;
+        if (source === target)
+          throw new BoardError('VALIDATION_ERROR', 'Select a different target board');
+        const staged = await slots.run(async () => {
+          const mappings = await library.reserveCopy(source.read().boardId, input.data);
+          const copied = await target.copyCards(source, input.data, mappings);
+          const settled = source
+            .read()
+            .moveReceipts?.find(({ operationId }) => operationId === copied.operationId);
+          return { ...copied, outcome: settled?.outcome ?? 'target-saved' };
+        });
+        if (!staged) throw new BoardError('BUSY', 'File processing capacity is full');
+        return staged;
+      },
+    );
+    app.post(
+      `${BOARD_MOVE_PATH}/finish`,
+      { onRequest: requireToken, bodyLimit: 16 * 1024 },
+      async (request) => {
+        const input = BoardMoveConfirmation.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid move confirmation');
+        const { request: move, disposition } = input.data;
+        const source = (await selectBoard(request)).store;
+        const target = (await boardById(move.targetBoardId)).store;
+        const mappings = await library.reserveCopy(source.read().boardId, move);
+        return source.finishMove(target, move, mappings, disposition);
+      },
+    );
+    app.post(
+      `${BOARD_COPY_PATH}/preview`,
+      { onRequest: requireToken, bodyLimit: 16 * 1024 },
+      async (request) => {
+        const input = BoardCopySelection.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid card selection');
+        const source = (await selectBoard(request)).store;
+        const target = (await boardById(input.data.targetBoardId)).store;
+        return target.previewCopy(source, input.data);
+      },
+    );
+    app.post(
+      BOARD_COPY_PATH,
+      { onRequest: requireToken, bodyLimit: 16 * 1024 },
+      async (request) => {
+        const input = BoardCopyRequest.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid copy request');
+        const source = (await selectBoard(request)).store;
+        const target = (await boardById(input.data.targetBoardId)).store;
+        if (source === target)
+          throw new BoardError('VALIDATION_ERROR', 'Select a different target board');
+        const copied = await slots.run(async () => {
+          const mappings = await library.reserveCopy(source.read().boardId, input.data);
+          return target.copyCards(source, input.data, mappings);
+        });
+        if (!copied) throw new BoardError('BUSY', 'File processing capacity is full');
+        return copied;
+      },
+    );
     app.post(BOARDS_PATH, { onRequest: requireToken }, async (request, reply) => {
       const input = CreateBoardRequest.safeParse(request.body);
       if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid board title');
       return reply.code(201).send(await library.create(input.data.title));
     });
+    app.patch<{ Params: { id: string } }>(
+      `${BOARDS_PATH}/:id`,
+      { onRequest: requireToken },
+      async (request, reply) => {
+        const id = Id.safeParse(request.params.id);
+        const input = RenameBoardRequest.safeParse(request.body);
+        if (!id.success || !input.success)
+          throw new BoardError('VALIDATION_ERROR', 'Invalid board rename request');
+        const { board, conflict } = await library.rename(id.data, input.data);
+        if (conflict)
+          return reply.code(409).send({
+            error: {
+              code: 'TITLE_CONFLICT',
+              message: 'Board title has changed',
+              currentTitle: board.title,
+            },
+          });
+        return board;
+      },
+    );
+  }
 
   if (agentSetup || library)
     app.get(
@@ -105,7 +315,11 @@ export function boardRoutes(
     );
 
   app.get(BOARD_PATH, { onRequest: requireToken }, async (request, reply) => {
-    const board = (await selectBoard(request)).store.read();
+    const selected = (await selectBoard(request)).store;
+    void selected.refreshManagedFiles().catch((error: unknown) => {
+      request.log.debug({ err: error }, 'Could not check managed files for external changes');
+    });
+    const board = selected.read();
     const etag = `"${board.boardId}.${board.revision}"`;
     reply.header('ETag', etag);
     const match = request.headers['if-none-match']?.split(',').some((tag) => {
@@ -115,10 +329,33 @@ export function boardRoutes(
     return match ? reply.code(304).send() : reply.send(board);
   });
 
+  app.get(BOARD_SEARCH_PATH, { onRequest: requireToken }, async (request, reply) => {
+    const input = BoardSearchQuery.safeParse(request.query);
+    if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid board search query');
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    reply.raw.once('close', abort);
+    try {
+      const { store: selected } = await selectBoard(request);
+      return await selected.search(search, input.data.q, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      return reply;
+    } finally {
+      reply.raw.off('close', abort);
+    }
+  });
+
   app.post(ARRANGE_PATH, { onRequest: requireToken }, async (request, reply) => {
     const batch = BatchArrangeRequest.safeParse(request.body);
     if (!batch.success) throw new BoardError('VALIDATION_ERROR', 'Invalid arrangement batch');
     return reply.send(await (await selectBoard(request)).store.arrange(batch.data));
+  });
+
+  app.post(ZONE_GROUPS_PATH, { onRequest: requireToken }, async (request) => {
+    const change = ZoneGroupRequest.safeParse(request.body);
+    if (!change.success) throw new BoardError('VALIDATION_ERROR', 'Invalid zone group change');
+    return (await selectBoard(request)).store.updateZoneGroups(change.data);
   });
 
   app.post(RETRY_ICONS_PATH, { onRequest: requireToken }, async (request, reply) => {
@@ -130,12 +367,62 @@ export function boardRoutes(
     if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid Markdown node');
     return reply
       .code(201)
-      .send(await (await selectBoard(request)).store.createMarkdown(parsed.data));
+      .send(await (await selectBoard(request)).store.createManagedMarkdown(parsed.data));
   });
 
   app.get(`${NODES_PATH}/:id/markdown`, { onRequest: requireToken }, async (request) => {
     return (await selectBoard(request)).store.readMarkdown(nodeId(request.params));
   });
+
+  app.get(
+    `${NODES_PATH}/:id/markdown-preview`,
+    { onRequest: requireToken },
+    async (request, reply) => {
+      const { store: selected } = await selectBoard(request);
+      const id = nodeId(request.params);
+      const board = selected.read();
+      const node = board.nodes.find((candidate) => candidate.id === id);
+      if (node?.kind !== 'markdown') throw new BoardError('NOT_FOUND', 'Markdown node not found');
+      const key = `${board.boardId}:${node.contentId}`;
+      const cached = notePreviews.get(key);
+      reply.header('Cache-Control', 'no-store');
+      if (cached) return cached;
+      const { contentId, markdown } = await selected.readMarkdown(id);
+      const preview = { contentId, ...summarizeMarkdownCard(markdown) };
+      if (notePreviews.size >= 256) notePreviews.delete(notePreviews.keys().next().value!);
+      notePreviews.set(`${board.boardId}:${contentId}`, preview);
+      return preview;
+    },
+  );
+
+  app.get(
+    `${NODES_PATH}/:id/file-preview/:assetId`,
+    { onRequest: requireToken },
+    async (request, reply) => {
+      const parsed = NodeParams.extend(AssetParams.shape).safeParse(request.params);
+      if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid preview identifiers');
+      const { id, assetId } = parsed.data;
+      const { store: selected } = await selectBoard(request);
+      const board = selected.read();
+      const node = board.nodes.find((candidate) => candidate.id === id);
+      if (node?.kind !== 'file' || node.asset.id !== assetId)
+        throw new BoardError('NOT_FOUND', 'File version not found');
+      reply.header('Cache-Control', 'no-store');
+      const kind = attachmentPreviewKind(node.name);
+      if (!kind) return reply.code(204).send();
+      const task = attachmentPreviews.get(
+        `${board.boardId}:${assetId}:${kind}`,
+        kind,
+        async () =>
+          (kind === 'pdf' ? await selected.managedPreviewPath(node) : undefined) ??
+          (await selected.readAsset(assetId)).bytes,
+      );
+      if (!task) throw new BoardError('BUSY', 'File preview capacity is full');
+      const png = await task;
+      if (!png) return reply.code(204).send();
+      return reply.type('image/png').header('X-Content-Type-Options', 'nosniff').send(png);
+    },
+  );
 
   app.put(`${NODES_PATH}/:id/markdown`, { onRequest: requireToken }, async (request) => {
     const id = nodeId(request.params);
@@ -152,19 +439,85 @@ export function boardRoutes(
   });
 
   app.post(`${NODES_PATH}/:id/export`, { onRequest: requireToken }, async (request, reply) => {
-    return reply
-      .code(201)
-      .send(await (await selectBoard(request)).store.exportNode(nodeId(request.params)));
+    const { name } = await (await selectBoard(request)).store.exportNode(nodeId(request.params));
+    return reply.code(201).send({ name });
   });
+
+  app.post(
+    `${NODES_PATH}/:id/versions/:assetId/export`,
+    { onRequest: requireToken },
+    async (request, reply) => {
+      const params = versionParams.safeParse(request.params);
+      if (!params.success) throw new BoardError('VALIDATION_ERROR', 'Invalid version reference');
+      const { id, assetId } = params.data;
+      const { name } = await (
+        await selectBoard(request)
+      ).store.exportAttachmentVersion(id, assetId);
+      return reply.code(201).send({ name });
+    },
+  );
+
+  app.get(EXTERNAL_EDITS_PATH, { onRequest: requireToken }, async (request) => {
+    const query = externalEditsQuery.safeParse(request.query);
+    if (!query.success) throw new BoardError('VALIDATION_ERROR', 'Invalid edit session filter');
+    return (await selectBoard(request)).store.listExternalEdits(query.data.id);
+  });
+
+  app.post(
+    `${EXTERNAL_EDITS_PATH}/:id/check`,
+    { onRequest: requireToken, bodyLimit: 1024 },
+    async (request) => {
+      const id = nodeId(request.params);
+      const { store: selected } = await selectBoard(request);
+      const checked = await slots.run(() => selected.checkExternalEdit(id));
+      if (!checked) throw new BoardError('BUSY', 'File processing capacity is full');
+      return checked;
+    },
+  );
+
+  app.post(
+    `${EXTERNAL_EDITS_PATH}/:id/apply`,
+    { onRequest: requireToken, bodyLimit: 1024 },
+    async (request) => {
+      const id = nodeId(request.params);
+      const input = ExternalEditApply.safeParse(request.body);
+      if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid edit confirmation');
+      const { store: selected } = await selectBoard(request);
+      const result = await slots.run(() => selected.applyExternalEdit(id, input.data));
+      if (!result) throw new BoardError('BUSY', 'File processing capacity is full');
+      return result;
+    },
+  );
+
+  if (openAttachment)
+    app.post(
+      `${NODES_PATH}/:id/external-copy`,
+      { onRequest: requireToken, bodyLimit: 1024 },
+      async (request, reply) => {
+        const input = ExternalAttachmentRequest.safeParse(request.body);
+        if (!input.success)
+          throw new BoardError('VALIDATION_ERROR', 'Invalid external copy request');
+        const id = nodeId(request.params);
+        const { store: selected } = await selectBoard(request);
+        const copy = await slots.run(() => selected.createExternalAttachmentCopy(id, input.data));
+        if (!copy) throw new BoardError('BUSY', 'File processing capacity is full');
+        const opened = await openAttachment(copy.path, copy.format).then(
+          () => true,
+          () => false,
+        );
+        return reply
+          .code(201)
+          .send({ path: copy.path, opened, ...(copy.sessionId && { sessionId: copy.sessionId }) });
+      },
+    );
 
   if (revealFile)
     app.post(
       `${NODES_PATH}/:id/reveal-file`,
       { onRequest: requireToken },
       async (request, reply) => {
-        const path = await (
-          await selectBoard(request)
-        ).store.attachmentPath(nodeId(request.params));
+        const { store: selected } = await selectBoard(request);
+        const path = await selected.managedPath(nodeId(request.params));
         await revealFile(path).catch((error: unknown) => {
           throw new BoardError('STORAGE_UNAVAILABLE', 'Could not open File Explorer', undefined, {
             cause: error,
@@ -174,14 +527,112 @@ export function boardRoutes(
       },
     );
 
+  if (openAttachment)
+    app.post(`${NODES_PATH}/:id/open-file`, { onRequest: requireToken }, async (request, reply) => {
+      const selected = (await selectBoard(request)).store;
+      const id = nodeId(request.params);
+      const node = selected.read().nodes.find((entry) => entry.id === id);
+      if (!node || node.kind === 'link') throw new BoardError('NOT_FOUND', 'File card not found');
+      const format = node.name ? externalAttachmentFormat(node.name) : undefined;
+      if (!format && node.kind === 'file')
+        throw new BoardError(
+          'UNSUPPORTED_MEDIA',
+          'Use File Explorer to choose an editor for this format',
+        );
+      const path = await selected.managedPath(id);
+      await (format ? openAttachment(path, format) : openWindowsDocument(path)).catch(
+        (cause: unknown) => {
+          throw new BoardError(
+            'STORAGE_UNAVAILABLE',
+            'Could not open the managed file',
+            undefined,
+            { cause },
+          );
+        },
+      );
+      return reply.code(204).send();
+    });
+
+  app.put(`${NODES_PATH}/:id/filename`, { onRequest: requireToken }, async (request) => {
+    const parsed = RenameManagedFileRequest.safeParse(request.body);
+    if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid filename');
+    return (await selectBoard(request)).store.renameManagedFile(
+      nodeId(request.params),
+      parsed.data.expectedRevision,
+      parsed.data.name,
+    );
+  });
+
+  app.post(
+    CREATE_MANAGED_FILE_PATH,
+    { onRequest: requireToken, bodyLimit: Number.MAX_SAFE_INTEGER },
+    async (request, reply) => {
+      const selected = (await selectBoard(request)).store;
+      const created = await slots.run(async () => {
+        const part = await request.file({
+          limits: { files: 1, fields: 1, fieldSize: 2048, fileSize: Number.MAX_SAFE_INTEGER },
+        });
+        if (!part || part.fieldname !== 'file')
+          throw new BoardError('BAD_REQUEST', 'Expected a file');
+        const field = part.fields.meta;
+        if (
+          !field ||
+          Array.isArray(field) ||
+          field.type !== 'field' ||
+          typeof field.value !== 'string'
+        ) {
+          part.file.resume();
+          throw new BoardError('BAD_REQUEST', 'Expected metadata before the file');
+        }
+        let meta: unknown;
+        try {
+          meta = JSON.parse(field.value);
+        } catch {
+          part.file.resume();
+          throw new BoardError('BAD_REQUEST', 'Invalid file metadata');
+        }
+        const parsed = AttachmentMeta.safeParse(meta);
+        if (!parsed.success) {
+          part.file.resume();
+          throw new BoardError('VALIDATION_ERROR', 'Invalid file metadata');
+        }
+        return selected.importManagedFile(parsed.data, part.file);
+      });
+      if (!created) throw new BoardError('BUSY', 'File processing capacity is full');
+      return reply.code(201).send(created);
+    },
+  );
+
+  app.post(
+    CREATE_ATTACHMENT_PATH,
+    { onRequest: requireToken, bodyLimit: MAX_ATTACHMENT_BYTES + 8192 },
+    async (request, reply) => {
+      const { store: selected } = await selectBoard(request);
+      const created = await slots.run(async () => {
+        const { meta, bytes } = await readFileUpload(request, MAX_ATTACHMENT_BYTES);
+        const parsed = AttachmentMeta.safeParse(meta);
+        if (!parsed.success)
+          throw new BoardError('VALIDATION_ERROR', 'Invalid attachment metadata');
+        return selected.createAttachment(parsed.data, bytes);
+      });
+      if (!created) {
+        reply.header('Connection', 'close');
+        throw new BoardError('BUSY', 'File processing capacity is full');
+      }
+      return reply.code(201).send(created);
+    },
+  );
+
   app.post(
     CREATE_IMAGE_PATH,
     { onRequest: requireToken, bodyLimit: MAX_IMAGE_BYTES + 8192 },
     async (request, reply) => {
       const { store: selected } = await selectBoard(request);
       const created = await slots.run(async () => {
-        const { meta, bytes } = await readImageUpload(request);
-        return selected.createImage(meta, await normalizeRaster(bytes));
+        const { meta, bytes } = await readFileUpload(request, MAX_IMAGE_BYTES);
+        const parsed = ImageMeta.safeParse(meta);
+        if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid image metadata');
+        return selected.createImage(parsed.data, bytes);
       });
       if (!created) {
         reply.header('Connection', 'close');
@@ -191,22 +642,44 @@ export function boardRoutes(
     },
   );
 
-  app.get(`${ASSETS_PATH}/:assetId`, { onRequest: requireToken }, async (request, reply) => {
-    const parsed = AssetParams.safeParse(request.params);
-    if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid asset ID');
-    const asset = await (await selectBoard(request)).store.readAsset(parsed.data.assetId);
-    if (asset.ext === 'bin') reply.header('Content-Disposition', 'attachment');
-    return reply
-      .type(asset.ext === 'bin' ? 'application/octet-stream' : rasterMime[asset.ext])
-      .header('Content-Length', asset.bytes.length)
-      .header('X-Content-Type-Options', 'nosniff')
-      .send(asset.bytes);
-  });
+  app.get<{ Querystring: { view?: string } }>(
+    `${ASSETS_PATH}/:assetId`,
+    { onRequest: requireToken },
+    async (request, reply) => {
+      const parsed = AssetParams.safeParse(request.params);
+      if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid asset ID');
+      const asset = await (
+        await selectBoard(request)
+      ).store.readAsset(parsed.data.assetId, request.query.view === 'canvas');
+      if (asset.ext === 'bin') reply.header('Content-Disposition', 'attachment');
+      return reply
+        .type(asset.ext === 'bin' ? 'application/octet-stream' : rasterMime[asset.ext])
+        .header('Content-Length', asset.bytes.length)
+        .header('X-Content-Type-Options', 'nosniff')
+        .send(asset.bytes);
+    },
+  );
 
   app.post(CREATE_LINK_PATH, { onRequest: requireToken }, async (request, reply) => {
     const parsed = CreateLinkRequest.safeParse(request.body);
     if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid link');
     return reply.code(201).send(await (await selectBoard(request)).store.createLink(parsed.data));
+  });
+
+  app.put(`${NODES_PATH}/:id/link-title`, { onRequest: requireToken }, async (request) => {
+    const id = nodeId(request.params);
+    const parsed = UpdateLinkTitleRequest.safeParse(request.body);
+    if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid link title');
+    return (await selectBoard(request)).store.updateLinkTitle(id, parsed.data);
+  });
+
+  app.put(`${NODES_PATH}/:id/display-name`, { onRequest: requireToken }, async (request) => {
+    const parsed = UpdateFileDisplayNameRequest.safeParse(request.body);
+    if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid file card display name');
+    return (await selectBoard(request)).store.updateFileDisplayName(
+      nodeId(request.params),
+      parsed.data,
+    );
   });
 
   app.post(

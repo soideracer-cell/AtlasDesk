@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { BoardStore } from '../src/storage/board-store.js';
-import { demoNodeId, demoNote, temporaryBoard } from '../../tests/fixtures/temporary-board.js';
+import { demoNodeId, temporaryBoard } from '../../tests/fixtures/temporary-board.js';
 
 const host = '127.0.0.1:47321';
 const headers = { host, authorization: 'Bearer test-ui-token' };
@@ -47,7 +47,8 @@ describe('local board API', () => {
 
   it('commits a move and previous board, leaving Markdown content intact', async () => {
     const before = await getBoard();
-    const noteFile = join(directory.root, 'notes', demoNote);
+    const note = before.json().nodes[0];
+    const noteFile = join(directory.root, 'files', note.id, note.name);
     const markdown = await readFile(noteFile, 'utf8');
     const saved = await app.inject({
       method: 'POST',

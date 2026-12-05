@@ -1,6 +1,6 @@
-import { readFile, readdir, symlink } from 'node:fs/promises';
+import { readFile, readdir, rename, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { temporaryBoard } from '../../tests/fixtures/temporary-board.js';
 import { buildApp } from '../src/app.js';
 import { BoardStore } from '../src/storage/board-store.js';
@@ -20,6 +20,7 @@ const initial = {
 
 let folder: Awaited<ReturnType<typeof temporaryBoard>>;
 let app: Awaited<ReturnType<typeof buildApp>>;
+const reveal = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
 
 async function openApp(init = false) {
   const store = await BoardStore.open(folder.root, { init });
@@ -27,10 +28,12 @@ async function openApp(init = false) {
     allowedHosts: [host],
     uiToken: 'markdown-test-token',
     store,
+    revealFile: reveal,
   });
 }
 
 beforeEach(async () => {
+  reveal.mockClear();
   folder = await temporaryBoard(false);
   app = await openApp(true);
 });
@@ -45,10 +48,15 @@ const createNote = (payload = initial) =>
 const readNote = () => app.inject({ url: noteUrl, headers });
 const editNote = (markdown: string, expectedRevision = 1) =>
   app.inject({ method: 'PUT', url: noteUrl, headers, payload: { expectedRevision, markdown } });
-const noteFiles = () => readdir(join(folder.root, 'notes'));
-const rawNote = (contentId: string) => readFile(join(folder.root, 'notes', `${contentId}.md`));
+const directory = () => join(folder.root, 'files', id);
+const noteFiles = () =>
+  readdir(directory()).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+const rawNote = (name: string) => readFile(join(directory(), name));
 
-it('exports exact saved Markdown to distinct filenames, even on concurrent requests', async () => {
+it('locates the same Markdown file on each click and protects the endpoint', async () => {
   const name = '会议纪要.md';
   expect(
     (
@@ -68,37 +76,38 @@ it('exports exact saved Markdown to distinct filenames, even on concurrent reque
   });
   expect(created.statusCode).toBe(201);
   expect(created.json()).toMatchObject({ node: { name } });
-  const url = `${nodesUrl}/${id}/export`;
+  const url = `${nodesUrl}/${id}/reveal-file`;
   expect((await app.inject({ method: 'POST', url, headers: { host } })).statusCode).toBe(401);
-  const exported = await Promise.all(
+  const revealed = await Promise.all(
     Array.from({ length: 2 }, () => app.inject({ method: 'POST', url, headers })),
   );
-  expect(exported.map((response) => response.statusCode)).toEqual([201, 201]);
-  expect(exported.map((response) => response.json().name).sort()).toEqual([
-    '会议纪要 (2).md',
-    name,
-  ]);
-  for (const response of exported)
-    expect(await readFile(join(folder.root, 'exports', response.json().name), 'utf8')).toBe(
-      initial.markdown,
-    );
+  expect(revealed.map((response) => response.statusCode)).toEqual([204, 204]);
+  expect(reveal.mock.calls).toEqual([[join(directory(), name)], [join(directory(), name)]]);
+  expect(await rawNote(name)).toEqual(Buffer.from(initial.markdown));
+  expect(await noteFiles()).toEqual([name]);
+  expect(
+    (await app.inject({ method: 'POST', url: `${nodesUrl}/${id}/export`, headers })).statusCode,
+  ).toBe(404);
 });
 
-it('refuses to export to an exports link that points outside the board', async () => {
+it('refuses to reveal a managed directory redirected outside the board', async () => {
   const outside = await temporaryBoard(false);
   try {
     expect((await createNote()).statusCode).toBe(201);
-    await symlink(outside.root, join(folder.root, 'exports'), 'junction');
+    await rename(directory(), join(folder.root, 'files', 'held'));
+    await symlink(outside.root, directory(), 'junction');
     expect(
-      (await app.inject({ method: 'POST', url: `${nodesUrl}/${id}/export`, headers })).statusCode,
-    ).toBe(503);
+      (await app.inject({ method: 'POST', url: `${nodesUrl}/${id}/reveal-file`, headers }))
+        .statusCode,
+    ).toBeGreaterThanOrEqual(400);
+    expect(reveal).not.toHaveBeenCalled();
     expect(await readdir(outside.root)).toEqual([]);
   } finally {
     await outside.dispose();
   }
 });
 
-it('creates and reads exact UTF-8, then saves a new immutable version and reopens it', async () => {
+it('creates and reads exact UTF-8, then saves to the same file and reopens it', async () => {
   const created = await createNote();
   expect(created.statusCode).toBe(201);
   const first = created.json();
@@ -119,7 +128,7 @@ it('creates and reads exact UTF-8, then saves a new immutable version and reopen
     contentId: first.node.contentId,
     markdown: initial.markdown,
   });
-  expect(await rawNote(first.node.contentId)).toEqual(Buffer.from(initial.markdown));
+  expect(await rawNote(first.node.name)).toEqual(Buffer.from(initial.markdown));
 
   const unchanged = await editNote(initial.markdown);
   expect(unchanged.json()).toMatchObject({ revision: 1, changed: false, node: first.node });
@@ -129,8 +138,9 @@ it('creates and reads exact UTF-8, then saves a new immutable version and reopen
   const saved = (await editNote(markdown)).json();
   expect(saved).toMatchObject({ revision: 2, changed: true, node: { id } });
   expect(saved.node.contentId).not.toBe(first.node.contentId);
-  expect(await rawNote(first.node.contentId)).toEqual(Buffer.from(initial.markdown));
-  expect(await rawNote(saved.node.contentId)).toEqual(Buffer.from(markdown));
+  expect(saved.node.name).toBe(first.node.name);
+  expect(await rawNote(saved.node.name)).toEqual(Buffer.from(markdown));
+  expect(await noteFiles()).toEqual([saved.node.name]);
   const backup = JSON.parse(await readFile(join(folder.root, 'board.json.bak'), 'utf8'));
   expect(backup).toMatchObject({ revision: 1, nodes: [first.node] });
 
@@ -139,7 +149,7 @@ it('creates and reads exact UTF-8, then saves a new immutable version and reopen
   expect((await readNote()).json()).toEqual({ contentId: saved.node.contentId, markdown });
 });
 
-it('logically deletes a node while keeping its file available to the backup', async () => {
+it('deletes both the node and its managed file', async () => {
   const created = (await createNote()).json();
   const deleted = await app.inject({
     method: 'DELETE',
@@ -149,7 +159,7 @@ it('logically deletes a node while keeping its file available to the backup', as
   });
   expect(deleted.json()).toEqual({ revision: 2, changed: true });
   expect((await readNote()).statusCode).toBe(404);
-  expect(await rawNote(created.node.contentId)).toEqual(Buffer.from(initial.markdown));
+  await expect(rawNote(created.node.name)).rejects.toMatchObject({ code: 'ENOENT' });
   const backup = JSON.parse(await readFile(join(folder.root, 'board.json.bak'), 'utf8'));
   expect(backup).toMatchObject({ revision: 1, nodes: [created.node] });
   expect((await app.inject({ url: '/api/v1/board', headers })).json()).toMatchObject({
@@ -199,5 +209,5 @@ it('serializes two edits from the same revision and leaves only the winning Mark
   expect(loser?.json()).toMatchObject({ error: { code: 'REVISION_CONFLICT', currentRevision: 2 } });
   const winner = results.findIndex((result) => result.statusCode === 200);
   expect((await readNote()).json().markdown).toBe(markdown[winner]);
-  expect(await noteFiles()).toHaveLength(2);
+  expect(await noteFiles()).toHaveLength(1);
 });

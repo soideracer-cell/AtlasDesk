@@ -1,4 +1,4 @@
-import { parseCardUrl, Revision } from '@atlasdesk/shared';
+import { LinkTitle, parseCardUrl, Revision } from '@atlasdesk/shared';
 import { z } from 'zod';
 
 export const MAX_IMPORT_ITEMS = 200;
@@ -15,7 +15,7 @@ export const ImportRequest = z.strictObject({
             .string()
             .max(2048)
             .refine((url) => parseCardUrl(url) !== undefined, 'Invalid HTTP(S) URL'),
-          title: z.string().trim().min(1).max(160).optional(),
+          title: LinkTitle.optional(),
         }),
         z.strictObject({
           kind: z.literal('file'),

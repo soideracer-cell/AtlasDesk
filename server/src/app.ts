@@ -1,6 +1,7 @@
 import {
   HEALTH_PATH,
   type AgentSetup,
+  type ExternalAttachmentFormat,
   type HealthResponse,
   type LinkNode,
 } from '@atlasdesk/shared';
@@ -26,6 +27,16 @@ const boardStatus = {
   BUSY: 503,
   VALIDATION_ERROR: 422,
   BOARD_LIMIT_EXCEEDED: 422,
+  ZONE_NO_SPACE: 422,
+  ZONE_GROUP_CONFLICT: 409,
+  COPY_CONFLICT: 409,
+  COPY_EDITS_PENDING: 409,
+  MOVE_COMPACTION_BLOCKED: 422,
+  MOVE_SOURCE_CHANGED: 409,
+  MOVE_TARGET_CHANGED: 409,
+  MOVE_TARGET_NOT_SAVED: 409,
+  UNDO_CONFLICT: 409,
+  UNDO_UNAVAILABLE: 409,
   STORAGE_UNAVAILABLE: 503,
   COMMIT_UNCERTAIN: 503,
 } as const;
@@ -51,6 +62,7 @@ interface AppOptions {
   agentSetup?: AgentSetup;
   library?: BoardLibrary;
   revealFile?: (path: string) => Promise<void>;
+  openAttachment?: (path: string, format: ExternalAttachmentFormat) => Promise<void>;
   desktopKey?: string;
   autoPreview?: boolean;
   slots?: RasterSlots;
@@ -65,6 +77,7 @@ export function buildApp({
   agentSetup,
   library,
   revealFile,
+  openAttachment,
   desktopKey,
   autoPreview,
   slots = new RasterSlots(),
@@ -140,6 +153,7 @@ export function buildApp({
   boardRoutes(app, store, uiToken, linkPreview, slots, {
     agentSetup,
     revealFile,
+    openAttachment,
     hasSession,
     library,
     onBoardOpen,

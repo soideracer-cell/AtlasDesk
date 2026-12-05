@@ -1,52 +1,92 @@
 import {
   dragPosition,
-  decodeMarkdown,
+  fileDisplayName,
+  compactZone,
   GRID_SIZE,
+  FILE_NODE_SIZE,
   IMAGE_NODE_SIZE,
+  IMPORT_FILE_LIMITS,
   importFileKind,
   intersects,
   LINK_NODE_SIZE,
   MARKDOWN_NODE_SIZE,
-  MAX_MARKDOWN_BYTES,
   parseCardUrl,
+  loadBoardArrangement,
+  loadLocalReflow,
   screenToWorld,
   snapToGrid,
   visibleWorld,
   worldToScreen,
   zoomAt,
   type BoardState,
+  type BatchArrangeRequest,
   type Camera,
   type CanvasNode,
+  type FileNode,
+  type ImageNode,
+  type LinkNode,
+  type LayoutPlan,
+  type LocalReflowPlan,
   type MarkdownNode,
   type Point,
   type Rect,
-  type Zone,
+  type SearchHit,
 } from '@atlasdesk/shared';
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
+  type ReactNode,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type { BoardActions, SaveResult } from '../api/use-board.js';
+import {
+  droppedFileHandles,
+  removeImportedOriginal,
+  type DroppedFileHandle,
+} from './dropped-files.js';
 import { LinkBadge, MediaCard } from '../media/MediaCard.js';
 import { MarkdownCard } from '../notes/MarkdownCard.js';
-import { NoteEditor, type EditorTarget } from '../notes/NoteEditor.js';
+import type { EditorTarget } from '../notes/NoteEditor.js';
 import {
   arrangementFor,
   findDropZone,
   plus,
-  translateZone,
+  translateZones,
+  zoneMoveKeys,
   zoneMembers,
   zonePlacement,
   zoneRemoval,
   type DragIntent,
 } from './arrangement.js';
+import { CanvasSearch } from './CanvasSearch.js';
+import { CanvasToolbar } from './CanvasToolbar.js';
+import { groupFrames, ZoneGroupFrames } from './ZoneGroups.js';
 import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
+
+const BoardArrangement = lazy(() => import('./BoardArrangement.js'));
+const FileNameEditor = lazy(() => import('../media/FileNameEditor.js'));
+const LinkTitleEditor = lazy(() =>
+  import('../media/LinkTitleEditor.js').then((module) => ({ default: module.LinkTitleEditor })),
+);
+const ZoneGroupForm = lazy(() => import('./ZoneGroupForm.js'));
+const NoteEditor = lazy(() =>
+  import('../notes/NoteEditor.js').then((module) => ({ default: module.NoteEditor })),
+);
+const loadLocalPreview = () => import('./LocalReflowPreview.js');
+const LocalReflowGhosts = lazy(() =>
+  loadLocalPreview().then((module) => ({ default: module.LocalReflowGhosts })),
+);
+const LocalReflowPreview = lazy(() =>
+  loadLocalPreview().then((module) => ({ default: module.LocalReflowPreview })),
+);
 
 type Gesture =
   | { kind: 'pan'; pointerId: number; anchor: Point }
@@ -65,25 +105,36 @@ type Gesture =
       pointerId: number;
       anchor: Point;
       start: Point;
-      item: CanvasNode | Zone;
+      item: Exclude<DragIntent, { kind: 'resize-zone' }>;
       origin: Point;
       revision: number;
     };
 
 type PendingMove = { move: DragIntent; result: SaveResult | null };
-type RemovableMedia = 'link' | 'file' | 'image';
+type StagedCard = { nodeId: string; zoneId: string; revision: number };
+type LayoutUndo = { revision: number } & (
+  { kind: 'local'; plan: LocalReflowPlan } | { kind: 'board'; plan: LayoutPlan }
+);
+type RemovableMedia = CanvasNode['kind'];
 const snapPreference = 'atlasdesk.grid-snap';
-const isMarkdown = (file: File) => importFileKind(file.name) === 'markdown';
-const isImage = (file: File) =>
-  file.type.startsWith('image/') || importFileKind(file.name) === 'image';
+const importSizes = { markdown: MARKDOWN_NODE_SIZE, image: IMAGE_NODE_SIZE, file: FILE_NODE_SIZE };
+const fileLimitLabels = { markdown: '128 KiB', image: '10 MiB', file: '25 MiB' };
 
 interface CanvasProps {
   board: BoardState;
   actions: BoardActions;
+  boardControls: ReactNode;
+  sessionControls: ReactNode;
 }
 
 const initialCamera: Camera = { offset: { x: 0, y: 0 }, zoom: 1 };
 const nodeLabels = { markdown: 'Markdown 便签', image: '图片', link: '网站卡片', file: '文件附件' };
+
+function nodeLabel(node: CanvasNode): string {
+  if (node.kind === 'file' || node.kind === 'image') return fileDisplayName(node);
+  if (node.kind === 'markdown') return node.name ?? nodeLabels.markdown;
+  return node.title || nodeLabels.link;
+}
 
 function localPoint(
   event: Pick<PointerEvent | WheelEvent, 'clientX' | 'clientY'>,
@@ -100,7 +151,7 @@ function displayedPosition(element: HTMLElement, node: Point): Point {
   return { x: matrix.m41, y: matrix.m42 };
 }
 
-export function Canvas({ board, actions }: CanvasProps) {
+export function Canvas({ board, actions, boardControls, sessionControls }: CanvasProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const workingCamera = useRef(initialCamera);
   const dragPoint = useRef<DragIntent | null>(null);
@@ -109,10 +160,26 @@ export function Canvas({ board, actions }: CanvasProps) {
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef<number | null>(null);
   const [camera, setCamera] = useState(initialCamera);
+  const [settledOverview, setSettledOverview] = useState(false);
+  const [located, setLocated] = useState<Pick<SearchHit, 'id' | 'kind'> | null>(null);
   const [drag, setDrag] = useState<DragIntent | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [pending, setPending] = useState<PendingMove | null>(null);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
+  const [linkTitleTarget, setLinkTitleTarget] = useState<LinkNode | null>(null);
+  const [fileNameTarget, setFileNameTarget] = useState<FileNode | ImageNode | MarkdownNode | null>(
+    null,
+  );
+  const [pendingDrop, setPendingDrop] = useState<{
+    handles: DroppedFileHandle[];
+    point: Point;
+    zoneId?: string;
+  } | null>(null);
+  const [stagedCards, setStagedCards] = useState<StagedCard[]>([]);
+  const [reflowPlan, setReflowPlan] = useState<LocalReflowPlan | null>(null);
+  const [layoutUndo, setLayoutUndo] = useState<LayoutUndo | null>(null);
+  const [boardArrangementOpen, setBoardArrangementOpen] = useState(false);
+  const [worldElement, setWorldElement] = useState<HTMLDivElement | null>(null);
   const mediaRunning = useRef(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaMessage, setMediaMessage] = useState('');
@@ -122,6 +189,8 @@ export function Canvas({ board, actions }: CanvasProps) {
   const [dragBox, setDragBox] = useState<Rect | null>(null);
   const [zoneDraft, setZoneDraft] = useState<Rect | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [groupFormOpen, setGroupFormOpen] = useState(false);
   const [confirmZoneRemoval, setConfirmZoneRemoval] = useState(false);
   const [snap, setSnap] = useState(() => {
     try {
@@ -136,15 +205,26 @@ export function Canvas({ board, actions }: CanvasProps) {
       ? pending
       : null;
   const preview = drag ?? waiting?.move;
-  const groupPreview =
-    preview?.kind === 'zone' ? translateZone(board, preview.id, preview.delta) : undefined;
+  const translation =
+    preview?.kind === 'zone' || preview?.kind === 'zone-group'
+      ? translateZones(board, preview)
+      : undefined;
   const selectedZone = board.zones.find(({ id }) => id === selectedZoneId);
+  const selectedGroup = board.zoneGroups?.find(({ id }) => id === selectedGroupId);
   const resizePreview =
     preview?.kind === 'resize-zone' ? board.zones.find(({ id }) => id === preview.id) : undefined;
   const resizedBounds =
     preview?.kind === 'resize-zone' && resizePreview
       ? resizeZone(resizePreview, preview.edge, preview.delta, preview.snap)
       : undefined;
+  const displayedZones = board.zones.map((zone) =>
+    translation?.ids.has(zone.id)
+      ? { ...zone, ...plus(zone, translation.delta) }
+      : resizedBounds && resizePreview?.id === zone.id
+        ? { ...zone, ...resizedBounds }
+        : zone,
+  );
+  const frames = groupFrames(board.zoneGroups ?? [], displayedZones);
   const drawnBounds = dragBox ?? zoneDraft;
   const editedBounds = drawnBounds ?? resizedBounds;
   const prospectiveMembers = editedBounds
@@ -177,11 +257,20 @@ export function Canvas({ board, actions }: CanvasProps) {
     [board.revision, waiting],
   );
 
+  function viewportCenter() {
+    return { x: size.width / 2, y: size.height / 2 };
+  }
+
   function newMarkdown() {
     if (mediaRunning.current) return;
-    const center = { x: size.width / 2, y: size.height / 2 };
-    const position = placement(center, MARKDOWN_NODE_SIZE);
-    setEditor({ kind: 'create', id: crypto.randomUUID(), position, revision: board.revision });
+    const position = placement(viewportCenter(), MARKDOWN_NODE_SIZE);
+    setEditor({
+      kind: 'create',
+      id: crypto.randomUUID(),
+      position,
+      revision: board.revision,
+      zone: selectedZone,
+    });
   }
 
   const runMedia = useCallback(
@@ -208,51 +297,69 @@ export function Canvas({ board, actions }: CanvasProps) {
     return snap ? snapToGrid(position) : position;
   }
 
-  function addLink(url: string, point: Point) {
+  function recordStaged(nodeId: string, result: Extract<SaveResult, { kind: 'saved' }>) {
+    if (!result.stagedForZoneId) return false;
+    const card = { nodeId, zoneId: result.stagedForZoneId, revision: result.revision };
+    setStagedCards((previous) => [...previous.filter((entry) => entry.nodeId !== nodeId), card]);
+    return true;
+  }
+
+  function addLink(url: string, point: Point, title?: string, zoneId?: string) {
     const meta = {
       ...placement(point, LINK_NODE_SIZE),
       id: crypto.randomUUID(),
       expectedRevision: board.revision,
     };
     void runMedia(async () => {
-      const saved = await actions.createLink({ ...meta, url });
-      return saved.kind === 'saved' ? '' : mediaError(saved);
+      const saved = await actions.createLink({
+        ...meta,
+        url,
+        title,
+        zoneId,
+        stageIfFull: zoneId ? true : undefined,
+      });
+      if (saved.kind !== 'saved') return mediaError(saved);
+      recordStaged(meta.id, saved);
+      return '';
     });
   }
 
-  function addFiles(files: File[], point: Point) {
-    const supported = files.filter((file) => isMarkdown(file) || isImage(file));
+  function addFiles(files: File[], point: Point, zoneId?: string, originals?: DroppedFileHandle[]) {
     const scale = workingCamera.current.zoom;
     void runMedia(async () => {
-      if (!supported.length) return '请选择 Markdown 或 PNG、JPEG、WebP 图片。';
       let expectedRevision = board.revision;
-      for (const [index, file] of supported.entries()) {
-        const markdownFile = isMarkdown(file);
+      for (const [index, file] of files.entries()) {
+        const kind = importFileKind(file.name);
+        const completed = index ? `已导入 ${index} 个文件。` : '';
+        if (!/\.pdf$/i.test(file.name) && file.size > IMPORT_FILE_LIMITS[kind]) {
+          return `${completed}「${file.name}」超过 ${fileLimitLabels[kind]}。`;
+        }
         const position = placement(
           {
             x: point.x + (index % 3) * (IMAGE_NODE_SIZE.width + GRID_SIZE) * scale,
             y: point.y + Math.floor(index / 3) * (IMAGE_NODE_SIZE.height + GRID_SIZE) * scale,
           },
-          markdownFile ? MARKDOWN_NODE_SIZE : IMAGE_NODE_SIZE,
+          importSizes[kind],
         );
-        const meta = { ...position, id: crypto.randomUUID(), expectedRevision };
-        let saved: SaveResult;
-        if (markdownFile) {
-          if (file.size > MAX_MARKDOWN_BYTES) return `${file.name} 超过 128 KiB。`;
-          let markdown: string;
-          try {
-            markdown = decodeMarkdown(new Uint8Array(await file.arrayBuffer()));
-          } catch {
-            return `无法读取 ${file.name}，请确认文件采用 UTF-8 编码。`;
-          }
-          saved = await actions.createMarkdown({ ...meta, markdown, name: file.name });
-        } else {
-          saved = await actions.createImage(meta, file);
+        const meta = {
+          ...position,
+          id: crypto.randomUUID(),
+          expectedRevision,
+          zoneId,
+          ...(zoneId && { stageIfFull: true as const }),
+        };
+        const saved = await actions.importManagedFile({ ...meta, name: file.name }, file);
+        if (saved.kind !== 'saved') {
+          return `${completed}「${file.name}」导入失败。${mediaError(saved)}`;
         }
-        if (saved.kind !== 'saved') return mediaError(saved);
+        const original = originals?.[index];
+        if (original && !(await removeImportedOriginal(original, file).catch(() => false)))
+          return `「${file.name}」已存入画布，原件因变化或权限限制仍留在原处。`;
+        if (recordStaged(meta.id, saved) && index + 1 < files.length)
+          return `已保存前 ${index + 1} 个文件。请处理暂存卡片后继续导入。`;
         expectedRevision = saved.revision;
       }
-      return files.length > supported.length ? '已导入支持的文件，其余文件格式不受支持。' : '';
+      return '';
     });
   }
 
@@ -274,7 +381,12 @@ export function Canvas({ board, actions }: CanvasProps) {
     (id: string, kind: RemovableMedia) => {
       void runMedia(async () => {
         const label = nodeLabels[kind];
-        if (!window.confirm(`要从画布移除这张${label}吗？`)) return '';
+        if (
+          !window.confirm(
+            kind === 'link' ? `要从画布移除这张${label}吗？` : `要删除这张${label}及其托管文件吗？`,
+          )
+        )
+          return '';
         const result = await actions.deleteNode(id, board.revision);
         if (result.kind === 'saved') return '';
         return result.kind === 'conflict' ? '画布已有更新，请重试删除。' : result.message;
@@ -283,14 +395,14 @@ export function Canvas({ board, actions }: CanvasProps) {
     [actions, board.revision, runMedia],
   );
 
-  const exportNode = useCallback(
+  const openManagedFile = useCallback(
     (id: string) => {
       void runMedia(async () => {
         try {
-          const file = await actions.exportNode(id);
-          return `已导出到 exports/${file.name}`;
+          await actions.openManagedFile(id);
+          return '';
         } catch {
-          return '导出失败，请稍后重试。';
+          return '无法打开托管文件。';
         }
       });
     },
@@ -309,16 +421,67 @@ export function Canvas({ board, actions }: CanvasProps) {
     const url = file ? undefined : parseCardUrl(event.clipboardData.getData('text/plain').trim());
     if (!file && !url) return;
     event.preventDefault();
-    const center = { x: size.width / 2, y: size.height / 2 };
-    if (file) addFiles([file], center);
-    else if (url) addLink(url, center);
+    const center = viewportCenter();
+    if (file) addFiles([file], center, selectedZone?.id);
+    else if (url) addLink(url, center, undefined, selectedZone?.id);
   }
 
   function onDrop(event: ReactDragEvent<HTMLDivElement>) {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length) addFiles(files, localPoint(event, event.currentTarget));
+    if (mediaRunning.current) return;
+    setMediaMessage('');
+    const point = localPoint(event, event.currentTarget);
+    const zoneId =
+      findDropZone(
+        board.zones,
+        { width: 0, height: 0, zoneId: null },
+        screenToWorld(point, workingCamera.current),
+      ) ?? undefined;
+    void droppedFileHandles(event.dataTransfer)
+      .then(async (handles) => {
+        if (!handles) {
+          setMediaMessage(
+            '当前浏览器无法移走拖入的原件。请使用支持本地文件访问的 Chrome 或 Edge。',
+          );
+          return;
+        }
+        const permissions = await Promise.all(
+          handles.map((handle) => handle.queryPermission({ mode: 'readwrite' })),
+        );
+        if (permissions.every((permission) => permission === 'granted'))
+          addFiles(
+            await Promise.all(handles.map((handle) => handle.getFile())),
+            point,
+            zoneId,
+            handles,
+          );
+        else setPendingDrop({ handles, point, zoneId });
+      })
+      .catch(() => setMediaMessage('无法读取拖入的本地文件。'));
+  }
+
+  async function confirmDrop() {
+    if (!pendingDrop) return;
+    const { handles, point, zoneId } = pendingDrop;
+    setPendingDrop(null);
+    try {
+      const permissions = await Promise.all(
+        handles.map((handle) => handle.requestPermission({ mode: 'readwrite' })),
+      );
+      if (permissions.some((permission) => permission !== 'granted')) {
+        setMediaMessage('缺少移动权限，原件仍留在原处。');
+        return;
+      }
+      addFiles(
+        await Promise.all(handles.map((handle) => handle.getFile())),
+        point,
+        zoneId,
+        handles,
+      );
+    } catch {
+      setMediaMessage('浏览器未授予移动文件的权限，原件仍留在原处。');
+    }
   }
 
   const paint = useCallback(() => {
@@ -363,6 +526,7 @@ export function Canvas({ board, actions }: CanvasProps) {
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!event.isPrimary || (event.button !== 0 && event.button !== 1) || gesture.current) return;
+    if (located) setLocated(null);
     const element = event.target instanceof Element ? event.target : null;
     const point = localPoint(event, event.currentTarget);
     const current = workingCamera.current;
@@ -401,7 +565,8 @@ export function Canvas({ board, actions }: CanvasProps) {
       return;
     }
     const zoneHandle = element?.closest<HTMLElement>('[data-zone-handle]');
-    if (event.button === 0 && element?.closest('button, a') && !zoneHandle) return;
+    const groupHandle = element?.closest<HTMLElement>('[data-zone-group-handle]');
+    if (event.button === 0 && element?.closest('button, a') && !zoneHandle && !groupHandle) return;
     event.currentTarget.focus({ preventScroll: true });
     const target = element?.closest<HTMLElement>('[data-node-id]');
     const node =
@@ -410,16 +575,31 @@ export function Canvas({ board, actions }: CanvasProps) {
       event.button === 0 && zoneHandle
         ? board.zones.find(({ id }) => id === zoneHandle.dataset.zoneHandle)
         : undefined;
+    const group =
+      event.button === 0 && groupHandle
+        ? frames.find(({ group }) => group.id === groupHandle.dataset.zoneGroupHandle)
+        : undefined;
     if (event.button === 0 && !zoneDraft) {
       const areaId = element?.closest<HTMLElement>('[data-zone-region]')?.dataset.zoneRegion;
-      setSelectedZoneId(node?.zoneId ?? zone?.id ?? areaId ?? null);
+      setSelectedGroupId(group?.group.id ?? null);
+      setSelectedZoneId(group ? null : (node?.zoneId ?? zone?.id ?? areaId ?? null));
       setConfirmZoneRemoval(false);
     }
-    const item = node ?? zone;
-    const capture = (node ? target : zoneHandle) ?? event.currentTarget;
-    if (item) {
+    const original = node ?? zone ?? group?.bounds;
+    const capture = (node ? target : group ? groupHandle : zoneHandle) ?? event.currentTarget;
+    if (original) {
       if (waiting || mediaRunning.current) return;
-      const position = node ? displayedPosition(capture, node) : item;
+      const position = node ? displayedPosition(capture, node) : original;
+      const item = node
+        ? { kind: 'node' as const, id: node.id, position }
+        : group
+          ? {
+              kind: 'zone-group' as const,
+              id: group.group.id,
+              zoneIds: group.group.zoneIds,
+              delta: { x: 0, y: 0 },
+            }
+          : { kind: 'zone' as const, id: zone!.id, delta: { x: 0, y: 0 } };
       gesture.current = {
         kind: 'drag',
         pointerId: event.pointerId,
@@ -429,9 +609,7 @@ export function Canvas({ board, actions }: CanvasProps) {
         start: point,
         anchor: { x: worldPoint.x - position.x, y: worldPoint.y - position.y },
       };
-      dragPoint.current = node
-        ? { kind: 'node', id: node.id, position }
-        : { kind: 'zone', id: item.id, delta: { x: 0, y: 0 } };
+      dragPoint.current = item;
       paint();
     } else {
       gesture.current = {
@@ -466,11 +644,10 @@ export function Canvas({ board, actions }: CanvasProps) {
       const raw = dragPosition(point, workingCamera.current, active.anchor);
       const position = snap ? snapToGrid(raw) : raw;
       dragPoint.current =
-        'kind' in active.item
-          ? { kind: 'node', id: active.item.id, position }
+        active.item.kind === 'node'
+          ? { ...active.item, position }
           : {
-              kind: 'zone',
-              id: active.item.id,
+              ...active.item,
               delta: { x: position.x - active.origin.x, y: position.y - active.origin.y },
             };
     }
@@ -484,7 +661,10 @@ export function Canvas({ board, actions }: CanvasProps) {
 
   async function commit(move: DragIntent, revision: number) {
     const request = arrangementFor(board, move, revision);
-    if (!request) return;
+    if (!request) {
+      if (move.kind === 'zone-group') setMediaMessage('编组已变更，请重新选择后移动。');
+      return;
+    }
     setPending({ move, result: null });
     const result = await actions.saveArrangement(request);
     setPending({ move, result });
@@ -539,15 +719,45 @@ export function Canvas({ board, actions }: CanvasProps) {
     paint();
   }
 
+  function frameRect(item: Rect, preferredZoom: number) {
+    const element = viewport.current;
+    if (!element) return;
+
+    const { clientWidth, clientHeight } = element;
+    const zoom = Math.max(
+      0.1,
+      Math.min(preferredZoom, (clientWidth - 48) / item.width, (clientHeight - 48) / item.height),
+    );
+    workingCamera.current = {
+      zoom,
+      offset: {
+        x: clientWidth / 2 - (item.x + item.width / 2) * zoom,
+        y: clientHeight / 2 - (item.y + item.height / 2) * zoom,
+      },
+    };
+    paint();
+  }
+
+  function locateSearchHit(hit: SearchHit) {
+    const items = hit.kind === 'zone' ? board.zones : board.nodes;
+    const item = items.find(({ id }) => id === hit.id);
+    if (!item) return;
+    frameRect(item, Math.max(workingCamera.current.zoom, hit.kind === 'zone' ? 0.1 : 0.65));
+    setLocated({ id: hit.id, kind: hit.kind });
+    viewport.current?.focus({ preventScroll: true });
+  }
+
   const world = visibleWorld(camera, size);
   const gridSize = GRID_SIZE * (camera.zoom < 0.35 ? 4 : 1) * camera.zoom;
   const conflict = waiting?.result?.kind === 'conflict' ? waiting.result : null;
   const failure = waiting?.result?.kind === 'failed' ? waiting.result : null;
   const canRetry =
     waiting &&
-    (waiting.move.kind === 'node' ? board.nodes : board.zones).some(
-      ({ id }) => id === waiting.move.id,
-    );
+    (waiting.move.kind === 'zone-group'
+      ? !!translateZones(board, waiting.move)
+      : (waiting.move.kind === 'node' ? board.nodes : board.zones).some(
+          ({ id }) => id === waiting.move.id,
+        ));
 
   function createZone(name: string) {
     const title = name.trim();
@@ -574,6 +784,41 @@ export function Canvas({ board, actions }: CanvasProps) {
     setZoneName(null);
   }
 
+  function startZoneDraft() {
+    setGroupFormOpen(false);
+    if (drawingZone || zoneDraft) return cancelDraw();
+    setDrawingZone(true);
+    setSelectedZoneId(null);
+    setSelectedGroupId(null);
+    setConfirmZoneRemoval(false);
+    viewport.current?.focus({ preventScroll: true });
+  }
+
+  function toggleSnap() {
+    const next = !snap;
+    setSnap(next);
+    try {
+      localStorage.setItem(snapPreference, next ? '1' : '0');
+    } catch {
+      /* The current tab still works. */
+    }
+  }
+
+  function retryLinkIcons() {
+    void runMedia(async () => {
+      try {
+        const { queued, missing } = await actions.retryIcons();
+        return queued
+          ? `已安排补全 ${queued} 张网页图标，正在后台处理。`
+          : missing
+            ? '缺失的网页图标已在处理中。'
+            : '当前画布没有待补全的网页图标。';
+      } catch {
+        return '未能安排图标补全，请稍后重试。';
+      }
+    });
+  }
+
   function removeSelectedZone() {
     if (!selectedZone) return;
     void runMedia(async () => {
@@ -590,17 +835,149 @@ export function Canvas({ board, actions }: CanvasProps) {
     });
   }
 
+  function compactSelectedZone() {
+    if (!selectedZone) return;
+    void runMedia(async () => {
+      const plan = compactZone(selectedZone, board.nodes);
+      if (plan.kind !== 'ready')
+        return plan.kind === 'too-small'
+          ? '分区空间不足。请手动调整分区边界后再试。'
+          : '整理位置被其他卡片占用。请移开挡住的卡片后再试。';
+      if (plan.moves.length === 0) return '分区内卡片已收紧。';
+      const result = await actions.saveArrangement({
+        expectedRevision: board.revision,
+        zoneOps: [],
+        moves: plan.moves,
+      });
+      if (result.kind === 'conflict') return '画布已有更新，请核对分区后重新收紧。';
+      return result.kind === 'saved' ? `已收紧「${selectedZone.title}」。` : result.message;
+    });
+  }
+
+  function selectGroup(id: string) {
+    setSelectedGroupId(id);
+    setSelectedZoneId(null);
+    setConfirmZoneRemoval(false);
+  }
+
+  function createGroup(title: string, zoneIds: string[]) {
+    void runMedia(async () => {
+      const group = { id: crypto.randomUUID(), title, zoneIds };
+      const result = await actions.updateZoneGroups({
+        op: 'create',
+        expectedRevision: board.revision,
+        group,
+      });
+      if (result.kind === 'conflict') return '画布已有更新，请重新确认要编组的分区。';
+      if (result.kind === 'failed') return result.message;
+      setGroupFormOpen(false);
+      selectGroup(group.id);
+      return `已创建编组「${title}」。`;
+    });
+  }
+
+  function dissolveGroup() {
+    if (!selectedGroup) return;
+    void runMedia(async () => {
+      const result = await actions.updateZoneGroups({
+        op: 'delete',
+        expectedRevision: board.revision,
+        groupId: selectedGroup.id,
+      });
+      if (result.kind === 'conflict') return '画布已有更新，请重新确认编组。';
+      if (result.kind === 'failed') return result.message;
+      setSelectedGroupId(null);
+      return `已解散编组「${selectedGroup.title}」。`;
+    });
+  }
+
+  function openReflow(stage: Pick<StagedCard, 'zoneId' | 'nodeId'>) {
+    void runMedia(async () => {
+      const reflow = await loadLocalReflow().catch(() => undefined);
+      if (!reflow) return '局部重排加载失败。';
+      const result = reflow.planLocalReflow(board, stage.zoneId, stage.nodeId);
+      if (result.kind !== 'ready') {
+        setReflowPlan(null);
+        const blocker = result.blocker ? `「${result.blocker}」` : '当前分区';
+        return result.kind === 'missing'
+          ? '分区或暂存卡片已变更。'
+          : result.kind === 'blocked'
+            ? `${blocker}被固定对象挡住。`
+            : `${blocker}没有扩展空间。`;
+      }
+      const { plan } = result;
+      frameLayout([
+        plan.destination,
+        ...plan.zones.flatMap(({ before, after }) => [before, after]),
+      ]);
+      setReflowPlan(plan);
+      return '';
+    });
+  }
+
+  function frameLayout(rectangles: readonly Rect[]) {
+    const x = Math.min(...rectangles.map((rect) => rect.x));
+    const y = Math.min(...rectangles.map((rect) => rect.y));
+    const width = Math.max(...rectangles.map((rect) => rect.x + rect.width)) - x;
+    const height = Math.max(...rectangles.map((rect) => rect.y + rect.height)) - y;
+    frameRect({ x, y, width, height }, workingCamera.current.zoom);
+  }
+
+  function applyReflow() {
+    if (!reflowPlan || reflowPlan.base.revision !== board.revision) return;
+    void runMedia(async () => {
+      const result = await actions.saveArrangement(reflowPlan.batch);
+      if (result.kind === 'conflict') return '画布已更新，请重新预览。';
+      if (result.kind === 'failed') return result.message;
+      setStagedCards((previous) => previous.filter(({ nodeId }) => nodeId !== reflowPlan.cardId));
+      setLayoutUndo({ kind: 'local', plan: reflowPlan, revision: result.revision });
+      setReflowPlan(null);
+      return '已应用局部重排。';
+    });
+  }
+
+  function undoArrangement() {
+    if (!layoutUndo || board.revision < layoutUndo.revision) return;
+    void runMedia(async () => {
+      let batch: BatchArrangeRequest | undefined;
+      if (layoutUndo.kind === 'board') {
+        const arrangement = await loadBoardArrangement().catch(() => undefined);
+        if (!arrangement) return '整板整理加载失败。';
+        batch = arrangement.undoLayout(board, layoutUndo.plan);
+      } else {
+        const reflow = await loadLocalReflow().catch(() => undefined);
+        if (!reflow) return '局部重排加载失败。';
+        batch = reflow.undoLocalReflow(board, layoutUndo.plan);
+      }
+      if (!batch) return '受影响的布局或原位置已有变动，无法安全撤销。';
+      const result = await actions.saveArrangement(batch);
+      if (result.kind === 'conflict') return '画布已更新，请重试撤销。';
+      if (result.kind === 'failed') return result.message;
+      setLayoutUndo(null);
+      if (layoutUndo.kind === 'board') return '已撤销整板布局。';
+      const { cardId, zoneId } = layoutUndo.plan;
+      setStagedCards((previous) => [
+        { nodeId: cardId, zoneId, revision: result.revision },
+        ...previous,
+      ]);
+      return '已撤销布局，新卡片保留在暂存位置。';
+    });
+  }
+
+  const layoutPreviewOpen = boardArrangementOpen || reflowPlan !== null || groupFormOpen;
   const selectedBounds =
     selectedZone &&
     (resizedBounds ??
-      (groupPreview?.zone.id === selectedZone.id
-        ? { ...selectedZone, ...plus(selectedZone, groupPreview.delta) }
+      (translation?.ids.has(selectedZone.id)
+        ? { ...selectedZone, ...plus(selectedZone, translation.delta) }
         : selectedZone));
   const resizeOverlay =
-    selectedBounds && !drawingZone && !zoneDraft
+    selectedBounds && !drawingZone && !zoneDraft && !layoutPreviewOpen
       ? worldToScreen(selectedBounds, camera)
       : undefined;
   const missingIcons = board.nodes.some((node) => node.kind === 'link' && !node.favicon);
+  const currentLink = linkTitleTarget && board.nodes.find(({ id }) => id === linkTitleTarget.id);
+  const currentFile = fileNameTarget && board.nodes.find(({ id }) => id === fileNameTarget.id);
   const zoneHint = drawingZone
     ? '拖框划定分区 · Esc 取消'
     : movingNode && candidateTitle
@@ -611,11 +988,30 @@ export function Canvas({ board, actions }: CanvasProps) {
         ? `松手移出「${previousTitle}」`
         : '';
 
-  return (
+  const staged = stagedCards.find(
+    ({ nodeId, revision }) =>
+      revision > board.revision ||
+      board.nodes.some((node) => node.id === nodeId && node.zoneId === null),
+  );
+  const stagingZone = staged && board.zones.find(({ id }) => id === staged.zoneId);
+  const reflowBusy = mediaBusy || !!waiting;
+  const overviewScale = camera.zoom < 0.35;
+  const distantScale = camera.zoom < 0.25;
+  useEffect(() => {
+    // Avoid replacing every preview while the wheel repeatedly crosses the overview threshold.
+    const timer = window.setTimeout(
+      () => setSettledOverview(overviewScale),
+      overviewScale && !distantScale ? 220 : 0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [distantScale, overviewScale]);
+  const overview = overviewScale && (distantScale || settledOverview);
+  const surface = (
     <div className="canvas-frame">
       <div
         className="canvas-viewport"
         data-snap={snap}
+        data-overview={overview}
         data-zone-drawing={drawingZone}
         aria-label="画布"
         role="region"
@@ -636,35 +1032,40 @@ export function Canvas({ board, actions }: CanvasProps) {
         onLostPointerCapture={onPointerCancel}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return;
+          if (layoutPreviewOpen && !mediaRunning.current) {
+            setReflowPlan(null);
+            setBoardArrangementOpen(false);
+            setGroupFormOpen(false);
+            return;
+          }
+          if (located) setLocated(null);
           if (drawingZone || zoneDraft) cancelDraw();
           else if (gesture.current?.kind === 'resize-zone') clearGesture();
           else {
             setSelectedZoneId(null);
+            setSelectedGroupId(null);
             setConfirmZoneRemoval(false);
           }
         }}
-        style={{
-          backgroundSize: `${gridSize}px ${gridSize}px`,
-          backgroundPosition: `${camera.offset.x % gridSize}px ${camera.offset.y % gridSize}px`,
-        }}
+        style={
+          {
+            '--canvas-grid': `${gridSize}px ${gridSize}px`,
+            '--canvas-grid-offset': `${camera.offset.x % gridSize}px ${camera.offset.y % gridSize}px`,
+            '--canvas-inverse-zoom': 1 / camera.zoom,
+          } as CSSProperties
+        }
       >
         <div
           className="canvas-world"
+          ref={setWorldElement}
           style={{
             transform: `translate(${camera.offset.x}px, ${camera.offset.y}px) scale(${camera.zoom})`,
           }}
         >
-          {board.zones
-            .map((zone) =>
-              groupPreview?.zone.id === zone.id
-                ? { ...zone, ...plus(zone, groupPreview.delta) }
-                : resizedBounds && resizePreview?.id === zone.id
-                  ? { ...zone, ...resizedBounds }
-                  : zone,
-            )
+          {displayedZones
             .filter(
               (zone) =>
-                zone.id === groupPreview?.zone.id ||
+                (preview?.kind === 'zone' && zone.id === preview.id) ||
                 zone.id === resizePreview?.id ||
                 intersects(zone, world),
             )
@@ -675,26 +1076,32 @@ export function Canvas({ board, actions }: CanvasProps) {
                 role="group"
                 aria-label={zone.title}
                 data-zone-region={zone.id}
-                data-selected-zone={selectedZoneId === zone.id}
+                data-search-highlight={located?.kind === 'zone' && located.id === zone.id}
+                data-selected-zone={!layoutPreviewOpen && selectedZoneId === zone.id}
                 data-drop-target={candidateZone === zone.id}
-                style={{ left: zone.x, top: zone.y, width: zone.width, height: zone.height }}
+                style={
+                  {
+                    left: zone.x,
+                    top: zone.y,
+                    width: zone.width,
+                    height: zone.height,
+                    '--zone-label-width': `${Math.min(240, Math.max(88, zone.width * camera.zoom - 16))}px`,
+                  } as CSSProperties
+                }
               >
                 <button
                   type="button"
                   className="zone-handle"
                   data-zone-handle={zone.id}
+                  title={zone.title}
                   aria-label={`移动分区 ${zone.title}`}
                   onClick={() => {
                     setSelectedZoneId(zone.id);
+                    setSelectedGroupId(null);
                     setConfirmZoneRemoval(false);
                   }}
                   onKeyDown={(event) => {
-                    const step = {
-                      ArrowUp: { x: 0, y: -GRID_SIZE },
-                      ArrowDown: { x: 0, y: GRID_SIZE },
-                      ArrowLeft: { x: -GRID_SIZE, y: 0 },
-                      ArrowRight: { x: GRID_SIZE, y: 0 },
-                    }[event.key];
+                    const step = zoneMoveKeys[event.key];
                     if (!step || waiting || mediaRunning.current || gesture.current) return;
                     event.preventDefault();
                     void commit({ kind: 'zone', id: zone.id, delta: step }, board.revision);
@@ -708,12 +1115,18 @@ export function Canvas({ board, actions }: CanvasProps) {
             const override =
               preview?.kind === 'node' && preview.id === node.id
                 ? preview.position
-                : groupPreview && node.zoneId === groupPreview.zone.id
-                  ? plus(node, groupPreview.delta)
+                : node.zoneId && translation?.ids.has(node.zoneId)
+                  ? plus(node, translation.delta)
                   : undefined;
             const editing = editor?.kind === 'edit' && editor.node.id === node.id;
             const visible = intersects(node, world);
-            if (!editing && !override && !visible) return null;
+            if (
+              !editing &&
+              !visible &&
+              !(override && intersects({ ...node, ...override }, world)) &&
+              !(preview?.kind === 'node' && preview.id === node.id)
+            )
+              return null;
             return (
               <NodeCard
                 key={node.id}
@@ -721,23 +1134,28 @@ export function Canvas({ board, actions }: CanvasProps) {
                 x={override?.x ?? node.x}
                 y={override?.y ?? node.y}
                 direct={!!override || !visible}
-                simple={camera.zoom < 0.35}
+                simple={overview}
+                searchHighlight={located?.kind === node.kind && located.id === node.id}
                 zoneHighlight={
                   prospectiveMembers?.has(node.id)
                     ? 'prospective'
-                    : selectedZoneId !== null &&
+                    : !layoutPreviewOpen &&
+                        selectedZoneId !== null &&
                         node.zoneId === selectedZoneId &&
                         !prospectiveMembers
                       ? 'selected'
                       : undefined
                 }
-                loadMarkdown={actions.loadMarkdown}
+                loadMarkdownPreview={actions.loadMarkdownPreview}
                 editMarkdown={editMarkdown}
                 loadAsset={actions.loadAsset}
+                loadAttachmentPreview={actions.loadAttachmentPreview}
                 revealFile={actions.revealFile}
                 deleteMedia={deleteMedia}
-                exportNode={exportNode}
                 refreshLink={refreshLink}
+                editLinkTitle={setLinkTitleTarget}
+                editFileName={setFileNameTarget}
+                openAttachment={openManagedFile}
                 previewing={previewingId === node.id}
               />
             );
@@ -754,6 +1172,25 @@ export function Canvas({ board, actions }: CanvasProps) {
                 height: drawnBounds.height,
               }}
             />
+          )}
+          <ZoneGroupFrames
+            frames={frames}
+            world={world}
+            selectedId={layoutPreviewOpen ? undefined : selectedGroup?.id}
+            select={selectGroup}
+            move={(group, delta) => {
+              if (!waiting && !mediaRunning.current && !gesture.current) {
+                void commit(
+                  { kind: 'zone-group', id: group.id, zoneIds: group.zoneIds, delta },
+                  board.revision,
+                );
+              }
+            }}
+          />
+          {reflowPlan && (
+            <Suspense fallback={null}>
+              <LocalReflowGhosts plan={reflowPlan} />
+            </Suspense>
           )}
         </div>
         {resizeOverlay && selectedBounds && (
@@ -779,58 +1216,15 @@ export function Canvas({ board, actions }: CanvasProps) {
           </div>
         )}
         {board.nodes.length === 0 && (
-          <p className="canvas-empty">拖入 Markdown 或图片，也可粘贴图片和网址</p>
+          <div className="canvas-empty">
+            <h2>这张画布还没有卡片</h2>
+            <p>拖入 Markdown 或图片，也可粘贴图片和网址</p>
+          </div>
         )}
-      </div>
-
-      <div className="canvas-create">
-        {missingIcons && (
-          <button
-            type="button"
-            disabled={!!waiting || mediaBusy}
-            onClick={() =>
-              void runMedia(async () => {
-                try {
-                  const { queued, missing } = await actions.retryIcons();
-                  return queued
-                    ? `已安排补全 ${queued} 张网页图标，正在后台处理。`
-                    : missing
-                      ? '缺失的网页图标已在处理中。'
-                      : '当前画布没有待补全的网页图标。';
-                } catch {
-                  return '未能安排图标补全，请稍后重试。';
-                }
-              })
-            }
-          >
-            补全图标
-          </button>
-        )}
-        <button
-          type="button"
-          className="note-primary"
-          disabled={!!waiting || mediaBusy}
-          onClick={newMarkdown}
-        >
-          新建便签
-        </button>
       </div>
 
       <div className="canvas-tools" aria-label="缩放控制">
-        <button
-          type="button"
-          disabled={!!waiting || mediaBusy}
-          aria-pressed={drawingZone}
-          onClick={() => {
-            if (drawingZone || zoneDraft) return cancelDraw();
-            setDrawingZone(true);
-            setSelectedZoneId(null);
-            setConfirmZoneRemoval(false);
-            viewport.current?.focus({ preventScroll: true });
-          }}
-        >
-          新建分区
-        </button>
+        {overview && <span className="canvas-view-mode">总览</span>}
         <button
           type="button"
           aria-label="缩小"
@@ -859,21 +1253,6 @@ export function Canvas({ board, actions }: CanvasProps) {
         >
           复位
         </button>
-        <button
-          type="button"
-          aria-pressed={snap}
-          onClick={() => {
-            const next = !snap;
-            setSnap(next);
-            try {
-              localStorage.setItem(snapPreference, next ? '1' : '0');
-            } catch {
-              /* The current tab still works. */
-            }
-          }}
-        >
-          网格对齐
-        </button>
       </div>
       {zoneHint && (
         <output className="zone-hint" aria-live="polite">
@@ -881,7 +1260,16 @@ export function Canvas({ board, actions }: CanvasProps) {
           {drawingZone && prospectiveMembers ? ` · ${prospectiveMembers.size} 张卡片` : ''}
         </output>
       )}
-      {selectedZone && !drawingZone && !zoneDraft && (
+      {selectedGroup && !drawingZone && !zoneDraft && !layoutPreviewOpen && (
+        <div className="zone-selection" role="group" aria-label={`编组设置 ${selectedGroup.title}`}>
+          <strong>{selectedGroup.title}</strong>
+          <span>{selectedGroup.zoneIds.length} 个分区</span>
+          <button type="button" disabled={reflowBusy} onClick={dissolveGroup}>
+            解组
+          </button>
+        </div>
+      )}
+      {selectedZone && !drawingZone && !zoneDraft && !layoutPreviewOpen && (
         <div className="zone-selection" role="group" aria-label={`分区设置 ${selectedZone.title}`}>
           <strong>{selectedZone.title}</strong>
           <span>{resizedBounds ? prospectiveMembers?.size : selectedMembers} 张卡片</span>
@@ -903,6 +1291,13 @@ export function Canvas({ board, actions }: CanvasProps) {
           ) : (
             <>
               <span>拖标题移动 · 拖边或角调大小</span>
+              <button
+                type="button"
+                disabled={!selectedMembers || !!waiting || mediaBusy}
+                onClick={compactSelectedZone}
+              >
+                收紧分区
+              </button>
               <button
                 type="button"
                 className="media-delete"
@@ -973,7 +1368,7 @@ export function Canvas({ board, actions }: CanvasProps) {
       )}
       {!waiting && (mediaBusy || mediaMessage) && (
         <div className="canvas-message" role="status">
-          {mediaBusy ? '正在处理导入或预览…' : mediaMessage}
+          {mediaBusy ? '正在处理画布…' : mediaMessage}
           {!mediaBusy && (
             <button type="button" onClick={() => setMediaMessage('')}>
               关闭提示
@@ -981,10 +1376,175 @@ export function Canvas({ board, actions }: CanvasProps) {
           )}
         </div>
       )}
+      {groupFormOpen ? (
+        <Suspense fallback={null}>
+          <ZoneGroupForm
+            board={board}
+            selectedZoneId={selectedZoneId}
+            busy={reflowBusy}
+            create={createGroup}
+            close={() => setGroupFormOpen(false)}
+          />
+        </Suspense>
+      ) : boardArrangementOpen ? (
+        <Suspense
+          fallback={
+            <p className="local-reflow-panel" role="status">
+              正在加载整板整理…
+            </p>
+          }
+        >
+          <BoardArrangement
+            board={board}
+            busy={reflowBusy}
+            world={worldElement}
+            save={actions.saveArrangement}
+            run={runMedia}
+            frame={frameLayout}
+            label={nodeLabel}
+            close={() => setBoardArrangementOpen(false)}
+            applied={(plan, revision) => setLayoutUndo({ kind: 'board', plan, revision })}
+          />
+        </Suspense>
+      ) : reflowPlan ? (
+        <Suspense fallback={null}>
+          <LocalReflowPreview
+            plan={reflowPlan}
+            stale={reflowPlan.base.revision !== board.revision}
+            busy={reflowBusy}
+            apply={applyReflow}
+            refresh={() => openReflow({ zoneId: reflowPlan.zoneId, nodeId: reflowPlan.cardId })}
+            cancel={() => setReflowPlan(null)}
+          />
+        </Suspense>
+      ) : (
+        (staged || layoutUndo) && (
+          <section className="local-reflow-panel" aria-label="布局操作">
+            {staged && (
+              <>
+                <p>
+                  {stagingZone
+                    ? `「${stagingZone.title}」的新卡片已暂放在分区外。`
+                    : '新卡片已暂放在分区外。'}
+                </p>
+                <div className="local-reflow-actions">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStagedCards((previous) =>
+                        previous.filter(({ nodeId }) => nodeId !== staged.nodeId),
+                      )
+                    }
+                  >
+                    关闭暂存提示
+                  </button>
+                  <button
+                    type="button"
+                    className="note-primary"
+                    disabled={reflowBusy || !stagingZone || staged.revision > board.revision}
+                    onClick={() => openReflow(staged)}
+                  >
+                    预览局部重排
+                  </button>
+                </div>
+              </>
+            )}
+            {layoutUndo && (
+              <button
+                type="button"
+                disabled={reflowBusy || board.revision < layoutUndo.revision}
+                onClick={undoArrangement}
+              >
+                {layoutUndo.kind === 'board' ? '撤销整板布局' : '撤销局部重排'}
+              </button>
+            )}
+          </section>
+        )
+      )}
       {editor && (
-        <NoteEditor board={board} target={editor} actions={actions} close={() => setEditor(null)} />
+        <Suspense fallback={null}>
+          <NoteEditor
+            board={board}
+            target={editor}
+            actions={actions}
+            onCreated={recordStaged}
+            close={() => setEditor(null)}
+          />
+        </Suspense>
+      )}
+      {linkTitleTarget && (
+        <Suspense fallback={null}>
+          <LinkTitleEditor
+            initial={linkTitleTarget}
+            latest={currentLink?.kind === 'link' ? currentLink : undefined}
+            revision={board.revision}
+            save={actions.updateLinkTitle}
+            close={() => setLinkTitleTarget(null)}
+          />
+        </Suspense>
+      )}
+      {fileNameTarget && (
+        <Suspense fallback={null}>
+          <FileNameEditor
+            initial={fileNameTarget}
+            latest={currentFile && currentFile.kind !== 'link' ? currentFile : undefined}
+            revision={board.revision}
+            save={actions.renameManagedFile}
+            close={() => setFileNameTarget(null)}
+          />
+        </Suspense>
+      )}
+      {pendingDrop && (
+        <div className="canvas-message" role="group" aria-label="移动拖入的文件">
+          <span>授权后将 {pendingDrop.handles.length} 个文件移入画布。</span>
+          <button type="button" onClick={() => void confirmDrop()}>
+            移动到画布
+          </button>
+          <button type="button" onClick={() => setPendingDrop(null)}>
+            取消
+          </button>
+        </div>
       )}
     </div>
+  );
+
+  return (
+    <>
+      <header className="desktop-header workspace-header">
+        {boardControls}
+        <CanvasToolbar
+          disabled={!!waiting || mediaBusy}
+          drawingZone={drawingZone}
+          snap={snap}
+          addFiles={(files) => addFiles(files, viewportCenter(), selectedZone?.id)}
+          addLink={(url, title) => addLink(url, viewportCenter(), title, selectedZone?.id)}
+          newMarkdown={newMarkdown}
+          drawZone={startZoneDraft}
+          groupZones={() => {
+            cancelDraw();
+            setReflowPlan(null);
+            setBoardArrangementOpen(false);
+            setGroupFormOpen(true);
+          }}
+          arrangeBoard={() => {
+            setReflowPlan(null);
+            setGroupFormOpen(false);
+            setBoardArrangementOpen(true);
+          }}
+          toggleSnap={toggleSnap}
+          retryIcons={missingIcons ? retryLinkIcons : undefined}
+        >
+          <CanvasSearch
+            boardId={board.boardId}
+            revision={board.revision}
+            search={actions.searchBoard}
+            locate={locateSearchHit}
+          />
+        </CanvasToolbar>
+        {sessionControls}
+      </header>
+      {surface}
+    </>
   );
 }
 
@@ -994,37 +1554,40 @@ const NodeCard = memo(function NodeCard({
   y,
   direct,
   simple,
-  loadMarkdown,
+  loadMarkdownPreview,
   editMarkdown,
   loadAsset,
+  loadAttachmentPreview,
   revealFile,
   deleteMedia,
-  exportNode,
   refreshLink,
+  editLinkTitle,
+  editFileName,
+  openAttachment,
   previewing,
   zoneHighlight,
+  searchHighlight,
 }: {
   node: CanvasNode;
   x: number;
   y: number;
   direct: boolean;
   simple: boolean;
-  loadMarkdown: BoardActions['loadMarkdown'];
+  loadMarkdownPreview: BoardActions['loadMarkdownPreview'];
   editMarkdown: (node: MarkdownNode) => void;
   loadAsset: BoardActions['loadAsset'];
+  loadAttachmentPreview: BoardActions['loadAttachmentPreview'];
   revealFile: BoardActions['revealFile'];
   deleteMedia: (id: string, kind: RemovableMedia) => void;
-  exportNode: (id: string) => void;
   refreshLink: (id: string) => void;
+  editLinkTitle: (node: LinkNode) => void;
+  editFileName: (node: FileNode | ImageNode | MarkdownNode) => void;
+  openAttachment: (id: string) => void;
   previewing: boolean;
   zoneHighlight?: 'prospective' | 'selected';
+  searchHighlight: boolean;
 }) {
-  const label =
-    node.kind === 'file' || (node.kind === 'markdown' && node.name)
-      ? node.name
-      : node.kind === 'link' && node.title
-        ? node.title
-        : nodeLabels[node.kind];
+  const label = nodeLabel(node);
   return (
     <article
       aria-label={label}
@@ -1032,6 +1595,7 @@ const NodeCard = memo(function NodeCard({
       data-node-id={node.id}
       data-zone-id={node.zoneId ?? undefined}
       data-zone-highlight={zoneHighlight}
+      data-search-highlight={searchHighlight}
       data-appearance={node.kind === 'markdown' ? (node.appearance ?? 'paper') : undefined}
       data-direct={direct}
       data-simple={simple}
@@ -1042,15 +1606,25 @@ const NodeCard = memo(function NodeCard({
       }}
     >
       {node.kind === 'markdown' && !simple ? (
-        <MarkdownCard node={node} load={loadMarkdown} edit={editMarkdown} exportNote={exportNode} />
+        <MarkdownCard
+          node={node}
+          load={loadMarkdownPreview}
+          edit={editMarkdown}
+          reveal={revealFile}
+          rename={editFileName}
+          remove={(id) => deleteMedia(id, 'markdown')}
+        />
       ) : node.kind !== 'markdown' && !simple ? (
         <MediaCard
           node={node}
           load={loadAsset}
+          loadPreview={loadAttachmentPreview}
           reveal={revealFile}
           remove={deleteMedia}
-          exportImage={exportNode}
           refresh={refreshLink}
+          editLinkTitle={editLinkTitle}
+          editFileName={editFileName}
+          openAttachment={openAttachment}
           previewing={previewing}
         />
       ) : simple && node.kind === 'link' ? (

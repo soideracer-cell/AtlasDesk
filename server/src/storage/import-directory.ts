@@ -1,5 +1,5 @@
-import { constants, type Stats } from 'node:fs';
-import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { constants, type BigIntStats } from 'node:fs';
+import { lstat, open, readdir, realpath, unlink } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { MAX_IMPORT_ITEMS, type ListImportFilesRequest } from '../mcp/import-request.js';
 import { BoardError } from './board-store.js';
@@ -24,17 +24,35 @@ function isSafePart(part: string) {
   );
 }
 
+type SourceMoveOutcome = 'moved' | 'source-missing' | 'source-changed' | 'source-unavailable';
+
 export type ReadImportFile = (
   path: string,
   maxBytes: number,
-) => Promise<{ name: string; bytes: Buffer }>;
+) => Promise<{
+  name: string;
+  bytes: Buffer;
+  identity: string;
+  removeOriginal: () => Promise<SourceMoveOutcome>;
+}>;
 
 export interface ImportDirectory {
   read: ReadImportFile;
+  runImport: <T>(operation: () => Promise<T>) => Promise<T>;
   list: (request: ListImportFilesRequest) => Promise<{
     entries: { kind: 'directory' | 'file'; path: string; bytes?: number }[];
     nextAfter: string | null;
   }>;
+}
+
+function sameFileVersion(first: BigIntStats, second: BigIntStats) {
+  return (
+    first.dev === second.dev &&
+    first.ino === second.ino &&
+    first.size === second.size &&
+    first.mtimeNs === second.mtimeNs &&
+    first.ctimeNs === second.ctimeNs
+  );
 }
 
 function importError(error: unknown) {
@@ -66,17 +84,17 @@ export async function allowFileImports(
     return parts;
   }
 
-  async function inspect(parts: string[], wantFile = true): Promise<{ path: string; info: Stats }> {
+  async function inspect(parts: string[], wantFile = true) {
     let path = root;
-    let info = await lstat(root);
+    let info = await lstat(root, { bigint: true });
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Unsafe import directory');
     for (const [index, part] of parts.entries()) {
       path = join(path, part);
-      info = await lstat(path);
+      info = await lstat(path, { bigint: true });
       const final = wantFile && index === parts.length - 1;
       if (
         info.isSymbolicLink() ||
-        (final ? !info.isFile() || info.nlink !== 1 : !info.isDirectory())
+        (final ? !info.isFile() || info.nlink !== 1n : !info.isDirectory())
       ) {
         throw new Error('Unsafe import path');
       }
@@ -84,44 +102,60 @@ export async function allowFileImports(
     const physical = await realpath(path);
     if (!isWithin(root, physical) || isWithin(boardDirectory, physical))
       throw new Error('Unsafe import path');
-    return { path, info };
+    return { path, info, physical };
   }
 
   const read: ReadImportFile = async (requested, maxBytes) => {
     const parts = allowedParts(requested);
 
     try {
-      const { path, info } = await inspect(parts);
+      const { path, info, physical } = await inspect(parts);
       const flags =
         process.platform === 'win32'
           ? constants.O_RDONLY
           : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
       const handle = await open(path, flags);
       try {
-        const opened = await handle.stat();
-        const rechecked = (await inspect(parts)).info;
+        const opened = await handle.stat({ bigint: true });
+        const rechecked = await inspect(parts);
         if (
           !opened.isFile() ||
-          opened.nlink !== 1 ||
-          opened.dev !== info.dev ||
-          opened.ino !== info.ino ||
-          opened.dev !== rechecked.dev ||
-          opened.ino !== rechecked.ino
+          opened.nlink !== 1n ||
+          !sameFileVersion(opened, info) ||
+          !sameFileVersion(opened, rechecked.info) ||
+          rechecked.physical !== physical
         )
           throw new Error('File changed during import');
         if (opened.size > maxBytes)
           throw new BoardError('PAYLOAD_TOO_LARGE', 'File or batch exceeds the import byte limit');
-        const bytes = Buffer.alloc(opened.size);
+        const bytes = Buffer.alloc(Number(opened.size));
         let offset = 0;
         while (offset < bytes.length) {
           const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
           if (bytesRead === 0) throw new Error('File changed during import');
           offset += bytesRead;
         }
-        const after = await handle.stat();
-        if (after.size !== opened.size || after.mtimeMs !== opened.mtimeMs)
-          throw new Error('File changed during import');
-        return { name: basename(path), bytes };
+        const after = await handle.stat({ bigint: true });
+        if (!sameFileVersion(after, opened)) throw new Error('File changed during import');
+        return {
+          name: basename(path),
+          bytes,
+          identity: opened.ino === 0n ? physical : `${opened.dev}:${opened.ino}`,
+          async removeOriginal() {
+            try {
+              const current = await inspect(parts);
+              if (current.physical !== physical || !sameFileVersion(opened, current.info))
+                return 'source-changed';
+              const final = await lstat(physical, { bigint: true });
+              if (!final.isFile() || final.nlink !== 1n || !sameFileVersion(opened, final))
+                return 'source-changed';
+              await unlink(physical);
+              return 'moved';
+            } catch (error) {
+              return hasCode(error, 'ENOENT', 'ENOTDIR') ? 'source-missing' : 'source-unavailable';
+            }
+          },
+        };
       } finally {
         await handle.close();
       }
@@ -166,5 +200,17 @@ export async function allowFileImports(
     }
   };
 
-  return { read, list };
+  let imports = Promise.resolve();
+  return {
+    read,
+    list,
+    runImport(operation) {
+      const result = imports.then(operation);
+      imports = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
+    },
+  };
 }

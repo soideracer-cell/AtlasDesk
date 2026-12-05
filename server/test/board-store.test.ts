@@ -60,12 +60,7 @@ describe('board storage', () => {
       expect(await readdir(empty.root)).toEqual([]);
       store = await BoardStore.open(empty.root, { init: true });
       expect(store.read()).toMatchObject({ schemaVersion: 1, revision: 0, nodes: [], zones: [] });
-      expect((await readdir(empty.root)).sort()).toEqual([
-        LOCK_NAME,
-        'assets',
-        'board.json',
-        'notes',
-      ]);
+      expect((await readdir(empty.root)).sort()).toEqual([LOCK_NAME, 'assets', 'board.json']);
       await store.close();
       expect(await readdir(empty.root)).not.toContain(LOCK_NAME);
       await expect(BoardStore.open(empty.root, { init: true })).rejects.toThrow(
@@ -90,6 +85,36 @@ describe('board storage', () => {
     );
     store = await BoardStore.open(folder.root);
     expect(store.read().revision).toBe(0);
+  });
+
+  it('retries a failed legacy Markdown migration without changing or losing the original', async () => {
+    const source = join(folder.root, 'notes', demoNote);
+    const bytes = Buffer.from('\uFEFF# 旧便签\r\n原稿\r\n');
+    await writeFile(source, bytes);
+    const before = await diskBoard();
+    await expect(
+      BoardStore.open(folder.root, {
+        disk: {
+          ...diskOperations,
+          rename: (from, to) =>
+            to === file()
+              ? Promise.reject(new Error('Migration manifest replacement failed'))
+              : diskOperations.rename(from, to),
+        },
+      }),
+    ).rejects.toThrow('Migration manifest replacement failed');
+    expect(await diskBoard()).toEqual(before);
+    expect(await readFile(source)).toEqual(bytes);
+    store = await BoardStore.open(folder.root);
+    const migrated = store.read().nodes[0]!;
+    expect(migrated).toMatchObject(before.nodes[0]);
+    expect(await readFile(await store.managedPath(migrated.id))).toEqual(bytes);
+    expect(await readdir(file('files'))).toHaveLength(before.nodes.length);
+    expect(await readdir(folder.root)).not.toContain('notes');
+    expect(await readFile(join(folder.root, 'legacy-notes', demoNote))).toEqual(bytes);
+    expect(JSON.parse(await readFile(file('board-before-managed-notes.json'), 'utf8'))).toEqual(
+      before,
+    );
   });
 
   it('refuses a stale marker without changing or removing it', async () => {
@@ -132,18 +157,20 @@ describe('board storage', () => {
   it.each(['before backup replacement', 'before primary replacement'])(
     'keeps the published board on a failure %s',
     async (point) => {
-      const before = await readFile(file(), 'utf8');
+      let fail = false;
       store = await BoardStore.open(folder.root, {
         disk: {
           ...diskOperations,
           rename: (source, target) => {
             const failing = point === 'before backup replacement' ? 'board.json.bak' : 'board.json';
-            return basename(target) === failing
+            return fail && basename(target) === failing
               ? Promise.reject(new Error('Injected replacement failure'))
               : diskOperations.rename(source, target);
           },
         },
       });
+      const before = await readFile(file(), 'utf8');
+      fail = true;
       await expect(store.arrange(move)).rejects.toMatchObject({ code: 'STORAGE_UNAVAILABLE' });
       expect(store.read().revision).toBe(0);
       expect(await readFile(file(), 'utf8')).toBe(before);
@@ -156,15 +183,17 @@ describe('board storage', () => {
 
   it('freezes writes after a primary directory-sync failure and reloads the on-disk revision', async () => {
     let syncCount = 0;
+    let fail = false;
     store = await BoardStore.open(folder.root, {
       disk: {
         ...diskOperations,
         syncDirectory: async () => {
-          if (++syncCount === 2)
+          if (fail && ++syncCount === 2)
             throw new Error('Injected sync failure after main file was replaced');
         },
       },
     });
+    fail = true;
     await expect(store.arrange(move)).rejects.toMatchObject({ code: 'COMMIT_UNCERTAIN' });
     expect(store.ready).toBe(false);
     expect(store.read().revision).toBe(1);
@@ -180,37 +209,111 @@ describe('board storage', () => {
   it.each(['flushing the new note', 'replacing the primary board'])(
     'preserves the live Markdown reference after failure while %s',
     async (point) => {
+      let fail = false;
       const original = await readFile(join(folder.root, 'notes', demoNote), 'utf8');
-      const before = await readFile(file(), 'utf8');
       store = await BoardStore.open(folder.root, {
         disk: {
           rename: (source, target) => {
-            if (point === 'replacing the primary board' && basename(target) === 'board.json') {
+            if (
+              fail &&
+              point === 'replacing the primary board' &&
+              basename(target) === 'board.json'
+            ) {
               return Promise.reject(new Error('Injected primary replacement failure'));
             }
             return diskOperations.rename(source, target);
           },
           syncDirectory: (directory) => {
-            if (point === 'flushing the new note' && basename(directory) === 'notes') {
+            if (fail && point === 'flushing the new note' && basename(directory) === demoNodeId) {
               return Promise.reject(new Error('Injected note publication failure'));
             }
             return diskOperations.syncDirectory(directory);
           },
         },
       });
+      const before = await readFile(file(), 'utf8');
+      const managedPath = await store.managedPath(demoNodeId);
+      fail = true;
       await expect(
         store.updateMarkdown(demoNodeId, { expectedRevision: 0, markdown: '未提交稿件' }),
       ).rejects.toMatchObject({ code: 'STORAGE_UNAVAILABLE' });
       expect(await readFile(file(), 'utf8')).toBe(before);
       expect(await store.readMarkdown(demoNodeId)).toMatchObject({ markdown: original });
-      const versions = await readdir(join(folder.root, 'notes'));
-      expect(versions.filter((entry) => entry.endsWith('.md'))).toHaveLength(3);
+      expect(await readFile(managedPath, 'utf8')).toBe(original);
+      expect(await readdir(join(folder.root, 'files', demoNodeId))).toEqual([
+        basename(managedPath),
+      ]);
+      expect(await readdir(join(folder.root, 'file-operations'))).toEqual([]);
+      expect(await readdir(folder.root)).not.toContain('notes');
       await store.close();
       store = await BoardStore.open(folder.root);
       expect(store.read().revision).toBe(0);
       expect(await store.readMarkdown(demoNodeId)).toMatchObject({ markdown: original });
     },
   );
+
+  it('keeps the managed Markdown file when the deletion manifest cannot be saved', async () => {
+    let failCommit = false;
+    store = await BoardStore.open(folder.root, {
+      disk: {
+        ...diskOperations,
+        rename: (from, to) => {
+          if (failCommit && basename(to) === 'board.json')
+            return Promise.reject(new Error('Injected deletion manifest failure'));
+          return diskOperations.rename(from, to);
+        },
+      },
+    });
+    const id = randomUUID();
+    const name = '待删除.md';
+    const markdown = '# 仍应保留';
+    const managed = join(folder.root, 'files', id, name);
+    const { revision } = await store.createManagedMarkdown({
+      id,
+      name,
+      markdown,
+      x: 0,
+      y: 0,
+      expectedRevision: 0,
+    });
+    failCommit = true;
+    await expect(store.deleteNode(id, revision)).rejects.toMatchObject({
+      code: 'STORAGE_UNAVAILABLE',
+    });
+    expect(await readFile(managed, 'utf8')).toBe(markdown);
+    expect(store.read().nodes.some((node) => node.id === id)).toBe(true);
+
+    await store.close();
+    store = await BoardStore.open(folder.root);
+    await expect(store.deleteNode(id, revision)).resolves.toMatchObject({ changed: true });
+    await expect(readFile(managed)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps the committed Markdown after a restart with an unfinished edit journal', async () => {
+    let rootSyncs = 0;
+    let interrupt = false;
+    store = await BoardStore.open(folder.root, {
+      disk: {
+        ...diskOperations,
+        syncDirectory: (directory) => {
+          if (interrupt && directory === folder.root && ++rootSyncs === 2)
+            return Promise.reject(new Error('Interrupted after publishing the edited board'));
+          return diskOperations.syncDirectory(directory);
+        },
+      },
+    });
+    const markdown = '# 已写入的便签';
+    interrupt = true;
+    await expect(
+      store.updateMarkdown(demoNodeId, { expectedRevision: 0, markdown }),
+    ).rejects.toMatchObject({ code: 'COMMIT_UNCERTAIN' });
+    expect(await readdir(file('file-operations'))).toHaveLength(2);
+    await store.close();
+    store = await BoardStore.open(folder.root);
+    expect(store.read().revision).toBe(1);
+    expect(await store.readMarkdown(demoNodeId)).toMatchObject({ markdown });
+    expect(await readdir(file('file-operations'))).toEqual([]);
+  });
 
   it('reads from the captured immutable note version when an edit commits concurrently', async () => {
     store = await BoardStore.open(folder.root);
@@ -246,7 +349,9 @@ describe('board storage', () => {
       try {
         expect(restored.read().revision).toBe(0);
         expect(restored.read().nodes[0]).toMatchObject({ x: 160, y: 140 });
-        expect(await readFile(join(copy.root, 'notes', demoNote), 'utf8')).toContain('AtlasDesk');
+        expect(await readFile(await restored.managedPath(demoNodeId), 'utf8')).toContain(
+          'AtlasDesk',
+        );
       } finally {
         await restored.close();
       }
@@ -291,8 +396,8 @@ describe('board storage', () => {
     'keeps the original board when Windows denies replacing an open file',
     async () => {
       const path = file();
-      const before = await readFile(path, 'utf8');
       store = await BoardStore.open(folder.root);
+      const before = await readFile(path, 'utf8');
       const lock = spawn(
         'powershell.exe',
         [

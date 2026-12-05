@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import {
   Axis,
+  CreationResult,
   FileName,
   Id,
   MarkdownNode,
-  MutationResult,
   NoteAppearance,
   Revision,
 } from './board.js';
@@ -30,14 +30,22 @@ export const CreateMarkdownRequest = UpdateMarkdownRequest.extend({
   id: Id,
   x: Axis,
   y: Axis,
+  zoneId: Id.optional(),
+  stageIfFull: z.literal(true).optional(),
   name: FileName.refine((name) => /\.(?:md|markdown)$/i.test(name)).optional(),
 });
 export type CreateMarkdownRequest = z.infer<typeof CreateMarkdownRequest>;
 
 export const MarkdownContent = z.strictObject({ contentId: Id, markdown: MarkdownText });
 export type MarkdownContent = z.infer<typeof MarkdownContent>;
+export const MarkdownCardPreview = z.strictObject({
+  contentId: Id,
+  title: MarkdownText.nullable(),
+  excerpt: MarkdownText,
+});
+export type MarkdownCardPreview = z.infer<typeof MarkdownCardPreview>;
 
-export const MarkdownMutationResult = MutationResult.extend({ node: MarkdownNode });
+export const MarkdownMutationResult = CreationResult.extend({ node: MarkdownNode });
 export const ExportResult = z.strictObject({ name: z.string().min(1) });
 
 export function markdownFileName(node: Pick<MarkdownNode, 'id' | 'name'>) {

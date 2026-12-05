@@ -7,6 +7,7 @@ Close the console window or press Ctrl+C to stop AtlasDesk. If startup fails,
 the launcher shows a dialog and writes a summary to startup.log where possible.
 
 The Node.js runtime and production dependencies are included.
+Read the versioned RELEASE_v*.md file for changes and data upgrade steps.
 
 With portable.flag, AtlasDesk creates an AtlasDesk-Data folder next to the app
 folder. Board contains your board and attachments, and Inbox holds files for
@@ -17,6 +18,14 @@ AtlasDesk opens a new board without using another board's card capacity.
 
 Without portable.flag, the default locations are %LOCALAPPDATA%\AtlasDesk\Board
 and %LOCALAPPDATA%\AtlasDesk\Inbox.
+
+Drop a file onto the canvas in a browser with local file access. Confirm the
+browser's permission request when prompted. The original is removed after
+AtlasDesk saves the managed file. Open and Folder both use that same file.
+For a portable tool, put external-tools.json in AtlasDesk-Data (or
+%LOCALAPPDATA%\AtlasDesk for the standard package). Set each extension's
+executable path and args as in this example:
+{"docx":{"executable":"Tools/Writer/swriter.exe","args":["{file}"]}}
 
 After selecting the intended board, choose Connect Agent to copy instructions or
 the stdio MCP configuration for the current board. After moving the app, use

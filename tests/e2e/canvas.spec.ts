@@ -1,7 +1,7 @@
 import { copyFile, cp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from '@playwright/test';
-import { demoNodeId, demoNote, temporaryBoard } from '../fixtures/temporary-board.js';
+import { demoNodeId, temporaryBoard } from '../fixtures/temporary-board.js';
 import { clearTestLock, connect, startBoard, test } from './board-fixture.js';
 
 test('draws a zone around cards, resizes its edges, highlights membership and removes only the zone', async ({
@@ -19,6 +19,7 @@ test('draws a zone around cards, resizes its edges, highlights membership and re
     await page.mouse.down();
     await page.mouse.move(toX, toY, { steps: 6 });
   }
+  await page.getByRole('button', { name: '整理', exact: true }).click();
   await page.getByRole('button', { name: '新建分区' }).click();
   await expect(page.getByText('拖框划定分区', { exact: false })).toBeVisible();
   await drag(canvas.x + 550, canvas.y + 432, canvas.x + 125, canvas.y + 90);
@@ -75,10 +76,10 @@ test('pans, anchors zoom, saves one scaled drag, and reopens after a process cra
   fixtureBoard,
 }) => {
   const { app, root } = fixtureBoard;
-  const notePath = join(root, 'notes', demoNote);
+  const notePath = join(root, 'files', demoNodeId, '便签-123e4567.md');
   const markdown = await readFile(notePath, 'utf8');
   const viewport = page.getByRole('region', { name: '画布' });
-  const node = page.getByRole('article', { name: 'Markdown 便签' });
+  const node = page.locator(`[data-node-id="${demoNodeId}"]`);
 
   await page.goto(app.origin);
   await connect(page, app.token);
@@ -147,7 +148,7 @@ test('retains a conflicting drag and retries only when requested', async ({
   const { origin, token } = fixtureBoard.app;
   await page.goto(origin);
   await connect(page, token);
-  const node = page.getByRole('article', { name: 'Markdown 便签' });
+  const node = page.locator(`[data-node-id="${demoNodeId}"]`);
   const box = (await node.boundingBox())!;
   await page.mouse.move(box.x + 25, box.y + 25);
   await page.mouse.down();

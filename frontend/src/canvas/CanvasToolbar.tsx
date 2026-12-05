@@ -1,0 +1,187 @@
+import { MAX_LINK_TITLE_LENGTH, parseCardUrl } from '@atlasdesk/shared';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { usePopupDismissal } from '../workspace/use-popup-dismissal.js';
+
+export function CanvasToolbar({
+  children,
+  disabled,
+  drawingZone,
+  snap,
+  addFiles,
+  addLink,
+  newMarkdown,
+  drawZone,
+  groupZones,
+  arrangeBoard,
+  toggleSnap,
+  retryIcons,
+}: {
+  children: ReactNode;
+  disabled: boolean;
+  drawingZone: boolean;
+  snap: boolean;
+  addFiles: (files: File[]) => void;
+  addLink: (url: string, title?: string) => void;
+  newMarkdown: () => void;
+  drawZone: () => void;
+  groupZones: () => void;
+  arrangeBoard: () => void;
+  toggleSnap: () => void;
+  retryIcons?: () => void;
+}) {
+  const [menu, setMenu] = useState<'import' | 'link' | 'organize' | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const anchor = usePopupDismissal(menu !== null, () => setMenu(null));
+  const importOpen = menu === 'import' || menu === 'link';
+
+  function submitLink(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled) return;
+    const data = new FormData(event.currentTarget);
+    const url = parseCardUrl(String(data.get('url') ?? '').trim());
+    if (!url) {
+      const field = event.currentTarget.querySelector<HTMLInputElement>('input[name="url"]');
+      field?.setCustomValidity('请输入有效的 HTTP 或 HTTPS 网址。');
+      field?.reportValidity();
+      return;
+    }
+    setMenu(null);
+    addLink(url, String(data.get('title') ?? '').trim() || undefined);
+  }
+
+  return (
+    <div className="workspace-toolbar" role="group" aria-label="画布工具栏">
+      {children}
+      <div className="workspace-action" ref={importOpen ? anchor : undefined}>
+        <button
+          type="button"
+          className="workspace-primary"
+          aria-expanded={importOpen}
+          onClick={() => setMenu(importOpen ? null : 'import')}
+          disabled={disabled}
+        >
+          <span aria-hidden="true">＋</span> 导入
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = '';
+            if (files.length) addFiles(files);
+          }}
+        />
+        {menu === 'import' && (
+          <div className="workspace-popup workspace-menu" role="group" aria-label="导入选项">
+            <button
+              type="button"
+              onClick={() => {
+                setMenu(null);
+                picker.current?.click();
+              }}
+            >
+              导入文件
+            </button>
+            <button type="button" onClick={() => setMenu('link')}>
+              添加网址
+            </button>
+            {retryIcons && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(null);
+                  retryIcons();
+                }}
+              >
+                补全图标
+              </button>
+            )}
+          </div>
+        )}
+        {menu === 'link' && (
+          <form className="workspace-popup workspace-form" onSubmit={submitLink}>
+            <label>
+              网址
+              <input
+                name="url"
+                type="url"
+                placeholder="https://"
+                maxLength={2048}
+                required
+                autoFocus
+                onInput={(event) => event.currentTarget.setCustomValidity('')}
+              />
+            </label>
+            <label>
+              自定义标题 <span>可选</span>
+              <input name="title" maxLength={MAX_LINK_TITLE_LENGTH} />
+            </label>
+            <button type="submit" className="workspace-primary" disabled={disabled}>
+              添加网址
+            </button>
+          </form>
+        )}
+      </div>
+      <div className="workspace-action" ref={menu === 'organize' ? anchor : undefined}>
+        <button
+          type="button"
+          aria-expanded={menu === 'organize'}
+          onClick={() => setMenu(menu === 'organize' ? null : 'organize')}
+        >
+          整理 <span className="workspace-chevron" aria-hidden="true" />
+        </button>
+        {menu === 'organize' && (
+          <div className="workspace-popup workspace-menu" role="group" aria-label="整理选项">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                setMenu(null);
+                arrangeBoard();
+              }}
+            >
+              整板整理
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                setMenu(null);
+                groupZones();
+              }}
+            >
+              分区编组
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={drawingZone}
+              onClick={() => {
+                setMenu(null);
+                drawZone();
+              }}
+            >
+              新建分区
+            </button>
+            <button
+              type="button"
+              aria-pressed={snap}
+              onClick={() => {
+                toggleSnap();
+                setMenu(null);
+              }}
+            >
+              网格对齐
+              {snap && <span aria-hidden="true">✓</span>}
+            </button>
+          </div>
+        )}
+      </div>
+      <button type="button" disabled={disabled} onClick={newMarkdown}>
+        新建便签
+      </button>
+    </div>
+  );
+}

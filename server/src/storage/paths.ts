@@ -18,16 +18,17 @@ async function checkedPath(
 ) {
   const name = relative(root, target);
   if (!insideRoot(name)) throw new Error('Path is outside the data directory.');
-  const info = await lstat(target).catch((error: unknown) => {
+  const info = await lstat(target, { bigint: true }).catch((error: unknown) => {
     if (allowMissing && hasCode(error, 'ENOENT')) return undefined;
     throw error;
   });
-  if (!info) return target;
-  const correctType = kind === 'directory' ? info.isDirectory() : info.isFile() && info.nlink === 1;
+  if (!info) return;
+  const correctType =
+    kind === 'directory' ? info.isDirectory() : info.isFile() && info.nlink === 1n;
   if (info.isSymbolicLink() || !correctType) throw new Error(`Unsafe ${kind}: ${name}`);
   const resolved = relative(root, await realpath(target));
   if (!insideRoot(resolved)) throw new Error(`Path is outside the data directory: ${name}`);
-  return target;
+  return info;
 }
 
 function insideRoot(path: string) {
@@ -64,12 +65,23 @@ export async function privateDataDirectory(directory: string, publicRoots: reado
   return target;
 }
 
-export function checkedDirectory(root: string, name: string) {
+export async function checkedDirectory(root: string, name: string) {
   if (!/^[a-z0-9-]+$/.test(name)) throw new Error('Invalid storage directory name.');
-  return checkedPath(root, join(root, name), 'directory');
+  const target = join(root, name);
+  await checkedPath(root, target, 'directory');
+  return target;
 }
 
 export function checkedFile(root: string, parent: string, name: string, allowMissing = false) {
   if (!/^[a-z0-9-]+(?:\.[a-z0-9]+)+$/.test(name)) throw new Error('Invalid storage filename.');
-  return checkedPath(root, join(parent, name), 'file', allowMissing);
+  return checkedFilePath(root, join(parent, name), allowMissing);
+}
+
+export async function checkedFilePath(root: string, path: string, allowMissing = false) {
+  await checkedPath(root, path, 'file', allowMissing);
+  return path;
+}
+
+export async function checkedFileInfo(root: string, path: string) {
+  return (await checkedPath(root, path, 'file'))!;
 }

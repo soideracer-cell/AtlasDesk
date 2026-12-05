@@ -9,5 +9,7 @@ test-results/
 .env.*
 !.env.example
 /data/
+/AtlasDesk-Data/
+/Inbox/
 /releases/
 .atlasdesk.lock/

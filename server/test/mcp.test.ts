@@ -11,6 +11,7 @@ import { LinkPreview } from '../src/media/link-preview.js';
 import { schedulePreviews } from '../src/media/preview-queue.js';
 import { RasterSlots } from '../src/media/raster.js';
 import { createBoardMcp } from '../src/mcp/tools.js';
+import { diskOperations } from '../src/storage/atomic-write.js';
 import { BoardStore } from '../src/storage/board-store.js';
 import { allowFileImports, type ImportDirectory } from '../src/storage/import-directory.js';
 import { callMcp } from './mcp-client.js';
@@ -152,6 +153,7 @@ it('exposes the MCP tools, limits snapshot data and removes Agent HTTP access', 
 
 it('commits all zone and node changes once, handles a no-op and checks final zone references', async () => {
   const before = await snapshot();
+  const rawBefore = store.read();
   expect((await arrange(batch)).data).toEqual({ revision: 1, changed: true });
   const current = await snapshot();
   expect(current.board).toMatchObject({
@@ -165,7 +167,7 @@ it('commits all zone and node changes once, handles a no-op and checks final zon
   expect(current.markdownSummaries).toEqual(before.markdownSummaries);
   const cached = await app.inject({ url: boardUrl, headers: ui });
   const backup = join(folder.root, 'board.json.bak');
-  expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual(before.board);
+  expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual(rawBefore);
   expect((await arrange({ ...batch, expectedRevision: 1 })).data).toEqual({
     revision: 1,
     changed: false,
@@ -179,10 +181,8 @@ it('commits all zone and node changes once, handles a no-op and checks final zon
     (await app.inject({ url: boardUrl, headers: { ...ui, 'if-none-match': cached.headers.etag } }))
       .statusCode,
   ).toBe(304);
-  expect(JSON.parse(await readFile(join(folder.root, 'board.json'), 'utf8'))).toEqual(
-    current.board,
-  );
-  expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual(before.board);
+  expect(JSON.parse(await readFile(join(folder.root, 'board.json'), 'utf8'))).toEqual(store.read());
+  expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual(rawBefore);
 
   const updated = await arrange({
     expectedRevision: 1,
@@ -213,7 +213,7 @@ it('serializes a competing UI edit and MCP arrangement and publishes only the wi
     expect(state.markdownSummaries[0]?.text).toBe('浏览器更新');
   }
   expect(state.board.revision).toBe(1);
-  expect(JSON.parse(await readFile(join(folder.root, 'board.json'), 'utf8'))).toEqual(state.board);
+  expect(JSON.parse(await readFile(join(folder.root, 'board.json'), 'utf8'))).toEqual(store.read());
 });
 
 it('keeps the captured Markdown revision during an overlapping edit and rejects unreadable content', async () => {
@@ -226,11 +226,11 @@ it('keeps the captured Markdown revision during an overlapping edit and rejects 
   expect(after.markdownSummaries[0]?.text).toBe('新版内容');
   const saved = after.board.nodes[0];
   if (saved?.kind !== 'markdown') throw new Error('Expected Markdown node');
-  await writeFile(join(folder.root, 'notes', `${saved.contentId}.md`), Buffer.from([0xff]));
+  await writeFile(join(folder.root, 'files', saved.id, saved.name!), Buffer.from([0xff]));
   expect((await callMcp(client, 'snapshot')).error).toMatchObject({ code: 'STORAGE_UNAVAILABLE' });
 });
 
-it('copies a nested file and webpage atomically, serves an authenticated attachment and rejects a stale import', async () => {
+it('moves a nested file while saving a webpage, serves the attachment and rejects a stale import', async () => {
   await mkdir(join(imports.root, '资料'));
   const bytes = Buffer.from('<title>attachment only</title>');
   await writeFile(join(imports.root, '资料', '归档.html'), bytes);
@@ -252,10 +252,16 @@ it('copies a nested file and webpage atomically, serves an authenticated attachm
   });
   const state = await snapshot();
   const file = state.board.nodes.find((node) => node.kind === 'file');
-  if (!file) throw new Error('Expected file node');
+  if (file?.kind !== 'file') throw new Error('Expected file node');
+  expect(result.data).toMatchObject({
+    fileMoves: [{ path: '资料/归档.html', nodeId: file.id, outcome: 'moved' }],
+  });
+  await expect(readFile(join(imports.root, '资料', '归档.html'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
   expect(JSON.stringify(state)).not.toContain('资料/');
   expect(JSON.stringify(state)).not.toContain('attachment only');
-  expect(await readFile(join(folder.root, 'assets', `${file.asset.id}.bin`))).toEqual(bytes);
+  expect(await readFile(join(folder.root, 'files', file.id, file.name))).toEqual(bytes);
   const url = `/api/v1/assets/${file.asset.id}`;
   expect((await app.inject({ url, headers: legacy })).statusCode).toBe(401);
   const downloaded = await app.inject({ url, headers: ui });
@@ -278,18 +284,21 @@ it('copies a nested file and webpage atomically, serves an authenticated attachm
         headers: ui,
       })
     ).statusCode,
-  ).toBe(404);
+  ).toBe(204);
   const revealed = await app.inject({ method: 'POST', url: revealUrl, headers: ui });
   expect(revealed.statusCode).toBe(204);
   expect(revealed.body).toBe('');
-  expect(revealFile).toHaveBeenCalledExactlyOnceWith(
-    join(folder.root, 'assets', `${file.asset.id}.bin`),
-  );
+  const managed = join(folder.root, 'files', file.id, '归档.html');
+  expect(revealFile).toHaveBeenLastCalledWith(managed);
+  expect(revealFile).toHaveBeenCalledTimes(2);
+  expect(await readFile(managed)).toEqual(bytes);
+  const current = await snapshot();
+  expect(current.board.revision).toBe(1);
   expect((await callMcp(client, 'import_items', request)).error).toMatchObject({
     code: 'REVISION_CONFLICT',
-    currentRevision: 1,
+    currentRevision: current.board.revision,
   });
-  expect(await snapshot()).toEqual(state);
+  expect(await snapshot()).toEqual(current);
 });
 
 it('rejects missing, unsafe, linked or oversized files and publishes none of the batch', async () => {
@@ -328,6 +337,7 @@ it('rejects missing, unsafe, linked or oversized files and publishes none of the
   expect((await snapshot()).board.revision).toBe(0);
   expect(await readFile(outside)).toEqual(dataBefore);
   expect(await readdir(join(folder.root, 'assets'))).toEqual(assetsBefore);
+  expect(await readFile(source, 'utf8')).toBe('valid input before a failing item');
 });
 
 it('imports editable Markdown and raster images with filenames, and exposes typed content for grouping', async () => {
@@ -356,8 +366,16 @@ it('imports editable Markdown and raster images with filenames, and exposes type
     nodeId: note.id,
     text: '展示审阅 请检查展板颜色。',
   });
-  expect(await readFile(join(folder.root, 'notes', `${note.contentId}.md`), 'utf8')).toBe(markdown);
-  expect(await readFile(join(imports.root, '展板图片.png'))).toEqual(fixturePng);
+  expect(await readFile(join(folder.root, 'files', note.id, note.name!), 'utf8')).toBe(markdown);
+  expect(await readdir(imports.root)).toEqual([]);
+  expect(await readdir(folder.root)).not.toContain('notes');
+  expect(store.read().schemaVersion).toBe(9);
+  expect(current.board.schemaVersion).toBe(1);
+  expect(image.originalAsset).toBeUndefined();
+  expect(await readFile(join(folder.root, 'files', image.id, image.name!))).toEqual(fixturePng);
+  expect(await readFile(join(folder.root, 'files', attachment.id, attachment.name), 'utf8')).toBe(
+    'other data',
+  );
   expect((await callMcp(client, 'read_markdown', { nodeId: note.id })).data).toEqual({
     nodeId: note.id,
     name: note.name,
@@ -388,29 +406,206 @@ it('imports editable Markdown and raster images with filenames, and exposes type
   });
 });
 
-it('rejects invalid UTF-8 and corrupt images without committing earlier notes in the batch', async () => {
+it('rejects invalid UTF-8 without committing earlier notes in the batch', async () => {
   await writeFile(join(imports.root, 'valid.md'), 'valid');
   await writeFile(join(imports.root, 'invalid.md'), Buffer.from([255]));
-  await writeFile(join(imports.root, 'invalid.png'), 'invalid');
   const before = await snapshot();
-  const savedNotes = await readdir(join(folder.root, 'notes'));
+  const savedNotes = await readdir(join(folder.root, 'files'));
   const savedAssets = await readdir(join(folder.root, 'assets'));
-  for (const [path, code] of [
-    ['invalid.md', 'VALIDATION_ERROR'],
-    ['invalid.png', 'UNSUPPORTED_MEDIA'],
-  ]) {
-    const result = await callMcp(client, 'import_items', {
-      expectedRevision: before.board.revision,
-      items: [
-        { kind: 'file', path: 'valid.md' },
-        { kind: 'file', path },
-      ],
-    });
-    expect(result.error).toMatchObject({ code, message: expect.stringContaining('Item 2:') });
-  }
+  const result = await callMcp(client, 'import_items', {
+    expectedRevision: before.board.revision,
+    items: [
+      { kind: 'file', path: 'valid.md' },
+      { kind: 'file', path: 'invalid.md' },
+    ],
+  });
+  expect(result.error).toMatchObject({
+    code: 'VALIDATION_ERROR',
+    message: expect.stringContaining('Item 2:'),
+  });
   expect(await snapshot()).toEqual(before);
-  expect(await readdir(join(folder.root, 'notes'))).toEqual(savedNotes);
+  expect(await readdir(join(folder.root, 'files'))).toEqual(savedNotes);
   expect(await readdir(join(folder.root, 'assets'))).toEqual(savedAssets);
+  expect(await readFile(join(imports.root, 'valid.md'), 'utf8')).toBe('valid');
+  expect(await readFile(join(imports.root, 'invalid.md'))).toEqual(Buffer.from([255]));
+});
+
+it.each(['source-changed', 'source-unavailable'] as const)(
+  'keeps the successfully imported card and reports an original it could not remove: %s',
+  async (outcome) => {
+    const name = '验收原件.txt';
+    const path = join(imports.root, name);
+    const original = '保存前的原稿';
+    const later = '导入过程中更新的文件';
+    await writeFile(path, original);
+    const directory = await allowFileImports(imports.root, folder.root);
+    const guarded = await testClient({
+      ...directory,
+      async read(requested, remaining) {
+        const source = await directory.read(requested, remaining);
+        return {
+          ...source,
+          async removeOriginal() {
+            const persisted = JSON.parse(await readFile(join(folder.root, 'board.json'), 'utf8'));
+            const node = persisted.nodes.at(-1);
+            expect(persisted.revision).toBe(1);
+            expect(node).toMatchObject({ name, managed: expect.anything() });
+            expect(await readFile(join(folder.root, 'files', node.id, node.name), 'utf8')).toBe(
+              original,
+            );
+            if (outcome === 'source-unavailable') return outcome;
+            await writeFile(path, later);
+            return source.removeOriginal();
+          },
+        };
+      },
+    });
+    const imported = await callMcp(guarded, 'import_items', {
+      expectedRevision: 0,
+      items: [{ kind: 'file', path: name }],
+    });
+    expect(imported.error).toBeUndefined();
+    expect(imported.data).toMatchObject({
+      revision: 1,
+      nodes: [{ name }],
+      fileMoves: [{ path: name, nodeId: expect.any(String), outcome }],
+    });
+    expect(await readFile(path, 'utf8')).toBe(outcome === 'source-changed' ? later : original);
+    await expect(
+      callMcp(guarded, 'import_items', {
+        expectedRevision: 0,
+        items: [{ kind: 'file', path: name }],
+      }),
+    ).resolves.toMatchObject({ error: { code: 'REVISION_CONFLICT' } });
+    expect((await snapshot()).board.revision).toBe(1);
+  },
+);
+
+it('rejects a repeated file in the same batch before writing or removing any files', async () => {
+  const name = '不能重复.md';
+  await writeFile(join(imports.root, name), '# 一个原件');
+  const before = await snapshot();
+  const result = await callMcp(client, 'import_items', {
+    expectedRevision: before.board.revision,
+    items: [
+      { kind: 'file', path: name },
+      { kind: 'file', path: name },
+    ],
+  });
+  expect(result.error).toMatchObject({
+    code: 'VALIDATION_ERROR',
+    message: expect.stringContaining('Item 2:'),
+  });
+  expect(await snapshot()).toEqual(before);
+  expect(await readFile(join(imports.root, name), 'utf8')).toBe('# 一个原件');
+});
+
+it.each(['replace', 'sync'] as const)(
+  'keeps Inbox originals if the board cannot confirm a commit at %s',
+  async (failure) => {
+    const data = await temporaryBoard(false);
+    const name = '故障测试.md';
+    const contents = '# 应保留的原文';
+    await writeFile(join(imports.root, name), contents);
+    const manifest = join(data.root, 'board.json');
+    let editing = false;
+    let mainReplaced = false;
+    let main: BoardStore | undefined;
+    try {
+      main = await BoardStore.open(data.root, {
+        init: true,
+        disk: {
+          ...diskOperations,
+          async rename(from, to) {
+            if (editing && to === manifest && failure === 'replace')
+              throw new Error('Import board write failed');
+            await diskOperations.rename(from, to);
+            if (editing && to === manifest) mainReplaced = true;
+          },
+          async syncDirectory(directory) {
+            if (mainReplaced && directory === data.root && failure === 'sync')
+              throw new Error('Import board sync failed');
+            await diskOperations.syncDirectory(directory);
+          },
+        },
+      });
+      const directory = await allowFileImports(imports.root, data.root);
+      editing = true;
+      await expect(
+        main.importItems(
+          { expectedRevision: 0, items: [{ kind: 'file', path: name }] },
+          directory.read,
+        ),
+      ).rejects.toMatchObject({
+        code: failure === 'replace' ? 'STORAGE_UNAVAILABLE' : 'COMMIT_UNCERTAIN',
+      });
+      expect(await readFile(join(imports.root, name), 'utf8')).toBe(contents);
+      await main.close();
+      main = await BoardStore.open(data.root);
+      if (failure === 'sync') {
+        const node = main.read().nodes[0]!;
+        expect(await readFile(await main.managedPath(node.id), 'utf8')).toBe(contents);
+      } else {
+        expect(main.read().nodes).toEqual([]);
+        expect(await readdir(join(data.root, 'files'))).toEqual([]);
+      }
+    } finally {
+      await main?.close();
+      await data.dispose();
+    }
+  },
+);
+
+it('preserves a named import as an attachment when a safe thumbnail cannot be produced', async () => {
+  const path = '损坏图片.png';
+  const bytes = fixturePng.subarray(0, 25);
+  await writeFile(join(imports.root, path), bytes);
+  const imported = await callMcp(client, 'import_items', {
+    expectedRevision: 0,
+    items: [{ kind: 'file', path }],
+  });
+  expect(imported.data).toMatchObject({
+    revision: 1,
+    nodes: [{ kind: 'file', name: path, bytes: bytes.length }],
+  });
+  const node = (await snapshot()).board.nodes.find((entry) => entry.kind === 'file');
+  if (!node) throw new Error('Expected a raw attachment');
+  const content = await app.inject({ url: `/api/v1/assets/${node.asset.id}`, headers: ui });
+  expect(content.headers['content-disposition']).toBe('attachment');
+  expect(content.rawPayload).toEqual(bytes);
+});
+
+it('moves a PDF larger than the ordinary attachment limit', async () => {
+  const name = '大文件.pdf';
+  const source = join(imports.root, name);
+  const size = MAX_ATTACHMENT_BYTES + 1;
+  const original = await open(source, 'wx');
+  try {
+    await original.write('%PDF-1.7');
+    await original.truncate(size);
+  } finally {
+    await original.close();
+  }
+  const result = await callMcp(client, 'import_items', {
+    expectedRevision: 0,
+    items: [{ kind: 'file', path: name }],
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.data).toMatchObject({
+    nodes: [{ kind: 'file', name, bytes: size }],
+    fileMoves: [{ path: name, outcome: 'moved' }],
+  });
+  const node = store.read().nodes.at(-1)!;
+  const managed = await open(await store.managedPath(node.id), 'r');
+  try {
+    const header = Buffer.alloc(8);
+    await managed.read(header);
+    expect(header.toString()).toBe('%PDF-1.7');
+    expect((await managed.stat()).size).toBe(size);
+  } finally {
+    await managed.close();
+  }
+  await expect(readFile(source)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('requires an authorized directory for local files but imports URLs with no directory configured', async () => {
@@ -455,7 +650,7 @@ it('paginates authorized file names and skips links that leave the import direct
   ).toMatchObject({ code: 'VALIDATION_ERROR' });
 });
 
-it('updates an agent batch link automatically with text and a declared SVG icon', async () => {
+it('refreshes imported links automatically and keeps Agent-provided titles in the existing MCP response', async () => {
   const worker = schedulePreviews(
     store,
     new LinkPreview(
@@ -485,17 +680,32 @@ it('updates an agent batch link automatically with text and a declared SVG icon'
   try {
     const imported = await callMcp(client, 'import_items', {
       expectedRevision: 0,
-      items: [{ kind: 'link', url: 'https://example.org/' }],
+      items: [
+        { kind: 'link', url: 'https://example.org/' },
+        { kind: 'link', url: 'https://example.org/saved', title: 'Agent 收藏标题' },
+      ],
     });
-    expect(imported.data).toMatchObject({ revision: 1 });
+    expect(imported.data).toMatchObject({
+      revision: 1,
+      nodes: [{ title: null }, { title: 'Agent 收藏标题' }],
+    });
+    expect(imported.data).not.toHaveProperty('nodes.1.titles');
     await expect
       .poll(async () => (await snapshot()).board.nodes.at(-1))
       .toMatchObject({
         kind: 'link',
-        title: 'Public example',
+        title: 'Agent 收藏标题',
         description: 'A public description',
         favicon: { ext: 'png' },
       });
+    const agentBoard = (await snapshot()).board;
+    expect(agentBoard.schemaVersion).toBe(1);
+    expect(agentBoard.nodes.at(-2)).toMatchObject({ title: 'Public example' });
+    expect(agentBoard.nodes.at(-1)).not.toHaveProperty('titles');
+    expect(store.read().schemaVersion).toBe(9);
+    expect(store.read().nodes.at(-1)).toMatchObject({
+      titles: { custom: 'Agent 收藏标题', page: 'Public example' },
+    });
   } finally {
     await worker.close();
   }

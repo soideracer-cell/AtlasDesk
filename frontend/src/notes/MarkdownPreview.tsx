@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import Markdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 const components: Components = {
   a: ({ href, children, title }) =>
@@ -11,6 +12,7 @@ const components: Components = {
       <span>{children}</span>
     ),
 };
+const remarkPlugins = [remarkGfm];
 
 function webUrl(value: string) {
   if (!/^https?:\/\//i.test(value)) return undefined;
@@ -30,7 +32,13 @@ export const MarkdownPreview = memo(function MarkdownPreview({
 }) {
   return (
     <div className="markdown-preview" data-theme={theme}>
-      <Markdown skipHtml disallowedElements={['img']} urlTransform={webUrl} components={components}>
+      <Markdown
+        skipHtml
+        disallowedElements={['img']}
+        urlTransform={webUrl}
+        components={components}
+        remarkPlugins={remarkPlugins}
+      >
         {text}
       </Markdown>
     </div>

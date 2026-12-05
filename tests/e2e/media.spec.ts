@@ -1,7 +1,9 @@
-import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
+import { BoardState, CREATE_LINK_PATH, LINK_NODE_SIZE } from '../../shared/src/index.js';
 import { buildApp } from '../../server/src/app.js';
 import { BoardStore } from '../../server/src/storage/board-store.js';
 import { previewResponse } from '../../server/test/preview-response.js';
@@ -20,42 +22,34 @@ async function pasteUrl(page: Page, url: string) {
   }, url);
 }
 
-test('imports a dragged PNG, persists it and displays the local bytes after Windows-compatible restart', async ({
+test('imports PNG, persists it and displays the local bytes after Windows-compatible restart', async ({
   page,
   fixtureBoard,
 }) => {
   const { app, root } = fixtureBoard;
   await page.goto(app.origin);
   await connect(page, app.token);
-  const canvas = page.getByRole('region', { name: '画布' });
   const upload = page.waitForResponse(
-    (response) => response.request().method() === 'POST' && response.url().endsWith('/nodes/image'),
+    (response) =>
+      response.request().method() === 'POST' && response.url().endsWith('/nodes/managed-file'),
   );
-  await canvas.evaluate((element, png) => {
-    const image = Uint8Array.from(atob(png), (character) => character.charCodeAt(0));
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([image], 'dragged-fixture.png', { type: 'image/png' }));
-    const bounds = element.getBoundingClientRect();
-    const event = {
-      dataTransfer: transfer,
-      bubbles: true,
-      cancelable: true,
-      clientX: bounds.left + 720,
-      clientY: bounds.top + 300,
-    };
-    element.dispatchEvent(new DragEvent('dragover', event));
-    element.dispatchEvent(new DragEvent('drop', event));
-  }, fixturePng.toString('base64'));
+  const toolbar = page.getByRole('group', { name: '画布工具栏' });
+  await toolbar.getByRole('button', { name: '导入', exact: true }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await toolbar.getByRole('button', { name: '导入文件', exact: true }).click();
+  await (
+    await chooser
+  ).setFiles([{ name: 'fixture.png', mimeType: 'image/png', buffer: fixturePng }]);
   const result = await upload;
   expect(result.status(), await result.text()).toBe(201);
   const created = await result.json();
-  expect(created).toMatchObject({ revision: 1, node: { kind: 'image', x: 540, y: 180 } });
+  expect(created).toMatchObject({ revision: 1, node: { kind: 'image', name: 'fixture.png' } });
   const image = page.getByRole('img', { name: '画布图片' });
   await expect
     .poll(async () => image.evaluate((element) => (element as HTMLImageElement).naturalWidth))
     .toBe(16);
   await expect(image).toHaveAttribute('src', /^blob:/);
-  const stored = await readFile(join(root, 'assets', `${created.node.asset.id}.png`));
+  const stored = await readFile(join(root, 'files', created.node.id, 'fixture.png'));
   expect(stored.subarray(0, 8)).toEqual(fixturePng.subarray(0, 8));
 
   await app.stop('SIGKILL');
@@ -73,7 +67,8 @@ test('imports a dragged PNG, persists it and displays the local bytes after Wind
         headers: { Authorization: `Bearer ${restarted.token}` },
       },
     );
-    expect(await response.body()).toEqual(stored);
+    expect(response.status()).toBe(200);
+    expect(await readFile(join(root, 'files', created.node.id, 'fixture.png'))).toEqual(stored);
   } finally {
     await restarted.stop();
   }
@@ -104,6 +99,7 @@ test('prioritizes a clipboard image over URL text and leaves Markdown editor pas
   await expect(page.getByRole('img', { name: '画布图片' })).toBeVisible();
   await page.getByRole('button', { name: '新建便签' }).click();
   const editor = page.getByRole('dialog');
+  await editor.getByRole('button', { name: '源码' }).click();
   const normalPaste = await editor.getByLabel('Markdown 原文').evaluate((element) => {
     const data = new DataTransfer();
     data.setData('text/plain', 'https://example.com/inside-note');
@@ -249,6 +245,147 @@ test('automatically fetches pasted link metadata and preserves it through an out
     }
   } finally {
     await app.close();
+    await folder.dispose();
+  }
+});
+
+test('keeps imported, manually named, and old link titles through refreshes and an offline restart', async ({
+  page,
+  request,
+}) => {
+  const folder = await temporaryBoard();
+  const manifest = join(folder.root, 'board.json');
+  let app: ReturnType<typeof buildApp> | undefined;
+  let reopened: Awaited<ReturnType<typeof startBoard>> | undefined;
+  try {
+    const original = BoardState.parse(JSON.parse(await readFile(manifest, 'utf8')));
+    const legacyId = randomUUID();
+    const versionOne = {
+      ...original,
+      nodes: [
+        ...original.nodes,
+        {
+          id: legacyId,
+          kind: 'link',
+          url: 'https://example.com/legacy',
+          title: '历史收藏标题',
+          favicon: null,
+          zoneId: null,
+          x: 44,
+          y: 405,
+          ...LINK_NODE_SIZE,
+        },
+      ],
+    };
+    await writeFile(manifest, JSON.stringify(versionOne));
+    const port = await findPort();
+    const host = `127.0.0.1:${port}`;
+    const origin = `http://${host}`;
+    const token = 'playwright-title-test-token';
+    let generation = 1;
+    app = buildApp({
+      allowedHosts: [host],
+      uiToken: token,
+      staticRoot: fileURLToPath(new URL('../../frontend/dist/', import.meta.url)),
+      store: await BoardStore.open(folder.root),
+      autoPreview: true,
+      preview: {
+        resolve: async () => ['93.184.216.34'],
+        transport: async ({ url }) => {
+          if (url.pathname === '/favicon.ico') return previewResponse(404, {});
+          const headline =
+            url.pathname === '/legacy' && generation === 1
+              ? '历史收藏标题'
+              : `网页预览 ${generation}`;
+          return previewResponse(
+            200,
+            { 'content-type': 'text/html' },
+            Buffer.from(
+              `<title>网页原始 ${generation}</title><meta property="og:title" content="${headline}"><meta name="description" content="网页摘要 ${generation}。">`,
+            ),
+          );
+        },
+      },
+    });
+    const before = await readFile(manifest, 'utf8');
+    expect(BoardState.parse(JSON.parse(before)).nodes.find(({ id }) => id === legacyId)).toEqual(
+      versionOne.nodes.at(-1),
+    );
+    await app.listen({ host: '127.0.0.1', port });
+    await page.goto(origin);
+    await connect(page, token);
+    const legacy = page.getByRole('article', { name: '历史收藏标题' });
+    const imported = page.getByRole('article', { name: '导入收藏标题' });
+    const renamed = page.getByRole('article', { name: '手动收藏标题' });
+    const dialog = page.getByRole('dialog', { name: '网址标题与摘要' });
+    const titleInput = dialog.getByRole('textbox', { name: '卡片标题' });
+
+    await expect(legacy).toBeVisible();
+    expect(await readFile(manifest, 'utf8')).toBe(before);
+    await legacy.getByRole('button', { name: '刷新网页预览' }).click();
+    await expect(legacy.getByText('网页摘要 1。')).toBeVisible();
+
+    const created = await request.post(`${origin}${CREATE_LINK_PATH}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: {
+        id: randomUUID(),
+        x: 580,
+        y: 120,
+        expectedRevision: 1,
+        title: '导入收藏标题',
+        url: 'https://example.com/saved',
+      },
+    });
+    expect(created.status()).toBe(201);
+    await expect(imported.getByText('网页摘要 1。')).toBeVisible();
+    await imported.getByRole('button', { name: '网址标题与摘要' }).click();
+    await expect(titleInput).toHaveValue('导入收藏标题');
+    await expect(dialog.getByText('网页原始 1', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('网页预览 1', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+    generation = 2;
+    await imported.getByRole('button', { name: '刷新网页预览' }).click();
+    await expect(imported.getByText('网页摘要 2。')).toBeVisible();
+    await imported.getByRole('button', { name: '网址标题与摘要' }).click();
+    await titleInput.fill('手动收藏标题');
+    await dialog.getByRole('button', { name: '保存标题' }).click();
+    await expect(renamed).toBeVisible();
+
+    generation = 3;
+    await page.getByRole('button', { name: '导入', exact: true }).click();
+    await page.getByRole('button', { name: '补全图标' }).click();
+    await expect(renamed.getByText('网页摘要 3。')).toBeVisible();
+    await expect(legacy.getByText('网页摘要 3。')).toBeVisible();
+
+    generation = 4;
+    await renamed.getByRole('button', { name: '刷新网页预览' }).click();
+    await expect(renamed.getByText('网页摘要 4。')).toBeVisible();
+    const saved = BoardState.parse(JSON.parse(await readFile(manifest, 'utf8')));
+    expect(saved.schemaVersion).toBe(9);
+    expect(saved.nodes.find(({ id }) => id === legacyId)).toMatchObject({
+      title: '历史收藏标题',
+      titles: { legacy: '历史收藏标题', page: '网页预览 3' },
+    });
+
+    await app.close();
+    app = undefined;
+    reopened = await startBoard(folder.root, { offline: true });
+    await page.goto(reopened.origin);
+    await connect(page, reopened.token);
+    await expect(legacy).toBeVisible();
+    await expect(renamed.getByText('网页摘要 4。')).toBeVisible();
+    await renamed.getByRole('button', { name: '网址标题与摘要' }).click();
+    await expect(dialog.getByText('网页原始 4', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('网页摘要 4。', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: '使用网页标题' }).click();
+    await expect(page.getByRole('article', { name: '网页预览 4' })).toBeVisible();
+    await legacy.getByRole('button', { name: '网址标题与摘要' }).click();
+    await dialog.getByRole('button', { name: '使用网页标题' }).click();
+    await expect(page.getByRole('article', { name: '网页预览 3' })).toBeVisible();
+  } finally {
+    await app?.close();
+    await reopened?.stop();
     await folder.dispose();
   }
 });

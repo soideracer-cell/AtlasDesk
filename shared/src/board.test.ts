@@ -125,3 +125,81 @@ describe('board layout', () => {
     ).toBe(false);
   });
 });
+
+describe('explicit zone groups', () => {
+  const second = { ...zone, id: '123e4567-e89b-42d3-a456-426614174091', x: 640 };
+  const third = { ...zone, id: '123e4567-e89b-42d3-a456-426614174092', x: 1250 };
+  const group = {
+    id: '123e4567-e89b-42d3-a456-426614174093',
+    title: '产品官网',
+    zoneIds: [zone.id, second.id, third.id],
+  };
+  const zones = [zone, second, third];
+
+  it('keeps legacy geometry as-is and validates one-level membership and the stored version', () => {
+    for (const schemaVersion of [1, 2]) {
+      expect(BoardState.parse({ ...board, schemaVersion, zones })).toEqual({
+        ...board,
+        schemaVersion,
+        zones,
+      });
+      expect(
+        BoardState.safeParse({ ...board, schemaVersion, zones, zoneGroups: [group] }).success,
+      ).toBe(false);
+    }
+    const grouped = { ...board, schemaVersion: 3, zones, zoneGroups: [group] };
+    expect(BoardState.parse(grouped)).toEqual(grouped);
+    expect(BoardState.safeParse({ ...grouped, zones: zones.slice(1) }).success).toBe(false);
+    expect(
+      BoardState.safeParse({
+        ...grouped,
+        zoneGroups: [group, { ...group, id: board.boardId, zoneIds: [second.id, third.id] }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('requires a grouped zone and its cards to translate together, while accepting single-zone edits', () => {
+    const grouped = BoardState.parse({
+      ...board,
+      schemaVersion: 3,
+      zones,
+      zoneGroups: [group],
+      nodes: [{ ...board.nodes[0], zoneId: zone.id }],
+    });
+    const translated = BatchArrangeRequest.parse({
+      ...batch,
+      zoneOps: [{ op: 'upsert', zone: { ...zone, x: 180, y: 0 } }],
+      moves: [{ ...move, x: 10 + 180 - zone.x, y: 20 - zone.y }],
+    });
+    expect(applyArrangement(grouped, { ...translated, moves: [] })).toMatchObject({
+      code: 'ZONE_GROUP_CONFLICT',
+    });
+    expect(applyArrangement(grouped, translated)).toMatchObject({
+      candidate: { zones: [{ ...zone, x: 180, y: 0 }, second, third], zoneGroups: [group] },
+    });
+    expect(applyArrangement(grouped, { ...batch, moves: [move] })).toMatchObject({
+      candidate: { zones, zoneGroups: [group], nodes: [{ x: move.x, zoneId: zone.id }] },
+    });
+  });
+
+  it('drops deleted members and dissolves groups with fewer than two surviving zones', () => {
+    const grouped = BoardState.parse({ ...board, schemaVersion: 3, zones, zoneGroups: [group] });
+    const batch = BatchArrangeRequest.parse({
+      expectedRevision: board.revision,
+      zoneOps: [{ op: 'delete', zoneId: third.id }],
+      moves: [],
+    });
+    expect(applyArrangement(grouped, batch)).toMatchObject({
+      candidate: {
+        zones: [zone, second],
+        zoneGroups: [{ ...group, zoneIds: [zone.id, second.id] }],
+      },
+    });
+    expect(
+      applyArrangement(grouped, {
+        ...batch,
+        zoneOps: [...batch.zoneOps, { op: 'delete', zoneId: second.id }],
+      }),
+    ).toMatchObject({ candidate: { nodes: board.nodes, zones: [zone], zoneGroups: [] } });
+  });
+});

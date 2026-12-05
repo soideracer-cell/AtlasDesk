@@ -403,12 +403,15 @@ describe('board storage', () => {
         [
           '-NoProfile',
           '-NonInteractive',
-          '-Command',
-          `
-      $ErrorActionPreference = 'Stop'
-      $file = [IO.File]::Open($env:ATLASDESK_LOCK_TEST_FILE, 'Open', 'Read', 'Read')
-      try { [Console]::WriteLine('ready'); [void][Console]::ReadLine() } finally { $file.Dispose() }
-    `,
+          '-EncodedCommand',
+          Buffer.from(
+            `
+            $ErrorActionPreference = 'Stop'
+            $file = [IO.File]::Open($env:ATLASDESK_LOCK_TEST_FILE, 'Open', 'Read', 'Read')
+            try { [Console]::WriteLine('ready'); [void][Console]::ReadLine() } finally { $file.Dispose() }
+            `,
+            'utf16le',
+          ).toString('base64'),
         ],
         { env: { ...process.env, ATLASDESK_LOCK_TEST_FILE: path }, windowsHide: true },
       );
@@ -430,5 +433,6 @@ describe('board storage', () => {
       store = await BoardStore.open(folder.root);
       expect(store.read().nodes[0]).toMatchObject({ x: -20, y: 320 });
     },
+    20_000,
   );
 });

@@ -1,0 +1,343 @@
+import { createHash } from 'node:crypto';
+import { extname } from 'node:path';
+import {
+  hasSeparateFileFields,
+  Id,
+  imageFileName,
+  markdownFileName,
+  MAX_NODES,
+  MAX_SEARCH_QUERY_LENGTH,
+  MAX_ZONES,
+  type BoardState,
+  type CanvasNode,
+} from '@atlasdesk/shared';
+import { z } from 'zod';
+import { searchableNames } from '../storage/board-search.js';
+import { BoardError, type BoardStore } from '../storage/board-store.js';
+
+const Cursor = z.string().regex(/^\d{1,16}\.\d{1,4}\.[0-9a-f]{24}$/);
+const pageFields = { limit: z.int().min(1).max(MAX_NODES).optional(), cursor: Cursor.optional() };
+const NodeField = z.enum([
+  'id',
+  'kind',
+  'name',
+  'title',
+  'url',
+  'zoneId',
+  'x',
+  'y',
+  'width',
+  'height',
+  'description',
+  'favicon',
+  'bytes',
+  'ext',
+  'contentId',
+  'appearance',
+  'asset',
+  'displayName',
+  'originalAsset',
+]);
+const Fields = z
+  .array(NodeField)
+  .min(1)
+  .max(NodeField.options.length)
+  .refine((fields) => new Set(fields).size === fields.length, 'Duplicate card field')
+  .optional()
+  .describe(
+    'Return only these card fields when applicable. Does not change filtering or zone metadata.',
+  );
+export const ListInput = z.strictObject({
+  ...pageFields,
+  zoneId: Id.nullable().optional(),
+  kind: z.enum(['link', 'file', 'markdown', 'image']).optional(),
+  fields: Fields,
+});
+export const SearchInput = ListInput.extend({
+  query: z.string().trim().min(1).max(MAX_SEARCH_QUERY_LENGTH),
+});
+export const SnapshotInput = z.strictObject({
+  ...pageFields,
+  zoneIds: z.array(Id).max(MAX_ZONES).optional(),
+  includeSummaries: z.boolean().optional(),
+  includeCoordinates: z.boolean().optional(),
+  includeDescriptions: z.boolean().optional().describe('Pass false to omit link descriptions.'),
+  includeFavicons: z.boolean().optional().describe('Pass false to omit favicon references.'),
+  fields: Fields,
+});
+export const GetInput = z.strictObject({ nodeId: Id, body: z.boolean().optional() });
+
+type PageInput = z.infer<typeof ListInput>;
+type SnapshotOptions = z.infer<typeof SnapshotInput>;
+type NodeField = z.infer<typeof NodeField>;
+const layoutKinds = ['link', 'markdown', 'file', 'image'] as const;
+
+export function usesLayoutRows(args: SnapshotOptions) {
+  return (
+    args.fields === undefined &&
+    args.includeCoordinates === false &&
+    args.includeSummaries === false &&
+    args.includeDescriptions === false &&
+    args.includeFavicons === false
+  );
+}
+
+function page<T>(
+  board: BoardState,
+  items: T[],
+  limit: number,
+  cursor: string | undefined,
+  scope: unknown[],
+) {
+  if (cursor === undefined && items.length <= limit) return { items, nextCursor: null };
+  const key = createHash('sha256')
+    .update(JSON.stringify([board.boardId, ...scope]))
+    .digest('hex')
+    .slice(0, 24);
+  let start = 0;
+  if (cursor !== undefined) {
+    const [revision, offset, signature] = cursor.split('.');
+    if (key !== signature)
+      throw new BoardError('VALIDATION_ERROR', 'Cursor does not match this request');
+    if (Number(revision) !== board.revision)
+      throw new BoardError(
+        'REVISION_CONFLICT',
+        'Board changed. Start pagination again',
+        board.revision,
+      );
+    start = Number(offset);
+    if (start < 1 || start >= items.length)
+      throw new BoardError('VALIDATION_ERROR', 'Invalid page offset');
+  }
+  const end = start + limit;
+  return {
+    items: items.slice(start, end),
+    nextCursor: end < items.length ? `${board.revision}.${end}.${key}` : null,
+  };
+}
+
+function byId(a: { id: string }, b: { id: string }) {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function sortedNodes(board: BoardState) {
+  return [...board.nodes].sort(byId);
+}
+
+function fileName(node: Exclude<CanvasNode, { kind: 'link' }>) {
+  if (node.kind === 'markdown') return markdownFileName(node);
+  return node.kind === 'file' ? node.name : (node.name ?? imageFileName(node));
+}
+
+export function agentNode(node: CanvasNode) {
+  if (node.kind !== 'link') {
+    const current = { ...node };
+    delete current.managed;
+    if (current.kind === 'file') delete current.previousVersions;
+    return current;
+  }
+  const { titles, ...legacy } = node;
+  return titles ? legacy : node;
+}
+
+function withoutCoordinates<T extends { x: number; y: number; width: number; height: number }>(
+  item: T,
+) {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Strip the four geometry fields from the response.
+  const { x, y, width, height, ...metadata } = item;
+  return metadata;
+}
+
+function fileExtension(name: string) {
+  return extname(name).slice(1).toLowerCase() || null;
+}
+
+function projectNode(
+  node: CanvasNode,
+  data: object,
+  fields: ReadonlySet<NodeField>,
+  name?: string,
+) {
+  const selected: Partial<Record<NodeField, unknown>> = {};
+  for (const field of fields) {
+    if (field === 'name') selected.name = name ?? searchableNames(node)[0];
+    else if (field === 'ext' && node.kind !== 'link') selected.ext = fileExtension(fileName(node));
+    else if (Object.hasOwn(data, field)) selected[field] = (data as Record<string, unknown>)[field];
+  }
+  return selected;
+}
+
+export async function agentSnapshot(store: BoardStore, args: SnapshotOptions) {
+  const legacy = Object.keys(args).length === 0;
+  const {
+    zoneIds,
+    cursor,
+    limit = MAX_NODES,
+    includeSummaries = legacy,
+    includeCoordinates = true,
+    includeDescriptions = true,
+    includeFavicons = true,
+    fields,
+  } = args;
+  const layoutRows = usesLayoutRows(args);
+  const selectedFields = fields && new Set(fields);
+  const projection =
+    fields || !includeDescriptions || !includeFavicons
+      ? [includeDescriptions, includeFavicons, layoutRows, fields && [...fields].sort()]
+      : [];
+  const scope = zoneIds === undefined ? undefined : [...new Set(zoneIds)].sort();
+  const zoneSet = scope === undefined ? undefined : new Set(scope);
+  let nextCursor: string | null = null;
+  const select = (board: BoardState) => {
+    if (legacy) return board;
+    const nodes = sortedNodes(board).filter(
+      ({ zoneId }) => !zoneSet || (zoneId !== null && zoneSet.has(zoneId)),
+    );
+    const paginated = page(board, nodes, limit, cursor, [
+      'snapshot',
+      scope,
+      includeSummaries,
+      includeCoordinates,
+      ...projection,
+    ]);
+    nextCursor = paginated.nextCursor;
+    return {
+      ...board,
+      nodes: paginated.items,
+      zones: board.zones.filter(({ id }) => !zoneSet || zoneSet.has(id)).sort(byId),
+      zoneGroups: board.zoneGroups
+        ?.filter(({ zoneIds }) => !zoneSet || zoneIds.every((id) => zoneSet.has(id)))
+        .sort(byId),
+    };
+  };
+  const { board, markdownSummaries } = includeSummaries
+    ? await store.snapshot(select)
+    : { board: select(store.read()), markdownSummaries: [] };
+  const { zoneGroups, boardId, revision } = board;
+  const schemaVersion =
+    !legacy && board.zones.some(({ color }) => color !== undefined)
+      ? 10
+      : board.nodes.some(hasSeparateFileFields)
+        ? 4
+        : zoneGroups?.length
+          ? 3
+          : 1;
+  const zones = legacy
+    ? board.zones.map((current) => {
+        const zone = { ...current };
+        delete zone.color;
+        return zone;
+      })
+    : board.zones;
+  const zoneIndices = new Map(zones.map(({ id }, index) => [id, index]));
+  const nodes = layoutRows
+    ? board.nodes.map(({ id, kind, zoneId }) => [
+        id,
+        layoutKinds.indexOf(kind),
+        zoneId === null ? null : (zoneIndices.get(zoneId) ?? null),
+      ])
+    : board.nodes.map((node) => {
+        const current = agentNode(node);
+        const data: Record<string, unknown> = {
+          ...(includeCoordinates ? current : withoutCoordinates(current)),
+        };
+        if (!includeDescriptions) delete data.description;
+        if (!includeFavicons) delete data.favicon;
+        return selectedFields ? projectNode(node, data, selectedFields) : data;
+      });
+  return {
+    board: {
+      schemaVersion,
+      boardId,
+      revision,
+      nodes,
+      ...(layoutRows && { nodeFields: ['id', 'kindIndex', 'zoneIndex'], nodeKinds: layoutKinds }),
+      zones: includeCoordinates ? zones : zones.map(withoutCoordinates),
+      ...(zoneGroups?.length && { zoneGroups }),
+    },
+    markdownSummaries,
+    ...(!legacy && { nextCursor }),
+  };
+}
+
+export async function agentGet(
+  store: BoardStore,
+  { nodeId, body = false }: z.infer<typeof GetInput>,
+) {
+  const details = await store.readNodeDetails(nodeId, body);
+  const { node } = details;
+  if (node.kind === 'link') return { ...node };
+  const name = fileName(node);
+  return {
+    ...agentNode(node),
+    name,
+    ext: fileExtension(name),
+    ...(details.bytes !== undefined && { bytes: details.bytes }),
+    ...(details.body !== undefined && { markdown: details.body }),
+  };
+}
+
+type Entry = { node: CanvasNode; name: string; terms: string[] };
+type Index = { entries: Entry[]; byCharacter: Map<string, Entry[]> };
+const indexes = new WeakMap<BoardState, Index>();
+
+function index(board: BoardState) {
+  const existing = indexes.get(board);
+  if (existing) return existing;
+  const byCharacter = new Map<string, Entry[]>();
+  const entries = sortedNodes(board).map((node) => {
+    const [name, ...alternates] = searchableNames(node);
+    const entry = { node, name, terms: [name, ...alternates].map((term) => term.toLowerCase()) };
+    for (const character of new Set(entry.terms.join(''))) {
+      const matches = byCharacter.get(character);
+      if (matches) matches.push(entry);
+      else byCharacter.set(character, [entry]);
+    }
+    return entry;
+  });
+  const current = { entries, byCharacter };
+  indexes.set(board, current);
+  return current;
+}
+
+export function agentList(board: BoardState, args: PageInput, query?: string) {
+  const { kind, zoneId, cursor, limit = query === undefined ? 50 : 20, fields } = args;
+  const selectedFields = fields && new Set(fields);
+  const term = query?.toLowerCase();
+  const { entries, byCharacter } = index(board);
+  let candidates = entries;
+  if (term) {
+    for (const character of new Set(term)) {
+      const matches = byCharacter.get(character) ?? [];
+      if (matches.length < candidates.length) candidates = matches;
+    }
+  }
+  const matches = candidates.filter(
+    ({ node, terms }) =>
+      (kind === undefined || node.kind === kind) &&
+      (zoneId === undefined || node.zoneId === zoneId) &&
+      (term === undefined || terms.some((value) => value.includes(term))),
+  );
+  const scope = [
+    term === undefined ? 'list' : 'search',
+    term,
+    kind,
+    zoneId === null ? 'unassigned' : zoneId,
+    ...(fields ? [[...fields].sort()] : []),
+  ];
+  const { items, nextCursor } = page(board, matches, limit, cursor, scope);
+  return {
+    items: items.map(({ node, name }) =>
+      selectedFields
+        ? projectNode(node, agentNode(node), selectedFields, name)
+        : {
+            id: node.id,
+            kind: node.kind,
+            name,
+            zoneId: node.zoneId,
+            ...(node.kind === 'link' && { url: node.url }),
+          },
+    ),
+    nextCursor,
+  };
+}

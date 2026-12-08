@@ -33,7 +33,7 @@ function snippetFor(text: string, pattern: RegExp): SearchSnippet | undefined {
   };
 }
 
-function searchableNames(node: CanvasNode): [string, ...string[]] {
+export function searchableNames(node: CanvasNode): [string, ...string[]] {
   switch (node.kind) {
     case 'link':
       return [

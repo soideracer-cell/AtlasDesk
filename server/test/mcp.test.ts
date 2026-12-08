@@ -1,6 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { link, mkdir, open, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BoardSnapshot, MAX_ATTACHMENT_BYTES, type BatchArrangeRequest } from '@atlasdesk/shared';
+import {
+  BoardSnapshot,
+  BoardState,
+  CanvasNode,
+  MAX_ATTACHMENT_BYTES,
+  type BatchArrangeRequest,
+} from '@atlasdesk/shared';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -60,8 +67,8 @@ let client: Client;
 const sessions: (() => Promise<void>)[] = [];
 const revealFile = vi.fn<(path: string) => Promise<void>>(async () => {});
 
-async function testClient(importDirectory?: ImportDirectory) {
-  const mcp = createBoardMcp(store, importDirectory);
+async function testClient(importDirectory?: ImportDirectory, boardStore = store) {
+  const mcp = createBoardMcp(boardStore, importDirectory);
   const local = new Client({ name: 'mcp-integration-tests', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await mcp.connect(serverTransport);
@@ -100,15 +107,391 @@ const save = (markdown: string) =>
 const snapshot = async () => BoardSnapshot.parse((await callMcp(client, 'snapshot')).data);
 const arrange = (request: BatchArrangeRequest) => callMcp(client, 'batch_arrange', request);
 
+it('projects card fields and fits a complete link-heavy layout within 25 KB', async () => {
+  const fixture = await temporaryBoard();
+  sessions.push(fixture.dispose);
+  const manifest = join(fixture.root, 'board.json');
+  const original = BoardState.parse(JSON.parse(await readFile(manifest, 'utf8')));
+  const zones = Array.from({ length: 40 }, (_, index) => ({
+    ...zone,
+    id: randomUUID(),
+    title: `项目分区 ${index}`,
+    x: 100 + index * 670,
+  }));
+  const favicon = { id: randomUUID(), ext: 'png' as const };
+  await writeFile(join(fixture.root, 'assets', `${favicon.id}.png`), fixturePng);
+  const description = '这是一段用于验证链接预览裁剪的摘要。'.repeat(8);
+  const links = Array.from({ length: 385 }, (_, index) => ({
+    id: randomUUID(),
+    kind: 'link' as const,
+    title: `项目资料 ${index}`,
+    url: `https://example.org/resources/${index}`,
+    x: 160,
+    y: 140,
+    width: 250,
+    height: 140,
+    zoneId: zones[index % zones.length]!.id,
+    description,
+    favicon,
+  }));
+  await writeFile(
+    manifest,
+    JSON.stringify({ ...original, nodes: [...original.nodes, ...links], zones }),
+  );
+  const fixtureStore = await BoardStore.open(fixture.root);
+  sessions.push(() => fixtureStore.close());
+  const reader = await testClient(undefined, fixtureStore);
+  const example = links[0]!;
+  const scope = { zoneIds: [example.zoneId], includeCoordinates: false, includeSummaries: false };
+  const defaultSnapshot = await callMcp(reader, 'snapshot', scope);
+  expect(defaultSnapshot.data).toMatchObject({
+    board: {
+      nodes: expect.arrayContaining([
+        expect.objectContaining({ id: example.id, description, favicon }),
+      ]),
+    },
+  });
+  const withoutDescriptions = await callMcp(reader, 'snapshot', {
+    ...scope,
+    includeDescriptions: false,
+  });
+  expect(JSON.stringify(withoutDescriptions.data)).not.toContain('description');
+  expect(JSON.stringify(withoutDescriptions.data)).toContain('favicon');
+  const withoutFavicons = await callMcp(reader, 'snapshot', { ...scope, includeFavicons: false });
+  expect(JSON.stringify(withoutFavicons.data)).not.toContain('favicon');
+  expect(JSON.stringify(withoutFavicons.data)).toContain('description');
+
+  const fields = ['id', 'title', 'url', 'zoneId'];
+  const projected = {
+    id: example.id,
+    title: example.title,
+    url: example.url,
+    zoneId: example.zoneId,
+  };
+  expect(
+    (await callMcp(reader, 'search', { query: example.url + ' ', limit: 1, fields })).data,
+  ).toMatchObject({
+    items: expect.arrayContaining([projected]),
+  });
+  const first = await callMcp(reader, 'list', { limit: 1, zoneId: example.zoneId, fields });
+  expect(first.data?.items).toEqual([
+    expect.objectContaining({ title: expect.any(String), url: expect.any(String) }),
+  ]);
+  expect(JSON.stringify(first.data)).not.toMatch(/"kind"|"name"|"description"|"favicon"/);
+  expect(
+    (
+      await callMcp(reader, 'list', {
+        zoneId: example.zoneId,
+        fields: ['id'],
+        cursor: first.data?.nextCursor,
+      })
+    ).error,
+  ).toMatchObject({ code: 'VALIDATION_ERROR' });
+  const flags = {
+    includeCoordinates: false,
+    includeSummaries: false,
+    includeDescriptions: false,
+    includeFavicons: false,
+  };
+  const selected = await callMcp(reader, 'snapshot', {
+    ...scope,
+    ...flags,
+    fields: [...fields, 'description', 'favicon', 'x'],
+  });
+  expect(selected.data).toMatchObject({ board: { nodes: expect.arrayContaining([projected]) } });
+  expect(JSON.stringify(selected.data)).not.toMatch(/"description"|"favicon"|"x"|"nodeFields"/);
+  expect((await callMcp(reader, 'get', { nodeId: example.id })).data).toMatchObject({
+    description,
+    favicon,
+    x: 160,
+  });
+
+  const reply = await reader.callTool({ name: 'snapshot', arguments: flags });
+  expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThan(25_000);
+  expect(reply).not.toHaveProperty('structuredContent');
+  const content = Array.isArray(reply.content) && reply.content[0];
+  if (!content || content.type !== 'text') throw new Error('Expected a compact JSON text payload');
+  const compact = JSON.parse(content.text);
+  expect(compact.markdownSummaries).toEqual([]);
+  expect(compact.nextCursor).toBeNull();
+  expect(compact.board.nodeFields).toEqual(['id', 'kindIndex', 'zoneIndex']);
+  expect(compact.board.nodes).toHaveLength(387);
+  expect(compact.board.zones).toHaveLength(40);
+  const target = compact.board.zones.findIndex(({ id }: { id: string }) => id === example.zoneId);
+  expect(compact.board.nodes).toContainEqual([
+    example.id,
+    compact.board.nodeKinds.indexOf('link'),
+    target,
+  ]);
+  expect(compact.board.nodes).toContainEqual([
+    demoNodeId,
+    compact.board.nodeKinds.indexOf('markdown'),
+    null,
+  ]);
+  const newZone = { ...zone, id: randomUUID() };
+  expect(
+    (
+      await callMcp(reader, 'batch_arrange', {
+        expectedRevision: compact.board.revision,
+        zoneOps: [{ op: 'upsert', zone: newZone }],
+        moves: [{ nodeId: example.id, placeInZone: newZone.id }],
+      })
+    ).data,
+  ).toEqual({ revision: 1, changed: true });
+  expect((await callMcp(reader, 'get', { nodeId: example.id })).data).toMatchObject({
+    zoneId: newZone.id,
+    description,
+    favicon,
+  });
+});
+
+it('finds card metadata without reading summaries and paginates against the selected revision', async () => {
+  await writeFile(join(imports.root, 'Case Study.DOCX'), 'document');
+  const imported = await callMcp(client, 'import_items', {
+    expectedRevision: 0,
+    items: [
+      { kind: 'link', title: '宅方社', url: 'https://example.org/UniquePath' },
+      { kind: 'file', path: 'Case Study.DOCX' },
+    ],
+  });
+  const [link, file] = CanvasNode.array().parse(imported.data?.nodes);
+  expect(link?.kind).toBe('link');
+  expect(file?.kind).toBe('file');
+  if (!link || !file) throw new Error('Missing imported cards');
+  const readSnapshot = vi.spyOn(store, 'snapshot');
+  const search = await client.callTool({ name: 'search', arguments: { query: '宅方社' } });
+  expect(search.structuredContent).toEqual({
+    items: [
+      {
+        id: link.id,
+        zoneId: null,
+        kind: 'link',
+        name: '宅方社',
+        url: 'https://example.org/UniquePath',
+      },
+    ],
+    nextCursor: null,
+  });
+  expect(Buffer.byteLength(JSON.stringify(search))).toBeLessThan(2_000);
+  expect((await callMcp(client, 'search', { query: 'uniquepath', kind: 'link' })).data).toEqual(
+    search.structuredContent,
+  );
+  expect((await callMcp(client, 'search', { query: 'study.docx', kind: 'file' })).data).toEqual({
+    items: [{ id: file.id, kind: 'file', name: 'Case Study.DOCX', zoneId: null }],
+    nextCursor: null,
+  });
+  expect((await callMcp(client, 'get', { nodeId: file.id })).data).toMatchObject({
+    x: file.x,
+    zoneId: null,
+    name: 'Case Study.DOCX',
+    bytes: 8,
+    ext: 'docx',
+    asset: { ext: 'bin' },
+  });
+  expect((await callMcp(client, 'get', { nodeId: demoNodeId })).data).not.toHaveProperty(
+    'markdown',
+  );
+  expect((await callMcp(client, 'get', { nodeId: demoNodeId, body: true })).data).toMatchObject({
+    markdown: originalMarkdown,
+    ext: 'md',
+    bytes: Buffer.byteLength(originalMarkdown),
+  });
+
+  const ids = [demoNodeId, otherNode, link.id, file.id].sort();
+  const first = await callMcp(client, 'list', { limit: 1, zoneId: null });
+  expect(first.data).toMatchObject({ items: [{ id: ids[0] }], nextCursor: expect.any(String) });
+  const cursor = first.data?.nextCursor;
+  expect((await callMcp(client, 'list', { cursor, zoneId: null })).data).toMatchObject({
+    items: ids.slice(1).map((id) => ({ id })),
+    nextCursor: null,
+  });
+  expect((await callMcp(client, 'list', { cursor, kind: 'link' })).error).toMatchObject({
+    code: 'VALIDATION_ERROR',
+  });
+  expect((await callMcp(client, 'revision')).data).toEqual({ revision: 1 });
+  expect(readSnapshot).not.toHaveBeenCalled();
+  readSnapshot.mockRestore();
+
+  const updated = await callMcp(client, 'update_node', {
+    nodeId: link.id,
+    expectedRevision: 1,
+    title: '新标题',
+  });
+  expect(updated.data).toMatchObject({ revision: 2, node: { title: '新标题' } });
+  expect((await callMcp(client, 'search', { query: '新标题' })).data).toMatchObject({
+    items: [{ id: link.id }],
+  });
+  expect((await callMcp(client, 'list', { cursor, zoneId: null })).error).toMatchObject({
+    code: 'REVISION_CONFLICT',
+    currentRevision: 2,
+  });
+  expect(
+    (
+      await callMcp(client, 'update_node', {
+        nodeId: file.id,
+        expectedRevision: 2,
+        name: 'Renamed.DOCX',
+      })
+    ).data,
+  ).toMatchObject({ revision: 3 });
+  expect(await readFile(join(folder.root, 'files', file.id, 'Renamed.DOCX'), 'utf8')).toBe(
+    'document',
+  );
+  expect(
+    (await callMcp(client, 'delete_node', { nodeId: file.id, expectedRevision: 2 })).error,
+  ).toMatchObject({ code: 'REVISION_CONFLICT', currentRevision: 3 });
+  expect(
+    (await callMcp(client, 'delete_node', { nodeId: file.id, expectedRevision: 3 })).data,
+  ).toMatchObject({ revision: 4 });
+  await expect(readFile(join(folder.root, 'files', file.id, 'Renamed.DOCX'))).rejects.toMatchObject(
+    { code: 'ENOENT' },
+  );
+});
+
+it('keeps legacy snapshot output and saves over half the response bytes on the long-note fixture', async () => {
+  const originalCount = store.read().nodes.length;
+  const items = Array.from({ length: 32 }, (_, index) => ({
+    kind: 'file',
+    path: `资料-${index}.md`,
+  }));
+  await Promise.all(
+    items.map(({ path }) => writeFile(join(imports.root, path), '项目知识与实验记录。'.repeat(32))),
+  );
+  expect(
+    (await callMcp(client, 'import_items', { expectedRevision: 0, items })).error,
+  ).toBeUndefined();
+  const full = await client.callTool({ name: 'snapshot' });
+  expect(BoardSnapshot.parse(full.structuredContent).markdownSummaries).toHaveLength(
+    items.length + originalCount,
+  );
+  const compact = await client.callTool({
+    name: 'snapshot',
+    arguments: { includeSummaries: false },
+  });
+  expect(compact.structuredContent).toMatchObject({ markdownSummaries: [], nextCursor: null });
+  expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(
+    Buffer.byteLength(JSON.stringify(full)) / 2,
+  );
+
+  const options = { limit: 2, includeCoordinates: false, includeSummaries: true };
+  const first = await callMcp(client, 'snapshot', options);
+  expect(first.data).toMatchObject({
+    markdownSummaries: [expect.any(Object), expect.any(Object)],
+    nextCursor: expect.any(String),
+  });
+  expect(first.data?.board).toMatchObject({ nodes: [expect.any(Object), expect.any(Object)] });
+  expect(JSON.stringify(first.data)).not.toMatch(/"(?:x|y|width|height)":/);
+  const second = await callMcp(client, 'snapshot', { ...options, cursor: first.data?.nextCursor });
+  expect(second.data?.board).not.toEqual(first.data?.board);
+});
+
+it('appends cards, grows and colors zones, and compacts a grid in a single commit', async () => {
+  const target = { ...zone, width: 325, height: 100, color: '#b04e66' };
+  const imported = await callMcp(client, 'import_items', {
+    expectedRevision: 0,
+    items: [{ kind: 'link', url: 'https://example.org' }],
+  });
+  const link = CanvasNode.array().parse(imported.data?.nodes)[0];
+  if (!link) throw new Error('Missing imported link');
+  const moved = await callMcp(client, 'batch_arrange', {
+    expectedRevision: 1,
+    zoneOps: [{ op: 'upsert', zone: target }],
+    moves: [
+      { nodeId: demoNodeId, placeInZone: zone.id },
+      { nodeId: link.id, placeInZone: zone.id },
+    ],
+  });
+  expect(moved.data).toEqual({ revision: 2, changed: true });
+  const legacy = await snapshot();
+  expect(legacy.board.zones[0]).not.toHaveProperty('color');
+  expect(legacy.board.zones[0]?.height).toBeGreaterThan(target.height);
+  expect(legacy.board.nodes.find(({ id }) => id === link.id)?.y).toBeGreaterThan(
+    legacy.board.nodes[0]!.y,
+  );
+  expect(
+    (await callMcp(client, 'snapshot', { zoneIds: [zone.id], includeCoordinates: false })).data,
+  ).toMatchObject({
+    board: { zones: [{ id: zone.id, color: target.color }] },
+    markdownSummaries: [],
+  });
+  expect((await callMcp(client, 'snapshot', { zoneIds: [anotherZone.id] })).data).toMatchObject({
+    board: { nodes: [], zones: [] },
+  });
+
+  const note = legacy.board.nodes[0]!;
+  expect(
+    (
+      await arrange({
+        expectedRevision: 2,
+        zoneOps: [],
+        moves: [{ nodeId: note.id, x: note.x + 25, y: note.y }],
+      })
+    ).data,
+  ).toMatchObject({ revision: 3 });
+  expect(
+    (
+      await callMcp(client, 'batch_arrange', {
+        expectedRevision: 3,
+        layout: 'grid',
+        zoneId: zone.id,
+      })
+    ).data,
+  ).toEqual({ revision: 4, changed: true });
+  expect((await snapshot()).board.nodes[0]).toMatchObject({ x: note.x, y: note.y });
+  expect(
+    (
+      await callMcp(client, 'batch_arrange', {
+        expectedRevision: 4,
+        layout: 'grid',
+        zoneId: zone.id,
+      })
+    ).data,
+  ).toEqual({ revision: 4, changed: false });
+  const rejected = await callMcp(client, 'batch_arrange', {
+    expectedRevision: 4,
+    moves: [{ nodeId: note.id, placeInZone: anotherZone.id }],
+  });
+  expect(rejected.error).toMatchObject({ code: 'NOT_FOUND' });
+  expect((await callMcp(client, 'revision')).data).toEqual({ revision: 4 });
+});
+
+it('only retries a stale import with explicit permission and moves each source once', async () => {
+  await writeFile(join(imports.root, 'incoming.txt'), 'payload');
+  const stale = { expectedRevision: 0, items: [{ kind: 'file', path: 'incoming.txt' }] };
+  expect(
+    (
+      await callMcp(client, 'import_items', {
+        expectedRevision: 0,
+        items: [{ kind: 'link', url: 'https://example.org' }],
+      })
+    ).data,
+  ).toMatchObject({ revision: 1 });
+  expect((await callMcp(client, 'import_items', stale)).error).toMatchObject({
+    code: 'REVISION_CONFLICT',
+    currentRevision: 1,
+  });
+  expect(await readdir(imports.root)).toEqual(['incoming.txt']);
+  expect(
+    (await callMcp(client, 'import_items', { ...stale, retryOnConflict: true })).data,
+  ).toMatchObject({ revision: 2, fileMoves: [{ path: 'incoming.txt', outcome: 'moved' }] });
+  expect(await readdir(imports.root)).toEqual([]);
+});
+
 it('exposes the MCP tools, limits snapshot data and removes Agent HTTP access', async () => {
   const tools = (await client.listTools()).tools;
   expect(tools.map(({ name }) => name).sort()).toEqual([
     'batch_arrange',
+    'delete_node',
+    'get',
     'import_items',
+    'list',
     'list_import_files',
     'read_image',
     'read_markdown',
+    'revision',
+    'search',
     'snapshot',
+    'update_node',
   ]);
   const response = await client.callTool({ name: 'snapshot' });
   const data = BoardSnapshot.parse(response.structuredContent);
@@ -119,6 +502,7 @@ it('exposes the MCP tools, limits snapshot data and removes Agent HTTP access', 
   expect(data.markdownSummaries[0]).toEqual({ nodeId: demoNodeId, text: '任务 打开资料' });
   expect(JSON.stringify(response)).not.toMatch(/private-target|内部代码/);
   expect(JSON.stringify(response)).not.toContain(folder.root);
+  expect(await client.callTool({ name: 'snapshot', arguments: {} })).toEqual(response);
 
   const formerSnapshot = await app.inject({ url: '/api/v1/snapshot', headers: ui });
   expect(formerSnapshot.statusCode).toBe(404);
@@ -629,19 +1013,45 @@ it('requires an authorized directory for local files but imports URLs with no di
 });
 
 it('paginates authorized file names and skips links that leave the import directory', async () => {
+  expect((await callMcp(client, 'list_import_files')).data).toEqual({
+    importDirectory: imports.root,
+    exists: true,
+    entries: [],
+    nextAfter: null,
+  });
+  expect((await callMcp(client, 'list_import_files', { directory: 'missing' })).data).toEqual({
+    importDirectory: imports.root,
+    exists: false,
+    entries: [],
+    nextAfter: null,
+  });
+  expect(
+    (
+      await callMcp(client, 'import_items', {
+        expectedRevision: 0,
+        items: [{ kind: 'file', path: '../outside.txt' }],
+      })
+    ).error,
+  ).toMatchObject({ code: 'VALIDATION_ERROR', message: expect.stringContaining(imports.root) });
   await mkdir(join(imports.root, 'a'));
   await writeFile(join(imports.root, 'a', 'nested.txt'), 'abc');
   await writeFile(join(imports.root, 'b.txt'), 'abcde');
   await symlink(folder.root, join(imports.root, 'elsewhere'), 'junction');
   expect((await callMcp(client, 'list_import_files', { limit: 1 })).data).toEqual({
+    importDirectory: imports.root,
+    exists: true,
     entries: [{ kind: 'directory', path: 'a' }],
     nextAfter: 'a',
   });
   expect((await callMcp(client, 'list_import_files', { limit: 1, after: 'a' })).data).toEqual({
+    importDirectory: imports.root,
+    exists: true,
     entries: [{ kind: 'file', path: 'b.txt', bytes: 5 }],
     nextAfter: null,
   });
   expect((await callMcp(client, 'list_import_files', { directory: 'a' })).data).toEqual({
+    importDirectory: imports.root,
+    exists: true,
     entries: [{ kind: 'file', path: 'a/nested.txt', bytes: 3 }],
     nextAfter: null,
   });

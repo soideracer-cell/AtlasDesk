@@ -40,6 +40,8 @@ export interface ImportDirectory {
   read: ReadImportFile;
   runImport: <T>(operation: () => Promise<T>) => Promise<T>;
   list: (request: ListImportFilesRequest) => Promise<{
+    importDirectory: string;
+    exists: boolean;
     entries: { kind: 'directory' | 'file'; path: string; bytes?: number }[];
     nextAfter: string | null;
   }>;
@@ -55,13 +57,16 @@ function sameFileVersion(first: BigIntStats, second: BigIntStats) {
   );
 }
 
-function importError(error: unknown) {
+function importError(error: unknown, root: string) {
   if (error instanceof BoardError) return error;
   if (hasCode(error, 'ENOENT', 'ENOTDIR'))
-    return new BoardError('NOT_FOUND', 'Import path was not found');
+    return new BoardError(
+      'NOT_FOUND',
+      `Import path was not found in the authorized directory: ${root}`,
+    );
   return new BoardError(
     'VALIDATION_ERROR',
-    'Import path is unsafe, unreadable, or changed during import',
+    `Import path is outside the authorized directory, unsafe, unreadable, or changed during import. Authorized directory: ${root}`,
   );
 }
 
@@ -79,7 +84,10 @@ export async function allowFileImports(
   function allowedParts(requested: string) {
     const parts = requested.split('/');
     if (!parts.every(isSafePart) || isWithin(boardDirectory, join(root, ...parts))) {
-      throw new BoardError('VALIDATION_ERROR', 'Path is outside the allowed import scope');
+      throw new BoardError(
+        'VALIDATION_ERROR',
+        `Path is outside the authorized import directory: ${root}`,
+      );
     }
     return parts;
   }
@@ -160,19 +168,24 @@ export async function allowFileImports(
         await handle.close();
       }
     } catch (error) {
-      throw importError(error);
+      throw importError(error, root);
     }
   };
 
   const list: ImportDirectory['list'] = async ({ directory, after, limit = MAX_IMPORT_ITEMS }) => {
     const parts = directory === undefined ? [] : allowedParts(directory);
+    const location = await inspect(parts, false)
+      .then(({ path }) => readdir(path))
+      .catch((error: unknown) => {
+        if (!hasCode(error, 'ENOENT', 'ENOTDIR')) throw importError(error, root);
+      });
+    if (!location) return { importDirectory: root, exists: false, entries: [], nextAfter: null };
     try {
-      const { path } = await inspect(parts, false);
       const entries: Awaited<ReturnType<ImportDirectory['list']>>['entries'] = [];
       let last: string | null = null;
-      for (const name of (await readdir(path)).sort()) {
+      for (const name of location.sort()) {
         if ((after !== undefined && name <= after) || !isSafePart(name)) continue;
-        const target = join(path, name);
+        const target = join(root, ...parts, name);
         if (isWithin(boardDirectory, target)) continue;
         const info = await lstat(target).catch((error: unknown) => {
           if (!hasCode(error, 'ENOENT')) throw error;
@@ -185,7 +198,8 @@ export async function allowFileImports(
           continue;
         const physical = await realpath(target);
         if (!isWithin(root, physical) || isWithin(boardDirectory, physical)) continue;
-        if (entries.length === limit) return { entries, nextAfter: last };
+        if (entries.length === limit)
+          return { importDirectory: root, exists: true, entries, nextAfter: last };
         const relativePath = [...parts, name].join('/');
         entries.push(
           info.isDirectory()
@@ -194,9 +208,9 @@ export async function allowFileImports(
         );
         last = name;
       }
-      return { entries, nextAfter: null };
+      return { importDirectory: root, exists: true, entries, nextAfter: null };
     } catch (error) {
-      throw importError(error);
+      throw importError(error, root);
     }
   };
 

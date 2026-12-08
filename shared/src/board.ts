@@ -19,7 +19,14 @@ const HttpUrl = z.url({ protocol: /^https?$/ }).max(2048);
 const Box = z.strictObject({ x: Axis, y: Axis, width: Size, height: Size });
 const NodeBase = Box.extend({ id: Id, zoneId: Id.nullable() });
 
-export const Zone = Box.extend({ id: Id, title: z.string().trim().min(1).max(80) });
+export const Zone = Box.extend({
+  id: Id,
+  title: z.string().trim().min(1).max(80),
+  color: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/i)
+    .optional(),
+});
 export type Zone = z.infer<typeof Zone>;
 export const ZoneGroup = z.strictObject({
   id: Id,
@@ -153,6 +160,7 @@ export const BoardSchemaVersion = z.union([
   z.literal(7),
   z.literal(8),
   z.literal(9),
+  z.literal(10),
 ]);
 const OperationReceipt = z.strictObject({ operationId: Id, revision: Revision });
 const TransferDigest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -221,6 +229,13 @@ export const BoardState = z
     const zoneIds = new Set(board.zones.map((zone) => zone.id));
     if (zoneIds.size !== board.zones.length) {
       ctx.addIssue({ code: 'custom', path: ['zones'], message: 'Duplicate zone ID' });
+    }
+    if (board.schemaVersion < 10 && board.zones.some(({ color }) => color !== undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['zones'],
+        message: 'Zone colors require schema version 10',
+      });
     }
     if (board.zoneGroups !== undefined && board.schemaVersion < 3) {
       ctx.addIssue({
@@ -393,6 +408,7 @@ type Arrangement =
 function sameZone(previous: Zone | undefined, next: Zone) {
   return (
     previous?.title === next.title &&
+    previous.color === next.color &&
     previous.x === next.x &&
     previous.y === next.y &&
     previous.width === next.width &&

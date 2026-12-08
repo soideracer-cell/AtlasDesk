@@ -1087,8 +1087,8 @@ a.web-card-title:hover {
 .canvas-zone {
   overflow: visible;
   padding: 0;
-  border: calc(1px * var(--canvas-inverse-zoom)) solid #557b8f;
-  background: linear-gradient(145deg, #345c7040, #223c502e);
+  border: calc(1px * var(--canvas-inverse-zoom)) solid var(--zone-color, #557b8f);
+  background: var(--zone-background, linear-gradient(145deg, #345c7040, #223c502e));
   pointer-events: auto;
 }
 
@@ -1104,8 +1104,8 @@ a.web-card-title:hover {
 }
 
 .canvas-viewport[data-overview='true'] .canvas-zone {
-  border-color: #79b1c6;
-  background: #406c8452;
+  border-color: var(--zone-color, #79b1c6);
+  background: var(--zone-background, #406c8452);
 }
 
 .canvas-viewport[data-overview='true'] .canvas-zone[data-selected-zone='true'] {

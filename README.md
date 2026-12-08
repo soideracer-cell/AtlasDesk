@@ -2,7 +2,7 @@
 
 AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支持画布平移缩放、Markdown 便签、本地图片和离线链接卡片。Agent 可通过本机 MCP 批量导入便签、图片、网页和附件，再按内容分组整理。
 
-[v0.4.4 大画布性能更新](docs/RELEASE_v0.4.4.md) · [v0.4.3 更新与 Inbox 导入](docs/RELEASE_v0.4.3.md) · [v0.4.2 更新与便签迁移](docs/RELEASE_v0.4.2.md) · [v0.4.1 修复与升级说明](docs/RELEASE_v0.4.1.md) · [v0.4.0 更新与升级指南](docs/RELEASE_v0.4.0.md) · [v0.3.0 本地试用说明](docs/RELEASE_v0.3.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
+[v0.4.5-mcp.2 MCP 轻量读取](docs/MILESTONES.md#v045-mcp2-交付记录) · [v0.4.4 大画布性能更新](docs/RELEASE_v0.4.4.md) · [v0.4.3 更新与 Inbox 导入](docs/RELEASE_v0.4.3.md) · [v0.4.2 更新与便签迁移](docs/RELEASE_v0.4.2.md) · [v0.4.1 修复与升级说明](docs/RELEASE_v0.4.1.md) · [v0.4.0 更新与升级指南](docs/RELEASE_v0.4.0.md) · [v0.3.0 本地试用说明](docs/RELEASE_v0.3.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
 
 ## Windows 便携版
 
@@ -81,7 +81,7 @@ pnpm start --data-dir $atlasData --init
 
 ## 连接 MCP Agent
 
-AtlasDesk 通过本机 MCP `stdio` 接入 Agent。打开「连接 Agent」，默认可复制通用指令、JSON 配置或单独复制可执行文件和参数，也可以选择 Codex、Claude Desktop 或 VS Code 查看各自的配置方式。把配置加入客户端的本机 MCP 设置，按客户端提示确认信任，然后用 `snapshot` 验证。保持 AtlasDesk 运行。如果客户端需要重新载入 MCP，按提示重启客户端或开启新会话。[Codex MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+AtlasDesk 通过本机 MCP `stdio` 接入 Agent。打开「连接 Agent」，默认可复制通用指令、JSON 配置或单独复制可执行文件和参数，也可以选择 Codex、Claude Desktop 或 VS Code 查看各自的配置方式。把配置加入客户端的本机 MCP 设置，按客户端提示确认信任，然后用 `revision` 验证连接。保持 AtlasDesk 运行。如果客户端需要重新载入 MCP，按提示重启客户端或开启新会话。[Codex MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
 如果 Agent 无法替你注册，可从同一个窗口切到「MCP 配置」并复制 JSON，按客户端要求添加一个本机 `stdio` 服务器。连接指令和 JSON 均省略运行凭据。
 
@@ -115,20 +115,39 @@ pnpm start --data-dir $atlasData --import-root $atlasInbox
 
 > 导入 AtlasDesk 收件目录里的 Markdown 和图片。读便签原文、查看图片预览，按主题创建 Zone，把相关资料摆在一起。
 
-| MCP 工具            | 用法                                                                                                                                                                                                                                                                               |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list_import_files` | 传 `{}` 列出收件目录，传 `{ "directory": "子目录" }` 查看下一级。收到 `nextAfter` 时用 `after` 取下一页。返回相对路径与文件字节数。                                                                                                                                                |
-| `snapshot`          | 传 `{}` 获取 `board.revision`、节点、Zone 和 Markdown 摘要。已导入附件提供文件名和大小供整理。                                                                                                                                                                                     |
-| `import_items`      | 传 `expectedRevision` 和 `items`。网址项为 `{ "kind": "link", "url": "https://example.org/" }`，可附 `title`。文件项为 `{ "kind": "file", "path": "子目录/示例.pdf" }`。托管文件和卡片保存成功后才移走导入目录里的原件。返回新 revision、新节点 ID 和每个文件的 `fileMoves` 状态。 |
-| `read_markdown`     | 传 `{ "nodeId": "便签的 UUID" }`，读取保存后的 UTF-8 原文、文件名和内容版本。                                                                                                                                                                                                      |
-| `read_image`        | 传 `{ "nodeId": "图片节点的 UUID" }`，以 MCP 图像结果返回最大 768×768 的 JPEG 预览和原文件名，适合按画面内容分类。                                                                                                                                                                 |
-| `batch_arrange`     | 用 `expectedRevision`、`zoneOps` 和 `moves` 提交。Zone 用 UUIDv4。坐标为绝对 World 坐标。省略 `zoneId` 可保留分组，传 `null` 可移出。                                                                                                                                              |
+| MCP 工具                      | 用法                                                                                                                                                                                                                                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search` / `list`             | `search` 用 `query` 按卡片名、链接标题、URL 或文件名匹配。`list` 按 ID 顺序列卡片。两者可用 `kind`、`zoneId` 筛选，返回轻量条目。`zoneId: null` 表示未分区，收到 `nextCursor` 时用相同筛选条件和 `cursor` 取下一页。                                                               |
+| `get`                         | 传 `nodeId` 读单张卡片的坐标和元数据。文件卡片提供实际扩展名 `ext`。读取便签时可加 `body: true` 同时获取正文。                                                                                                                                                                     |
+| `revision`                    | 无参数，返回当前 `revision` 供写操作使用。                                                                                                                                                                                                                                         |
+| `list_import_files`           | 传 `{}` 列出授权收件目录，传 `{ "directory": "子目录" }` 查看下一级。`importDirectory` 是授权根目录的绝对路径，`exists` 表示所查目录是否存在。收到 `nextAfter` 时用 `after` 取下一页。                                                                                             |
+| `snapshot`                    | 无参数或 `{}` 保留旧快照和摘要。有参数时默认关掉摘要、保留坐标。可传 `zoneIds`、`limit`、`cursor` 缩小范围，或用 `includeCoordinates: false` 去除坐标。需要所选卡片的摘要时传 `includeSummaries: true`。                                                                           |
+| `import_items`                | 传 `expectedRevision` 和 `items`。网址项为 `{ "kind": "link", "url": "https://example.org/" }`，可附 `title`。文件项为 `{ "kind": "file", "path": "子目录/示例.pdf" }`。托管文件和卡片保存成功后才移走导入目录里的原件。返回新 revision、新节点 ID 和每个文件的 `fileMoves` 状态。 |
+| `read_markdown`               | 传 `{ "nodeId": "便签的 UUID" }`，读取保存后的 UTF-8 原文、文件名和内容版本。                                                                                                                                                                                                      |
+| `read_image`                  | 传 `{ "nodeId": "图片节点的 UUID" }`，以 MCP 图像结果返回最大 768×768 的 JPEG 预览和原文件名，适合按画面内容分类。                                                                                                                                                                 |
+| `batch_arrange`               | 用 `expectedRevision` 提交。可用 `zoneOps` 更新或删除分区，用 `moves` 指定 World 坐标或用 `{ "nodeId": "…", "placeInZone": "…" }` 追加到分区并按需扩容。可用 `{ "layout": "grid", "zoneId": "…" }` 重排单个分区。分区可设 `color` 为 `#RRGGBB`。                                   |
+| `update_node` / `delete_node` | 都需要 `nodeId` 和 `expectedRevision`。`update_node` 用 `name` 改托管文件名，需保留原扩展名。用 `title` 改网页标题，传 `null` 恢复页面标题。`delete_node` 删除卡片及其托管文件。                                                                                                   |
+
+`snapshot`、`search` 和 `list` 可用 `fields` 选择卡片字段，例如 `{"fields":["id","kind","title","url","zoneId"]}`。该选项只影响卡片返回值，分页继续使用同样的筛选和字段。`snapshot` 的 `includeDescriptions: false` 和 `includeFavicons: false` 可分别去掉链接描述和图标引用。需要看某张卡片的完整元数据时调用 `get`。
+
+只需卡片 ID 和分区归属时，调用 `snapshot` 并显式设置四个开关。
+
+```json
+{
+  "includeCoordinates": false,
+  "includeSummaries": false,
+  "includeDescriptions": false,
+  "includeFavicons": false
+}
+```
+
+这个调用以 MCP 的 `content` 返回一份 JSON 文本。`board.nodes` 的每行由 `[id, kindIndex, zoneIndex]` 组成，两个下标分别对应 `board.nodeKinds` 和 `board.zones`，从 0 开始。`zoneIndex: null` 表示未分区。可以加 `fields` 请求卡片对象，也可以保留坐标、关闭其他三项，供需要现有几何信息的整理使用。
 
 UTF-8 `.md` 和 `.markdown` 会成为可编辑便签。静态 PNG、JPEG 和 WebP 可成为图片卡片，其他文件作为附件保存。托管文件保存原始字节。文件和卡片均已提交后，AtlasDesk 才移走收件目录里的原件。若原件在导入期间变化或无法移走，检查 `fileMoves` 中该文件的结果。每批最多 200 项，文件总量最多 100 MiB，Markdown 单个最多 128 KiB，图片最多 10 MiB，普通附件最多 25 MiB，PDF 可使用剩余批次额度。MCP 的内容读取限定在画布节点。
 
 URL 导入可离线完成。成功获取的网页标题、简介和图标保存在画布数据目录，重新打开画布或重启直接读回。需要更新时可点「刷新预览」。后台保存预览时可能提高画布 revision。
 
-导入和整理各自整批提交。遇到 `REVISION_CONFLICT`，先调用 `snapshot` 读最新状态再重新规划。若提交超时，也先查看快照，确认这一批是否已添加，以免重复。页面打开时会自动同步，已存在节点换位时平滑移动。重启 AtlasDesk 后，在客户端重新连接 MCP，即可读取保存后的画布。
+导入和整理各自整批提交。先用 `revision` 取版本，之后可将 `import_items` 返回的新版本和节点 ID 直接交给 `batch_arrange`。`REVISION_CONFLICT` 会返回 `currentRevision`，按需查看受影响的卡片或分区再提交。分页期间若画布发生变化，从第一页重新查询。`import_items` 可设 `retryOnConflict: true`，授权服务端在导入开始前遇到版本冲突时重试一次。提交超时后先用 `search` 或 `get` 核对结果，以免重复提交。页面打开时会自动同步，重启后可重新连接 MCP 读取已保存的画布。
 
 ## 本地数据与恢复
 
@@ -176,7 +195,7 @@ Windows 实测环境为 Intel Core i5-8400、Chrome 158.0.8127.37 无头模式�
 
 ## Agent 接手开发
 
-继续开发从 `main` 开始。需要复现当前发布版时，检出 `v0.4.4` 并按上面的打包步骤构建。如果要让 Agent 整理画布，请按 [连接 MCP Agent](#连接-mcp-agent) 操作。
+继续开发从 `main` 开始。需要复现当前发布版时，检出 `v0.4.5-mcp.2` 并按上面的打包步骤构建。如果要让 Agent 整理画布，请按 [连接 MCP Agent](#连接-mcp-agent) 操作。
 
 建议按以下顺序阅读，再打开任务相关的代码和测试。
 
@@ -202,6 +221,7 @@ Windows 实测环境为 Intel Core i5-8400、Chrome 158.0.8127.37 无头模式�
 
 ## 工程文档
 
+- [下一版本开发记录](<docs/AtlasDesk 下一版本开发记录.md>)
 - [架构审阅与风险清单](docs/ARCHITECTURE_REVIEW.md)
 - [技术规范](docs/TECH_SPEC.md)
 - [代码规范与测试策略](docs/CODE_AND_TEST_STANDARDS.md)

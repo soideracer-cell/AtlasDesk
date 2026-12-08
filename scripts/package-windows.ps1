@@ -37,7 +37,7 @@ try {
         New-Item -ItemType Directory -Path $installComponent | Out-Null
         Copy-Item -LiteralPath (Join-Path $project "$component/package.json") -Destination $installComponent
     }
-    pnpm --dir $work --config.node-linker=hoisted --filter '@atlasdesk/server...' install --prod --frozen-lockfile
+    pnpm --dir $work --config.node-linker=hoisted --config.package-import-method=copy --filter '@atlasdesk/server...' install --prod --frozen-lockfile
     if ($LASTEXITCODE -ne 0) { throw 'Production dependency install failed.' }
 
     $serverModules = Join-Path $work 'server/node_modules'

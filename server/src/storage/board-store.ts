@@ -1050,9 +1050,11 @@ export class BoardStore {
     return first.enqueueWrite(() => second.enqueueWrite(write));
   }
 
-  snapshot() {
+  snapshot(select: (board: BoardState) => BoardState = (board) => board) {
     return this.enqueueWrite(() =>
-      this.snapshots.capture(this.read(), (contentId) => this.readMarkdownVersion(contentId)),
+      this.snapshots.capture(select(this.read()), (contentId) =>
+        this.readMarkdownVersion(contentId),
+      ),
     );
   }
 
@@ -1070,8 +1072,17 @@ export class BoardStore {
   }
 
   arrange(batch: BatchArrangeRequest): Promise<MutationResult> {
-    return this.mutate(batch.expectedRevision, (board) => {
-      const result = applyArrangement(board, batch);
+    return this.arrangeAtRevision(batch.expectedRevision, (board) =>
+      applyArrangement(board, batch),
+    );
+  }
+
+  arrangeAtRevision(
+    expectedRevision: number,
+    plan: (board: BoardState) => ReturnType<typeof applyArrangement>,
+  ): Promise<MutationResult> {
+    return this.mutate(expectedRevision, (board) => {
+      const result = plan(board);
       if ('code' in result) throw new BoardError(result.code, result.message);
       return { candidate: result.candidate, fields: {} };
     });
@@ -1297,6 +1308,33 @@ export class BoardStore {
       name: markdownFileName(node),
       ...(await this.readMarkdownVersion(node.contentId)),
     };
+  }
+
+  readNodeDetails(id: string, includeBody: boolean) {
+    return this.enqueueWrite(async () => {
+      const node = this.read().nodes.find((entry) => entry.id === id);
+      if (!node) throw new BoardError('NOT_FOUND', 'Node not found');
+      if (includeBody && node.kind !== 'markdown')
+        throw new BoardError('VALIDATION_ERROR', 'Only Markdown nodes have a text body');
+      if (node.kind === 'link' || node.kind === 'file') return { node };
+      try {
+        const path = isManagedFile(node)
+          ? await managedFilePath(this.root, node.id, node.name)
+          : node.kind === 'markdown'
+            ? await legacyNotePath(this.root, node.contentId)
+            : await this.assetPath(node.originalAsset ?? node.asset);
+        const { size: bytes } = await stat(path);
+        const body =
+          node.kind === 'markdown' && includeBody
+            ? (await this.readMarkdownVersion(node.contentId)).markdown
+            : undefined;
+        return { node, bytes, body };
+      } catch (cause) {
+        throw new BoardError('STORAGE_UNAVAILABLE', 'Could not read node details', undefined, {
+          cause,
+        });
+      }
+    });
   }
 
   updateMarkdown(id: string, { expectedRevision, markdown, appearance }: UpdateMarkdownRequest) {
@@ -2137,7 +2175,9 @@ export class BoardStore {
     const copying = candidate.copyReceipts !== board.copyReceipts;
     const finishingMove = candidate.moveReceipts !== board.moveReceipts;
     const undoing = candidate.undoReceipts !== board.undoReceipts;
-    if (candidate.nodes.some(isManagedFile)) schemaVersion = 9;
+    if (schemaVersion === 10 || candidate.zones.some(({ color }) => color !== undefined))
+      schemaVersion = 10;
+    else if (candidate.nodes.some(isManagedFile)) schemaVersion = 9;
     else if (copying || undoing || (finishingMove && candidate.moveReceipts?.at(-1)?.undoDigest))
       schemaVersion = Math.max(schemaVersion, 8) as typeof schemaVersion;
     else if (candidate.moveReceipts && schemaVersion < 7) schemaVersion = 7;

@@ -13,7 +13,12 @@ export async function callMcp(client: Client, name: string, args: Record<string,
   const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 12_000 });
   if (!('content' in response) || !Array.isArray(response.content))
     throw new Error('Invalid MCP tool response');
-  if (!response.isError) return { data: response.structuredContent };
+  if (!response.isError) {
+    const data = response.structuredContent;
+    if (typeof data !== 'object' || data === null || Array.isArray(data))
+      throw new Error('Expected structured MCP data');
+    return { data: data as Record<string, unknown> };
+  }
   const item = response.content[0];
   if (item?.type !== 'text') throw new Error('Expected a text MCP error');
   return {

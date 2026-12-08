@@ -136,11 +136,17 @@ test('a stdio MCP client groups and moves nodes, the browser animates, and the l
   try {
     expect((await client.client.listTools()).tools.map(({ name }) => name).sort()).toEqual([
       'batch_arrange',
+      'delete_node',
+      'get',
       'import_items',
+      'list',
       'list_import_files',
       'read_image',
       'read_markdown',
+      'revision',
+      'search',
       'snapshot',
+      'update_node',
     ]);
     await page.route('**/*', async (route) => {
       if (new URL(route.request().url()).hostname === '127.0.0.1') await route.continue();

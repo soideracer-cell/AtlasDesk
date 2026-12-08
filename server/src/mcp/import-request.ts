@@ -6,6 +6,10 @@ export const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
 
 export const ImportRequest = z.strictObject({
   expectedRevision: Revision,
+  retryOnConflict: z
+    .boolean()
+    .optional()
+    .describe('Permit one retry if the board revision changed before the import started.'),
   items: z
     .array(
       z.discriminatedUnion('kind', [

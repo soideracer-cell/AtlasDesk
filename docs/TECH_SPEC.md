@@ -1,6 +1,6 @@
-# AtlasDesk v0.4.4 技术规范
+# AtlasDesk v0.4.5-mcp.2 技术规范
 
-本文记录当前发布版的存储、接口和开发边界。字段以共享 Zod 契约为准，运行行为由对应的集成与浏览器测试覆盖。[v0.2.1 技术文档快照](https://github.com/soideracer-cell/AtlasDesk/blob/bdab575/docs/TECH_SPEC.md)
+本文记录 v0.4.5-mcp.2 的存储、接口和开发边界。字段以共享 Zod 契约为准，运行行为由对应的集成与浏览器测试覆盖。[MCP 更新与验收记录](MILESTONES.md#v045-mcp2-交付记录) · [v0.2.1 技术文档快照](https://github.com/soideracer-cell/AtlasDesk/blob/bdab575/docs/TECH_SPEC.md)
 
 ## 启动与代码入口
 
@@ -31,7 +31,7 @@ AtlasDesk-Portable/
 
 - `Board/` 是默认画布。附加画布有独立的文件、锁和提交队列。各画布共享 Inbox。目录移机时应复制完整数据根，包括嵌套的画布和跨画布操作记录。
 - 新便签和导入文件以原始字节存入 `files/<card-id>/`。图片卡片显示按需生成的预览，外部打开、定位、重命名和删除使用托管文件本身。网页 URL、显示标题、原始标题和摘要保存在清单中，图标位于 `assets/`。
-- 读取支持 `schemaVersion` 1–9。旧卡片保持原 ID、内容引用和位置，版本随需要更新。旧 Markdown 打开画布时迁移，提交清单前保留旧正文，迁移成功后将旧 `notes/` 归档到 `legacy-notes/`，并保留迁移前的清单。旧图片和附件可在首次托管文件操作时迁入。
+- 读取支持 `schemaVersion` 1–10。保存分区颜色时会将画布升级到版本 10，回到 v0.4.4 时使用升级前的数据备份。旧卡片保持原 ID、内容引用和位置，版本随需要更新。旧 Markdown 打开画布时迁移，提交清单前保留旧正文，迁移成功后将旧 `notes/` 归档到 `legacy-notes/`，并保留迁移前的清单。旧图片和附件可在首次托管文件操作时迁入。
 - `exports/`、`read-only-copies/` 和 `working-copies/` 是旧流程留下的目录。升级不会删除其中的历史文件。新界面直接编辑托管文件，旧回存和导出接口保留了对部分旧卡片的兼容。
 - `board.json` 上限 8 MiB。单画布最多 2,000 张卡片和 128 个分区。ID 使用 UUIDv4。节点尺寸和坐标、分区、编组及回执约束以 [BoardState](../shared/src/board.ts) 为准。
 
@@ -58,9 +58,9 @@ AtlasDesk-Portable/
 | 卡片预览 | `/assets/:assetId`、`/nodes/:id/file-preview/:assetId`、`/nodes/:id/markdown-preview` |
 | Agent 连接 | `GET /agent-setup` 生成现用画布配置，附加画布首次连接前先在界面打开 |
 
-- MCP 提供 `snapshot`、`read_markdown`、`read_image`、`list_import_files`、`import_items` 和 `batch_arrange`。快照提供便签摘要。正文和图片需逐节点读取。
+- MCP 的 `search` 和 `list` 返回轻量卡片索引，按稳定 ID 顺序分页。三个读接口均可通过 `fields` 投影卡片字段，游标绑定画布、revision、筛选条件和字段投影。`get` 读取单卡元数据，可同时读取 Markdown 原文。`read_markdown` 和 `read_image` 保留逐节点读取方式。无参 `snapshot` 保持 v0.4.4 投影，带参数时可按分区与页读取，默认跳过摘要和相关文件 I/O。显式关闭坐标、摘要、描述和图标并省略 `fields` 时，紧凑布局索引只通过 MCP 文本返回一份 JSON，卡片 ID 保持原样。
 - `import_items` 从授权目录读取并移动文件，支持同时创建网址卡片。每批最多 200 项和 100 MiB 原始文件，Markdown 单个最多 128 KiB，图片最多 10 MiB，普通附件最多 25 MiB，PDF 可使用剩余批次额度。检查 `fileMoves` 中的 `moved`、`source-changed`、`source-missing`、`source-unavailable` 或 `managed-file-unavailable`。后几种状态表示卡片已保存而来源未被正常移走。
-- `batch_arrange` 接收 `zoneOps` 和 `moves`，按最终状态校验成员归属。坐标为 World 坐标。省略 `zoneId` 保持归属，`null` 清除归属。编组和跨画布操作由浏览器接口发起。
+- `batch_arrange` 接收显式 `zoneOps` 和 `moves`，也可自动追加卡片和网格排版。计算在写入队列内进行，按最终状态校验成员归属。坐标为 World 坐标。显式移动省略 `zoneId` 保持归属，`null` 清除归属。`revision` 提供写入所需版本，冲突响应提供 `currentRevision`。`update_node` 和 `delete_node` 复用浏览器的节点写操作。编组和跨画布操作由浏览器接口发起。
 - 导入校验真实路径、类型和链接数，拒绝范围外资源。网页预览只请求通过公网地址检查的站点，代理、限时和重定向规则在 [preview-network.ts](../server/src/media/preview-network.ts)。给 Agent 的网页和文件内容按数据处理。
 
 ## 画布性能与验证

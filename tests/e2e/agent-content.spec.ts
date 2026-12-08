@@ -2,6 +2,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from '@playwright/test';
 import { callMcp, connectMcp } from '../../server/test/mcp-client.js';
+import { CanvasNode, Revision } from '../../shared/src/index.js';
 import { fixturePng } from '../fixtures/raster-fixture.js';
 import { demoNodeId, demoNote, temporaryBoard } from '../fixtures/temporary-board.js';
 import { clearTestLock, connect, startBoard, test } from './board-fixture.js';
@@ -23,8 +24,9 @@ test('an independent MCP client imports editable notes and images, reads their c
     try {
       const agent = await connectMcp(board.root);
       try {
+        const current = await callMcp(agent.client, 'revision');
         const imported = await agent.importItems({
-          expectedRevision: 0,
+          expectedRevision: Revision.parse(current.data?.revision),
           items: [
             { kind: 'file', path: noteName },
             { kind: 'file', path: imageName },
@@ -37,7 +39,7 @@ test('an independent MCP client imports editable notes and images, reads their c
             { path: imageName, outcome: 'moved' },
           ],
         });
-        const [note, image] = (await agent.snapshot()).board.nodes;
+        const [note, image] = CanvasNode.array().parse(imported.data?.nodes);
         if (note?.kind !== 'markdown' || image?.kind !== 'image')
           throw new Error('Expected editable note and image');
 
@@ -57,21 +59,33 @@ test('an independent MCP client imports editable notes and images, reads their c
         await page.goto(app.origin);
         await connect(page, app.token);
         expect(
-          await agent.arrange({
-            expectedRevision: 1,
-            zoneOps: [
-              {
-                op: 'upsert',
-                zone: { id: zoneId, title: heading, x: 40, y: 70, width: 780, height: 360 },
-              },
-            ],
-            moves: [
-              { nodeId: note.id, x: 80, y: 145, zoneId },
-              { nodeId: image.id, x: 440, y: 145, zoneId },
-            ],
-          }),
+          (
+            await callMcp(agent.client, 'batch_arrange', {
+              expectedRevision: Revision.parse(imported.data?.revision),
+              zoneOps: [
+                {
+                  op: 'upsert',
+                  zone: {
+                    id: zoneId,
+                    title: heading,
+                    x: 40,
+                    y: 70,
+                    width: 780,
+                    height: 100,
+                    color: '#b04e66',
+                  },
+                },
+              ],
+              moves: [
+                { nodeId: note.id, placeInZone: zoneId },
+                { nodeId: image.id, placeInZone: zoneId },
+              ],
+            })
+          ).data,
         ).toEqual({ revision: 2, changed: true });
-        await expect(page.getByRole('group', { name: heading })).toBeVisible();
+        const group = page.getByRole('group', { name: heading });
+        await expect(group).toBeVisible();
+        await expect(group).toHaveCSS('border-top-color', 'rgb(176, 78, 102)');
         const card = page.getByRole('article', { name: noteName });
         await expect(card).toHaveAttribute('data-zone-id', zoneId);
         const pictured = page.locator(`[data-node-id="${image.id}"]`);
@@ -110,6 +124,10 @@ test('an independent MCP client imports editable notes and images, reads their c
         await connect(page, reopened.token);
         await expect(page.getByRole('heading', { name: '已编辑的展板说明' })).toBeVisible();
         await expect(page.getByRole('img', { name: '画布图片' })).toBeVisible();
+        await expect(page.getByRole('group', { name: '展陈设计' })).toHaveCSS(
+          'border-top-color',
+          'rgb(176, 78, 102)',
+        );
       } finally {
         await agent.close();
       }

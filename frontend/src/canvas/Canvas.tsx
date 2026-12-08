@@ -1085,6 +1085,10 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
                     top: zone.y,
                     width: zone.width,
                     height: zone.height,
+                    '--zone-color': zone.color,
+                    '--zone-background': zone.color
+                      ? `color-mix(in srgb, ${zone.color} 25%, transparent)`
+                      : undefined,
                     '--zone-label-width': `${Math.min(240, Math.max(88, zone.width * camera.zoom - 16))}px`,
                   } as CSSProperties
                 }

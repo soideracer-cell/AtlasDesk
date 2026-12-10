@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
+  AGENT_DIAGNOSTICS_PATH,
   AGENT_SETUP_PATH,
   ARRANGE_PATH,
   ZONE_GROUPS_PATH,
@@ -56,6 +57,7 @@ import {
 } from '@atlasdesk/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { LinkPreview } from '../media/link-preview.js';
+import { diagnosticsFor } from '../mcp/diagnostics.js';
 import { rasterMime, type RasterSlots } from '../media/raster.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
 import { BoardSearch } from '../storage/board-search.js';
@@ -313,6 +315,15 @@ export function boardRoutes(
       { onRequest: requireToken },
       async (request) => (await selectBoard(request)).agentSetup,
     );
+
+  app.get(AGENT_DIAGNOSTICS_PATH, { onRequest: requireToken }, async (request) =>
+    diagnosticsFor((await selectBoard(request)).store).report(),
+  );
+  app.delete(AGENT_DIAGNOSTICS_PATH, { onRequest: requireToken }, async (request) => {
+    const diagnostics = diagnosticsFor((await selectBoard(request)).store);
+    diagnostics.clear();
+    return diagnostics.report();
+  });
 
   app.get(BOARD_PATH, { onRequest: requireToken }, async (request, reply) => {
     const selected = (await selectBoard(request)).store;

@@ -1,8 +1,16 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { expect } from '@playwright/test';
-import { BoardState } from '../../shared/src/index.js';
+import {
+  AGENT_DIAGNOSTICS_PATH,
+  AgentSetup,
+  BoardState,
+  type AgentDiagnosticReport,
+} from '../../shared/src/index.js';
 import { endpointPath, readConnection } from '../../server/src/mcp/connection.js';
 import { connectMcp, launchMcp } from '../../server/test/mcp-client.js';
 import { demoNodeId, temporaryBoard } from '../fixtures/temporary-board.js';
@@ -71,6 +79,10 @@ test('copies a connection prompt and a working MCP configuration from the author
       const prompt = await page.evaluate(() => sessionStorage.getItem('test-copy'));
       expect(prompt).not.toContain('codex mcp add');
       expect(prompt).toContain('先只验证连接');
+      expect(prompt).toContain('revision({"overview":true})');
+      expect(prompt).not.toContain('snapshot');
+      expect(prompt).toContain('changes_since');
+      expect(prompt).toContain('create_zone');
       await dialog.getByLabel('客户端').selectOption('codex');
       await expect(dialog.getByRole('textbox', { name: '给 Agent 的连接指令' })).toHaveValue(
         /codex mcp add/,
@@ -94,9 +106,36 @@ test('copies a connection prompt and a working MCP configuration from the author
       expect(launch.args.at(-1)).toContain('项目 资料');
       const mcp = await launchMcp(launch);
       try {
+        expect(mcp.client.getInstructions()).toContain('compact:true');
+        const check = await mcp.client.callTool({
+          name: 'revision',
+          arguments: { overview: true },
+        });
+        expect(check.content).toEqual([
+          { type: 'text', text: expect.stringContaining('"nodeCount":0') },
+        ]);
         expect((await mcp.snapshot()).board).toMatchObject({ revision: 0, nodes: [] });
       } finally {
         await mcp.close();
+      }
+      await dialog.getByLabel('工具集').selectOption('organize');
+      const lightConfig = JSON.parse(
+        await dialog.getByRole('textbox', { name: 'MCP JSON 配置' }).inputValue(),
+      ) as typeof config;
+      const lightLaunch = lightConfig.mcpServers[`${name}-organize`]!;
+      expect(lightLaunch.args.slice(-2)).toEqual(['--tool-set', 'organize']);
+      const light = await launchMcp(lightLaunch);
+      try {
+        const tools = (await light.client.listTools()).tools.map(({ name }) => name);
+        expect(tools).toHaveLength(12);
+        expect(tools).toContain('arrange_board');
+        expect(tools).not.toContain('snapshot');
+        expect(light.client.getInstructions()).toContain('full tool set');
+        const unavailable = await light.client.callTool({ name: 'snapshot' });
+        expect(unavailable.isError).toBe(true);
+        expect(JSON.stringify(unavailable.content)).toContain('disabled');
+      } finally {
+        await light.close();
       }
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
@@ -105,6 +144,143 @@ test('copies a connection prompt and a working MCP configuration from the author
     }
   } finally {
     await directory.dispose();
+  }
+});
+
+test('accounts for stdio bytes, discovery, conflicts and pagination, with a redacted browser export', async ({
+  page,
+  request,
+  fixtureBoard: { app, root },
+}) => {
+  const headers = { Authorization: `Bearer ${app.token}` };
+  const url = `${app.origin}${AGENT_DIAGNOSTICS_PATH}`;
+  expect((await request.get(url)).status()).toBe(401);
+  expect((await request.delete(url)).status()).toBe(401);
+  const setup = AgentSetup.parse(
+    await (await request.get(`${app.origin}/api/v1/agent-setup`, { headers })).json(),
+  );
+  const child = spawn(setup.command, setup.args, { windowsHide: true });
+  const closed = once(child, 'close');
+  const lines = createInterface({ input: child.stdout });
+  const responseLines = lines[Symbol.asyncIterator]();
+  const measurements: { operation: string; requestBytes: number; responseBytes: number }[] = [];
+  let id = 0;
+  async function exchange(method: string, params: Record<string, unknown> = {}) {
+    const frame = JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params });
+    child.stdin.write(frame + '\n');
+    const { value: response, done } = await responseLines.next();
+    if (done) throw new Error('STDIO exited before responding');
+    const message = JSON.parse(response) as {
+      id: number;
+      result: { content?: { text: string }[]; isError?: boolean };
+    };
+    expect(message.id).toBe(id);
+    measurements.push({
+      operation: String(params.name ?? method),
+      requestBytes: Buffer.byteLength(frame),
+      responseBytes: Buffer.byteLength(response),
+    });
+    return message.result;
+  }
+  const call = (name: string, args: Record<string, unknown> = {}) =>
+    exchange('tools/call', { name, arguments: args });
+  try {
+    await exchange('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'unexported-client-name', version: '1' },
+    });
+    child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    await exchange('tools/list');
+    const snapshot = await call('snapshot');
+    expect(snapshot.isError).toBeFalsy();
+    const revision = (JSON.parse(snapshot.content![0]!.text) as { board: { revision: number } })
+      .board.revision;
+    const stale = { expectedRevision: revision + 1, nodeId: demoNodeId, title: '不导出🧪' };
+    expect((await call('update_node', stale)).isError).toBe(true);
+    expect((await call('update_node', stale)).isError).toBe(true);
+    const imported = await call('import_items', {
+      expectedRevision: revision + 1,
+      retryOnConflict: true,
+      compact: true,
+      items: [{ kind: 'link', url: 'https://example.invalid/diagnostic-import' }],
+    });
+    expect(imported.isError).toBeFalsy();
+    const pageArgs = { compact: true, limit: 1 };
+    const first = await call('list', pageArgs);
+    const { nextCursor } = JSON.parse(first.content![0]!.text) as { nextCursor: string };
+    expect(nextCursor).toBeTruthy();
+    await call('list', pageArgs);
+    await call('list', { ...pageArgs, cursor: nextCursor });
+    const report = (await (await request.get(url, { headers })).json()) as AgentDiagnosticReport;
+    expect(report.byteScope).toBe('json-rpc-utf8-without-newline');
+    expect(report.connections).toHaveLength(1);
+    const active = report.connections[0]!;
+    expect(active.active).toBe(true);
+    for (const row of active.operations) {
+      const captured = measurements.filter(({ operation }) => operation === row.operation);
+      expect(row.calls).toBe(captured.length);
+      expect(row.requestBytes).toBe(captured.reduce((sum, value) => sum + value.requestBytes, 0));
+      expect(row.responseBytes).toBe(captured.reduce((sum, value) => sum + value.responseBytes, 0));
+      expect(row.maxResponseBytes).toBe(
+        Math.max(...captured.map(({ responseBytes }) => responseBytes)),
+      );
+      expect(row.elapsedMs).toBeGreaterThanOrEqual(0);
+    }
+    expect(active.operations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ operation: 'tools/list', calls: 1 }),
+        expect.objectContaining({ operation: 'initialize', calls: 1 }),
+        expect.objectContaining({ operation: 'snapshot', fullSnapshots: 1 }),
+        expect.objectContaining({ operation: 'update_node', errors: 2, retries: 1, repeats: 0 }),
+        expect.objectContaining({
+          operation: 'import_items',
+          calls: 1,
+          errors: 0,
+          internalRetries: 1,
+        }),
+        expect.objectContaining({ operation: 'list', calls: 3, retries: 0, repeats: 1 }),
+      ]),
+    );
+    await page.goto(app.origin);
+    await connect(page, app.token);
+    await page.getByRole('button', { name: '画布菜单' }).click();
+    await page.getByRole('button', { name: '连接 Agent' }).click();
+    await page.getByRole('button', { name: '消耗诊断' }).click();
+    await expect(page.getByRole('rowheader', { name: 'tools/list' })).toBeVisible();
+    const downloadEvent = page.waitForEvent('download');
+    await page.getByRole('button', { name: '导出脱敏统计' }).click();
+    const download = await downloadEvent;
+    const raw = await readFile(await download.path(), 'utf8');
+    expect(JSON.parse(raw)).toEqual(report);
+    for (const secret of [
+      app.token,
+      root,
+      demoNodeId,
+      nextCursor,
+      '不导出',
+      'unexported-client-name',
+      'https://',
+    ]) {
+      expect(raw).not.toContain(secret);
+    }
+    await page.getByRole('button', { name: '清空统计' }).click();
+    await expect(page.getByText('当前没有调用记录。')).toBeVisible();
+    await call('list', pageArgs);
+    await page.getByRole('button', { name: '刷新统计' }).click();
+    await expect(page.getByRole('rowheader', { name: 'list', exact: true })).toBeVisible();
+    expect(
+      ((await (await request.get(url, { headers })).json()) as AgentDiagnosticReport)
+        .connections[0]!.operations[0],
+    ).toMatchObject({
+      operation: 'list',
+      calls: 1,
+      repeats: 0,
+    });
+  } finally {
+    child.kill();
+    lines.close();
+    await closed;
   }
 });
 
@@ -126,6 +302,67 @@ test('rejects a local IPC connection without the running board credential', asyn
   expect(rejection).toEqual({ received: 0, hadError: false });
 });
 
+test('organizes a board over stdio with six small receipts and no snapshot', async ({
+  page,
+  fixtureBoard,
+}) => {
+  const { app, root } = fixtureBoard;
+  const connection = await connectMcp(root);
+  try {
+    await page.goto(app.origin);
+    await connect(page, app.token);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const response = await connection.client.callTool({ name, arguments: args });
+      expect(response.isError).toBeFalsy();
+      expect(response).not.toHaveProperty('structuredContent');
+      expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThan(1500);
+      const [part] = response.content as { type: string; text: string }[];
+      if (part?.type !== 'text') throw new Error('Missing JSON');
+      return JSON.parse(part.text) as Record<string, unknown>;
+    };
+    const opts = { near: { x: 530, y: 100 }, width: 400, height: 340 };
+    const free = await call('find_free_space', opts);
+    const created = await call('create_zone', {
+      ...opts,
+      title: 'Agent 自动区',
+      expectedRevision: free.revision,
+    });
+    const zoneId = (created.zone as { id: string }).id;
+    await expect(page.getByRole('group', { name: 'Agent 自动区' })).toBeVisible();
+    const placed = await connection.client.callTool({
+      name: 'batch_arrange',
+      arguments: {
+        expectedRevision: created.revision,
+        moves: [{ nodeId: demoNodeId, placeInZone: zoneId }],
+      },
+    });
+    expect(placed.structuredContent).toMatchObject({ revision: 2, changed: true });
+    const moved = await call('move_zone', { expectedRevision: 2, zoneId, by: { dx: 50, dy: 20 } });
+    await expect(page.locator(`[data-node-id="${demoNodeId}"]`)).toHaveCSS(
+      'transform',
+      'matrix(1, 0, 0, 1, 596, 168)',
+    );
+    const arranged = await call('arrange_board', { expectedRevision: moved.revision });
+    expect(arranged.changed).toBe(true);
+    expect(await call('check_overlap', {})).toMatchObject({
+      revision: arranged.revision,
+      total: 0,
+    });
+    expect(await call('changes_since', { since: moved.revision })).toMatchObject({
+      revision: arranged.revision,
+      historyAvailable: true,
+      items: expect.arrayContaining([expect.objectContaining({ id: zoneId, op: 'updated' })]),
+    });
+    const persisted = BoardState.parse(
+      JSON.parse(await readFile(join(root, 'board.json'), 'utf8')),
+    );
+    expect(persisted.revision).toBe(arranged.revision);
+    expect(persisted.nodes[0]?.zoneId).toBe(zoneId);
+  } finally {
+    await connection.close();
+  }
+});
+
 test('a stdio MCP client groups and moves nodes, the browser animates, and the layout survives restart', async ({
   page,
   request,
@@ -135,12 +372,18 @@ test('a stdio MCP client groups and moves nodes, the browser animates, and the l
   const client = await connectMcp(root);
   try {
     expect((await client.client.listTools()).tools.map(({ name }) => name).sort()).toEqual([
+      'arrange_board',
       'batch_arrange',
+      'changes_since',
+      'check_overlap',
+      'create_zone',
       'delete_node',
+      'find_free_space',
       'get',
       'import_items',
       'list',
       'list_import_files',
+      'move_zone',
       'read_image',
       'read_markdown',
       'revision',

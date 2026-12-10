@@ -5,7 +5,14 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig([
-  globalIgnores(['**/dist/', 'coverage/', 'playwright-report/', 'test-results/', 'data/']),
+  globalIgnores([
+    '**/dist/',
+    'coverage/',
+    'playwright-report/',
+    'test-results/',
+    'validation-results/',
+    'data/',
+  ]),
   eslint.configs.recommended,
   tseslint.configs.recommended,
   {

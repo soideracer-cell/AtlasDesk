@@ -27,6 +27,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
+      - name: Run offline MCP token benchmarks
+        run: pnpm test:tokens
+      - name: Upload MCP token reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-token-report-${{ runner.os }}
+          path: validation-results/mcp-tokens/
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Install browser
         if: runner.os == 'Linux'
         run: pnpm exec playwright install --with-deps chromium

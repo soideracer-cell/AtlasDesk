@@ -1,18 +1,26 @@
 import { createConnection } from 'node:net';
 import { parseArgs } from 'node:util';
-import { endpointPath, readConnection } from './connection.js';
+import { endpointPath, organizeCapability, readConnection } from './connection.js';
 
 async function main() {
-  const { values } = parseArgs({ options: { 'data-dir': { type: 'string' } } });
+  const { values } = parseArgs({
+    options: {
+      'data-dir': { type: 'string' },
+      'tool-set': { type: 'string', default: 'full' },
+    },
+  });
+  if (values['tool-set'] !== 'full' && values['tool-set'] !== 'organize')
+    throw new Error('Use --tool-set full or --tool-set organize.');
   const directory = values['data-dir'] ?? process.env.ATLASDESK_DATA_DIR;
   if (!directory) throw new Error('Pass --data-dir <directory> or set ATLASDESK_DATA_DIR.');
   const connection = await readConnection(directory).catch(() => {
     throw new Error('Start AtlasDesk with the same --data-dir before connecting the MCP client.');
   });
+  const capability = Buffer.from(connection.capability, 'hex');
 
   const socket = createConnection(endpointPath(connection.endpoint));
   socket.once('connect', () => {
-    socket.write(Buffer.from(connection.capability, 'hex'));
+    socket.write(values['tool-set'] === 'organize' ? organizeCapability(capability) : capability);
     process.stdin.pipe(socket);
     socket.pipe(process.stdout, { end: false });
   });

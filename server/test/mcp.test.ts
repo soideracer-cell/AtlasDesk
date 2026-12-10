@@ -19,6 +19,7 @@ import { schedulePreviews } from '../src/media/preview-queue.js';
 import { RasterSlots } from '../src/media/raster.js';
 import { createBoardMcp } from '../src/mcp/tools.js';
 import { diskOperations } from '../src/storage/atomic-write.js';
+import { ChangeLog } from '../src/storage/change-log.js';
 import { BoardStore } from '../src/storage/board-store.js';
 import { allowFileImports, type ImportDirectory } from '../src/storage/import-directory.js';
 import { callMcp } from './mcp-client.js';
@@ -107,6 +108,254 @@ const save = (markdown: string) =>
 const snapshot = async () => BoardSnapshot.parse((await callMcp(client, 'snapshot')).data);
 const arrange = (request: BatchArrangeRequest) => callMcp(client, 'batch_arrange', request);
 
+async function singleJson(reader: Client, name: string, args: Record<string, unknown>) {
+  const reply = await reader.callTool({ name, arguments: args });
+  expect(reply.isError).toBeFalsy();
+  expect(reply).not.toHaveProperty('structuredContent');
+  expect(reply.content).toHaveLength(1);
+  const [part] = reply.content as { type: string; text: string }[];
+  if (part?.type !== 'text') throw new Error('Expected one JSON text');
+  return JSON.parse(part.text) as Record<string, unknown>;
+}
+
+it('creates, positions, moves and packs zones without reading a snapshot', async () => {
+  const snapshotRead = vi.spyOn(store, 'snapshot');
+  const space = { near: { x: 160, y: 140 }, width: 500, height: 400, gap: 32 };
+  const free = await singleJson(client, 'find_free_space', space);
+  expect(free).toMatchObject({ revision: 0, width: 500, height: 400 });
+  expect(free).not.toMatchObject(space.near);
+  const created = await singleJson(client, 'create_zone', {
+    ...space,
+    expectedRevision: 0,
+    title: '自动',
+    color: '#1144dd',
+  });
+  const target = created.zone as typeof zone;
+  expect(target).toMatchObject({ x: free.x, y: free.y, title: '自动', color: '#1144dd' });
+  expect(await singleJson(client, 'check_overlap', {})).toMatchObject({ total: 0 });
+  expect(
+    (await callMcp(client, 'create_zone', { title: 'stale', expectedRevision: 0 })).error?.code,
+  ).toBe('REVISION_CONFLICT');
+  expect(
+    (
+      await callMcp(client, 'batch_arrange', {
+        expectedRevision: 1,
+        moves: [{ nodeId: demoNodeId, placeInZone: target.id }],
+      })
+    ).data?.revision,
+  ).toBe(2);
+  const before = store.read();
+  const move = { expectedRevision: 2, zoneId: target.id };
+  expect(
+    (await callMcp(client, 'move_zone', { ...move, to: { x: 12500, y: -8000 } })).error?.code,
+  ).toBe('ZONE_NO_SPACE');
+  expect(
+    (await callMcp(client, 'move_zone', { ...move, to: { x: 999999, y: 0 } })).error?.code,
+  ).toBe('VALIDATION_ERROR');
+  expect(store.read()).toBe(before);
+  expect(
+    await singleJson(client, 'move_zone', { ...move, by: { dx: 900, dy: 100 } }),
+  ).toMatchObject({ revision: 3, movedNodes: 1, movedZones: 1 });
+  expect(store.read().nodes[0]).toMatchObject({
+    x: before.nodes[0]!.x + 900,
+    y: before.nodes[0]!.y + 100,
+    zoneId: target.id,
+  });
+  // Force a real conflict with the locked zone so the loose card must move.
+  await arrange({
+    expectedRevision: 3,
+    zoneOps: [],
+    moves: [{ nodeId: otherNode, x: target.x + 900, y: target.y + 100 }],
+  });
+  const current = store.read();
+  const layout = { expectedRevision: 4, lockedZoneIds: [target.id], mode: 'spacious' };
+  expect(await singleJson(client, 'arrange_board', { ...layout, dryRun: true })).toMatchObject({
+    revision: 4,
+    changed: false,
+    nodeCount: 1,
+    zoneCount: 0,
+  });
+  expect(store.read()).toBe(current);
+  expect(await singleJson(client, 'arrange_board', layout)).toMatchObject({
+    revision: 5,
+    changed: true,
+    nodeCount: 1,
+    zoneCount: 0,
+  });
+  expect(store.read().zones).toEqual(current.zones);
+  expect(store.read().nodes[0]).toEqual(current.nodes[0]);
+  expect(await singleJson(client, 'check_overlap', {})).toMatchObject({ total: 0 });
+  expect(snapshotRead).not.toHaveBeenCalled();
+});
+
+it('moves a group only on explicit request and locks all of its members together', async () => {
+  await arrange(batch);
+  const group = { id: randomUUID(), title: '编组', zoneIds: [zone.id, anotherZone.id] };
+  await store.updateZoneGroups({ op: 'create', expectedRevision: 1, group });
+  const opts = { zoneId: zone.id, expectedRevision: 2, to: { x: 800, y: 820 } };
+  expect((await callMcp(client, 'move_zone', opts)).error?.code).toBe('ZONE_GROUP_CONFLICT');
+  expect(await singleJson(client, 'revision', { zones: true })).toMatchObject({
+    zoneGroups: [group],
+  });
+  expect(await singleJson(client, 'move_zone', { ...opts, wholeGroup: true })).toMatchObject({
+    revision: 3,
+    movedNodes: 2,
+    movedZones: 2,
+  });
+  expect(store.read().zones[1]).toMatchObject({ x: 1450, y: 820 });
+  expect(store.read().nodes[1]).toMatchObject({ x: 1470, y: 850 });
+  expect(
+    await singleJson(client, 'arrange_board', { expectedRevision: 3, lockedZoneIds: [zone.id] }),
+  ).toMatchObject({ revision: 3, changed: false });
+  expect(await singleJson(client, 'changes_since', { since: 1 })).toMatchObject({
+    total: 5,
+    items: expect.arrayContaining([{ revision: 2, type: 'group', id: group.id, op: 'added' }]),
+  });
+});
+
+it('scopes overlap pairs, ignores touching and membership, and invalidates stale pages', async () => {
+  await arrange(batch);
+  expect(await singleJson(client, 'check_overlap', { zoneId: zone.id })).toMatchObject({
+    total: 0,
+  });
+  await arrange({
+    expectedRevision: 1,
+    zoneOps: [],
+    moves: [{ nodeId: otherNode, x: 144, y: 380, zoneId: zone.id }],
+  });
+  expect(await singleJson(client, 'check_overlap', {})).toMatchObject({ total: 0 });
+  await arrange({
+    expectedRevision: 2,
+    zoneOps: [],
+    moves: [{ nodeId: otherNode, x: 144, y: 160, zoneId: null }],
+  });
+  const opts = { zoneId: zone.id, limit: 1 };
+  const page = await singleJson(client, 'check_overlap', opts);
+  expect(page).toMatchObject({ total: 2, nextCursor: expect.any(String) });
+  expect(await singleJson(client, 'check_overlap', { zoneId: anotherZone.id })).toMatchObject({
+    total: 0,
+  });
+  const second = await singleJson(client, 'check_overlap', { ...opts, cursor: page.nextCursor });
+  expect(second.nextCursor).toBeNull();
+  expect(second.items).not.toEqual(page.items);
+  await singleJson(client, 'move_zone', {
+    zoneId: zone.id,
+    by: { dx: 1, dy: 0 },
+    expectedRevision: 3,
+    allowOverlap: true,
+  });
+  expect(
+    (await callMcp(client, 'check_overlap', { ...opts, cursor: page.nextCursor })).error?.code,
+  ).toBe('REVISION_CONFLICT');
+});
+
+it('tracks cross-client commits, deletion, pagination, restart and bounded history', async () => {
+  const other = await testClient();
+  await save('private new note');
+  const opts = { since: 0, limit: 1 };
+  await callMcp(client, 'delete_node', { nodeId: otherNode, expectedRevision: 1 });
+  const first = await singleJson(other, 'changes_since', opts);
+  expect(first).toMatchObject({
+    revision: 2,
+    total: 2,
+    items: [{ id: demoNodeId, op: 'updated', revision: 1, type: 'node' }],
+  });
+  expect(JSON.stringify(first)).not.toContain('private');
+  const next = { ...opts, cursor: first.nextCursor };
+  expect(await singleJson(other, 'changes_since', next)).toMatchObject({
+    items: [{ id: otherNode, op: 'deleted', revision: 2 }],
+    nextCursor: null,
+  });
+  expect((await callMcp(other, 'changes_since', { ...next, since: 1 })).error?.code).toBe(
+    'VALIDATION_ERROR',
+  );
+  expect(await singleJson(other, 'changes_since', { since: 2 })).toMatchObject({
+    historyAvailable: true,
+    total: 0,
+  });
+  expect((await callMcp(other, 'changes_since', { since: 3 })).error?.code).toBe(
+    'REVISION_CONFLICT',
+  );
+  const base = store.read();
+  const log = new ChangeLog();
+  for (let i = 1; i <= 65; i++) log.record({ ...base, revision: i - 1 }, { ...base, revision: i });
+  expect(log.since(0, 65)).toBeUndefined();
+  expect(log.since(1, 65)).toEqual([]);
+  await store.close();
+  const reopened = await BoardStore.open(folder.root);
+  sessions.push(() => reopened.close());
+  const reader = await testClient(undefined, reopened);
+  expect(await singleJson(reader, 'changes_since', { since: 0 })).toEqual({
+    revision: 2,
+    historyAvailable: false,
+    nextCursor: null,
+  });
+});
+
+it('bounds discovery, paginates Unicode notes and rejects stale note cursors', async () => {
+  expect(client.getInstructions()).toContain('compact:true');
+  expect(client.getInstructions()!.length).toBeLessThan(200);
+  const read = vi.spyOn(store, 'snapshot');
+  const overview = await singleJson(client, 'revision', { overview: true });
+  expect(overview).toMatchObject({ revision: 0, nodeCount: 2, zoneCount: 0, unassigned: 2 });
+  expect(overview).not.toHaveProperty('zones');
+  expect(await singleJson(client, 'list', { countOnly: true, zoneId: null })).toEqual({
+    revision: 0,
+    total: 2,
+  });
+  expect(read).not.toHaveBeenCalled();
+  await save('甲😀乙丁');
+  const opts = { nodeId: demoNodeId, limit: 2 };
+  const first = await singleJson(client, 'read_markdown', opts);
+  expect(first.markdown).toBe('甲😀');
+  const next = { ...opts, cursor: first.nextCursor };
+  expect(await singleJson(client, 'read_markdown', next)).toMatchObject({
+    markdown: '乙丁',
+    nextCursor: null,
+  });
+  const reply = await app.inject({
+    method: 'PUT',
+    url: noteUrl,
+    headers: ui,
+    payload: { expectedRevision: 1, markdown: 'changed' },
+  });
+  expect(reply.statusCode).toBe(200);
+  expect((await callMcp(client, 'read_markdown', next)).error?.code).toBe('VALIDATION_ERROR');
+});
+
+it('keeps file outcomes and reusable revisions in compact write receipts', async () => {
+  await writeFile(join(imports.root, 'one.txt'), 'one');
+  expect(await singleJson(client, 'list_import_files', { compact: true })).toMatchObject({
+    entries: [{ path: 'one.txt' }],
+  });
+  const receipt = await singleJson(client, 'import_items', {
+    compact: true,
+    expectedRevision: 0,
+    items: [
+      { kind: 'link', url: 'https://example.org/abc' },
+      { kind: 'file', path: 'one.txt' },
+    ],
+  });
+  const [nodeId, fileId] = receipt.nodeIds as string[];
+  expect(receipt).not.toHaveProperty('nodes');
+  expect(receipt).toMatchObject({ revision: 1, fileMoves: [{ nodeId: fileId, outcome: 'moved' }] });
+  expect(
+    await singleJson(client, 'update_node', {
+      nodeId,
+      expectedRevision: receipt.revision,
+      title: 'Changed',
+      compact: true,
+    }),
+  ).toEqual({ revision: 2, changed: true });
+  expect(await singleJson(client, 'get', { nodeId, compact: true })).toMatchObject({
+    title: 'Changed',
+  });
+  expect(await singleJson(client, 'search', { query: 'changed', countOnly: true })).toEqual({
+    revision: 2,
+    total: 1,
+  });
+});
+
 it('projects card fields and fits a complete link-heavy layout within 25 KB', async () => {
   const fixture = await temporaryBoard();
   sessions.push(fixture.dispose);
@@ -142,6 +391,33 @@ it('projects card fields and fits a complete link-heavy layout within 25 KB', as
   sessions.push(() => fixtureStore.close());
   const reader = await testClient(undefined, fixtureStore);
   const example = links[0]!;
+  const info = await singleJson(reader, 'revision', { zones: true });
+  expect(info).toMatchObject({
+    nodeCount: 387,
+    zoneCount: 40,
+    kinds: { link: 385 },
+    zones: expect.arrayContaining([{ id: example.zoneId, title: zones[0]!.title, count: 10 }]),
+  });
+  const check = await reader.callTool({ name: 'revision', arguments: { overview: true } });
+  expect(Buffer.byteLength(JSON.stringify(check))).toBeLessThan(300);
+  const brief = await singleJson(reader, 'list', { compact: true, kind: 'link' });
+  expect(brief.items).toHaveLength(10);
+  expect(brief).toMatchObject({ total: 385, revision: 0, nextCursor: expect.any(String) });
+  expect(Object.keys((brief.items as object[])[0]!)).toEqual(['id', 'name']);
+  const next = await singleJson(reader, 'list', {
+    compact: true,
+    kind: 'link',
+    cursor: brief.nextCursor,
+  });
+  expect(next.items).not.toEqual(brief.items);
+  const projectedLayout = await singleJson(reader, 'snapshot', {
+    compact: true,
+    fields: ['id', 'x'],
+    zoneIds: [example.zoneId],
+  });
+  expect(projectedLayout.board).toMatchObject({
+    nodes: expect.arrayContaining([{ id: example.id, x: example.x }]),
+  });
   const scope = { zoneIds: [example.zoneId], includeCoordinates: false, includeSummaries: false };
   const defaultSnapshot = await callMcp(reader, 'snapshot', scope);
   expect(defaultSnapshot.data).toMatchObject({
@@ -207,6 +483,7 @@ it('projects card fields and fits a complete link-heavy layout within 25 KB', as
   });
 
   const reply = await reader.callTool({ name: 'snapshot', arguments: flags });
+  expect(await reader.callTool({ name: 'snapshot', arguments: { compact: true } })).toEqual(reply);
   expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThan(25_000);
   expect(reply).not.toHaveProperty('structuredContent');
   const content = Array.isArray(reply.content) && reply.content[0];
@@ -480,12 +757,18 @@ it('only retries a stale import with explicit permission and moves each source o
 it('exposes the MCP tools, limits snapshot data and removes Agent HTTP access', async () => {
   const tools = (await client.listTools()).tools;
   expect(tools.map(({ name }) => name).sort()).toEqual([
+    'arrange_board',
     'batch_arrange',
+    'changes_since',
+    'check_overlap',
+    'create_zone',
     'delete_node',
+    'find_free_space',
     'get',
     'import_items',
     'list',
     'list_import_files',
+    'move_zone',
     'read_image',
     'read_markdown',
     'revision',

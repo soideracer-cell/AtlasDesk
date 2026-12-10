@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import {
+  MAX_MARKDOWN_BYTES,
   hasSeparateFileFields,
   Id,
   imageFileName,
@@ -15,8 +16,12 @@ import { z } from 'zod';
 import { searchableNames } from '../storage/board-search.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
 
-const Cursor = z.string().regex(/^\d{1,16}\.\d{1,4}\.[0-9a-f]{24}$/);
-const pageFields = { limit: z.int().min(1).max(MAX_NODES).optional(), cursor: Cursor.optional() };
+export const Cursor = z.string().regex(/^\d{1,16}\.\d{1,7}\.[0-9a-f]{24}$/);
+const pageFields = {
+  compact: z.boolean().optional(),
+  limit: z.int().min(1).max(MAX_NODES).optional(),
+  cursor: Cursor.optional(),
+};
 const NodeField = z.enum([
   'id',
   'kind',
@@ -43,12 +48,10 @@ const Fields = z
   .min(1)
   .max(NodeField.options.length)
   .refine((fields) => new Set(fields).size === fields.length, 'Duplicate card field')
-  .optional()
-  .describe(
-    'Return only these card fields when applicable. Does not change filtering or zone metadata.',
-  );
+  .optional();
 export const ListInput = z.strictObject({
   ...pageFields,
+  countOnly: z.boolean().optional(),
   zoneId: Id.nullable().optional(),
   kind: z.enum(['link', 'file', 'markdown', 'image']).optional(),
   fields: Fields,
@@ -61,11 +64,74 @@ export const SnapshotInput = z.strictObject({
   zoneIds: z.array(Id).max(MAX_ZONES).optional(),
   includeSummaries: z.boolean().optional(),
   includeCoordinates: z.boolean().optional(),
-  includeDescriptions: z.boolean().optional().describe('Pass false to omit link descriptions.'),
-  includeFavicons: z.boolean().optional().describe('Pass false to omit favicon references.'),
+  includeDescriptions: z.boolean().optional(),
+  includeFavicons: z.boolean().optional(),
   fields: Fields,
 });
-export const GetInput = z.strictObject({ nodeId: Id, body: z.boolean().optional() });
+export const GetInput = z.strictObject({
+  nodeId: Id,
+  body: z.boolean().optional(),
+  compact: z.boolean().optional(),
+});
+export const RevisionInput = z.strictObject({
+  overview: z.boolean().optional(),
+  zones: z.boolean().optional(),
+});
+
+export function agentRevision(
+  board: BoardState,
+  { overview, zones }: z.infer<typeof RevisionInput>,
+) {
+  const { revision } = board;
+  if (!overview && !zones) return { revision };
+  const kinds = { link: 0, markdown: 0, file: 0, image: 0 };
+  const counts = new Map<string | null, number>();
+  for (const { kind, zoneId } of board.nodes) {
+    kinds[kind]++;
+    counts.set(zoneId, (counts.get(zoneId) ?? 0) + 1);
+  }
+  return {
+    revision,
+    nodeCount: board.nodes.length,
+    zoneCount: board.zones.length,
+    kinds,
+    unassigned: counts.get(null) ?? 0,
+    ...(zones && {
+      ...(board.zoneGroups?.length && { zoneGroups: board.zoneGroups }),
+      zones: board.zones.map(({ id, title }) => ({ id, title, count: counts.get(id) ?? 0 })),
+    }),
+  };
+}
+
+export const MarkdownInput = z.strictObject({
+  nodeId: Id,
+  limit: z.int().min(1).max(MAX_MARKDOWN_BYTES).optional(),
+  cursor: z
+    .string()
+    .regex(/^[0-9a-f-]{36}\.\d{1,6}$/)
+    .optional(),
+});
+
+export async function agentMarkdown(
+  store: BoardStore,
+  { nodeId, limit, cursor }: z.infer<typeof MarkdownInput>,
+) {
+  const note = await store.readNote(nodeId);
+  if (limit === undefined && cursor === undefined) return note;
+  const [version, offset] = cursor?.split('.') ?? [note.contentId, '0'];
+  if (version !== note.contentId)
+    throw new BoardError('VALIDATION_ERROR', 'Note changed or cursor mismatch. Restart reading.');
+  const chars = Array.from(note.markdown);
+  const start = Number(offset);
+  if (cursor && (start < 1 || start >= chars.length))
+    throw new BoardError('VALIDATION_ERROR', 'Invalid note offset');
+  const end = start + (limit ?? 1000);
+  return {
+    ...note,
+    markdown: chars.slice(start, end).join(''),
+    nextCursor: end < chars.length ? note.contentId + '.' + end : null,
+  };
+}
 
 type PageInput = z.infer<typeof ListInput>;
 type SnapshotOptions = z.infer<typeof SnapshotInput>;
@@ -75,10 +141,10 @@ const layoutKinds = ['link', 'markdown', 'file', 'image'] as const;
 export function usesLayoutRows(args: SnapshotOptions) {
   return (
     args.fields === undefined &&
-    args.includeCoordinates === false &&
-    args.includeSummaries === false &&
-    args.includeDescriptions === false &&
-    args.includeFavicons === false
+    (args.includeCoordinates ?? !args.compact) === false &&
+    (args.includeSummaries ?? !args.compact) === false &&
+    (args.includeDescriptions ?? !args.compact) === false &&
+    (args.includeFavicons ?? !args.compact) === false
   );
 }
 
@@ -89,7 +155,11 @@ function page<T>(
   cursor: string | undefined,
   scope: unknown[],
 ) {
-  if (cursor === undefined && items.length <= limit) return { items, nextCursor: null };
+  const { start, end, nextCursor } = pageWindow(board, items.length, limit, cursor, scope);
+  return { items: items.slice(start, end), nextCursor };
+}
+
+export function pageStart(board: BoardState, cursor: string | undefined, scope: unknown[]) {
   const key = createHash('sha256')
     .update(JSON.stringify([board.boardId, ...scope]))
     .digest('hex')
@@ -106,13 +176,26 @@ function page<T>(
         board.revision,
       );
     start = Number(offset);
-    if (start < 1 || start >= items.length)
-      throw new BoardError('VALIDATION_ERROR', 'Invalid page offset');
+    if (start < 1) throw new BoardError('VALIDATION_ERROR', 'Invalid page offset');
   }
+  return { start, token: (offset: number) => `${board.revision}.${offset}.${key}` };
+}
+
+export function pageWindow(
+  board: BoardState,
+  total: number,
+  limit: number,
+  cursor: string | undefined,
+  scope: unknown[],
+) {
+  if (cursor === undefined && total <= limit) return { start: 0, end: total, nextCursor: null };
+  const { start, token } = pageStart(board, cursor, scope);
+  if (cursor && start >= total) throw new BoardError('VALIDATION_ERROR', 'Invalid page offset');
   const end = start + limit;
   return {
-    items: items.slice(start, end),
-    nextCursor: end < items.length ? `${board.revision}.${end}.${key}` : null,
+    start,
+    end,
+    nextCursor: end < total ? token(end) : null,
   };
 }
 
@@ -174,9 +257,10 @@ export async function agentSnapshot(store: BoardStore, args: SnapshotOptions) {
     cursor,
     limit = MAX_NODES,
     includeSummaries = legacy,
-    includeCoordinates = true,
-    includeDescriptions = true,
-    includeFavicons = true,
+    includeCoordinates = !args.compact ||
+      !!args.fields?.some((field) => ['x', 'y', 'width', 'height'].includes(field)),
+    includeDescriptions = !args.compact || !!args.fields?.includes('description'),
+    includeFavicons = !args.compact || !!args.fields?.includes('favicon'),
     fields,
   } = args;
   const layoutRows = usesLayoutRows(args);
@@ -301,7 +385,13 @@ function index(board: BoardState) {
 }
 
 export function agentList(board: BoardState, args: PageInput, query?: string) {
-  const { kind, zoneId, cursor, limit = query === undefined ? 50 : 20, fields } = args;
+  const {
+    kind,
+    zoneId,
+    cursor,
+    limit = args.compact ? 10 : query === undefined ? 50 : 20,
+    fields = args.compact ? ['id', 'name'] : undefined,
+  } = args;
   const selectedFields = fields && new Set(fields);
   const term = query?.toLowerCase();
   const { entries, byCharacter } = index(board);
@@ -318,6 +408,10 @@ export function agentList(board: BoardState, args: PageInput, query?: string) {
       (zoneId === undefined || node.zoneId === zoneId) &&
       (term === undefined || terms.some((value) => value.includes(term))),
   );
+  if (args.countOnly) {
+    if (cursor) throw new BoardError('VALIDATION_ERROR', 'Counts do not accept a cursor');
+    return { revision: board.revision, total: matches.length };
+  }
   const scope = [
     term === undefined ? 'list' : 'search',
     term,
@@ -327,6 +421,7 @@ export function agentList(board: BoardState, args: PageInput, query?: string) {
   ];
   const { items, nextCursor } = page(board, matches, limit, cursor, scope);
   return {
+    ...(args.compact && { revision: board.revision, total: matches.length }),
     items: items.map(({ node, name }) =>
       selectedFields
         ? projectNode(node, agentNode(node), selectedFields, name)

@@ -13,6 +13,27 @@ export const ARRANGE_PATH = '/api/v1/board/layout';
 export const ZONE_GROUPS_PATH = '/api/v1/board/zone-groups';
 export const RETRY_ICONS_PATH = '/api/v1/board/retry-icons';
 export const AGENT_SETUP_PATH = '/api/v1/agent-setup';
+export const AGENT_DIAGNOSTICS_PATH = '/api/v1/agent-diagnostics';
+
+export interface AgentDiagnosticMetrics {
+  operation: string;
+  calls: number;
+  errors: number;
+  requestBytes: number;
+  responseBytes: number;
+  maxResponseBytes: number;
+  elapsedMs: number;
+  fullSnapshots: number;
+  retries: number;
+  repeats: number;
+  internalRetries: number;
+}
+
+export interface AgentDiagnosticReport {
+  version: 1;
+  byteScope: 'json-rpc-utf8-without-newline';
+  connections: { id: number; active: boolean; operations: AgentDiagnosticMetrics[] }[];
+}
 
 export const AgentSetup = z.strictObject({
   name: z.string().regex(/^atlasdesk-[0-9a-f]{12}$/),

@@ -1,7 +1,13 @@
 import { AGENT_SETUP_PATH, AgentSetup } from '@atlasdesk/shared';
 import { useEffect, useRef, useState } from 'react';
 import { localHeaders } from '../api/local-headers.js';
-import { agentClients, connectionText, type AgentClient } from './connection-text.js';
+import { AgentDiagnostics } from './AgentDiagnostics.js';
+import {
+  agentClients,
+  connectionText,
+  type AgentClient,
+  type AgentToolSet,
+} from './connection-text.js';
 
 const formats = {
   prompt: '连接指令',
@@ -30,6 +36,8 @@ export function AgentConnection({
   const [failed, setFailed] = useState(false);
   const [view, setView] = useState<Format>('prompt');
   const [client, setClient] = useState<AgentClient>('generic');
+  const [toolSet, setToolSet] = useState<AgentToolSet>('full');
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
@@ -61,7 +69,7 @@ export function AgentConnection({
     return () => controller.abort();
   }, [token, onExpired, boardId]);
 
-  const value = setup ? connectionText(setup, client)[view] : '';
+  const value = setup ? connectionText(setup, client, toolSet)[view] : '';
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
@@ -96,6 +104,22 @@ export function AgentConnection({
             把连接指令发给在同一台电脑上运行、支持本机 MCP 的 Agent。保持 AtlasDesk
             运行。首次注册后，客户端可能需要重启或开启新会话。
           </p>
+          <label>
+            工具集{' '}
+            <select
+              value={toolSet}
+              onChange={(event) => {
+                setToolSet(event.target.value as AgentToolSet);
+                setFeedback('');
+              }}
+            >
+              <option value="full">完整工具集</option>
+              <option value="organize">轻量整理</option>
+            </select>
+          </label>
+          {toolSet === 'organize' && (
+            <p>支持查找、收藏网页、布局和增量核对。其他操作请连接完整工具集。</p>
+          )}
           <p>
             {setup.fileImportEnabled
               ? '已授权从收件目录导入文件。'
@@ -154,6 +178,18 @@ export function AgentConnection({
             </button>
             <span role="status">{feedback}</span>
           </div>
+          <div className="agent-connection-actions">
+            <button
+              type="button"
+              aria-expanded={showDiagnostics}
+              onClick={() => setShowDiagnostics(!showDiagnostics)}
+            >
+              消耗诊断
+            </button>
+          </div>
+          {showDiagnostics && (
+            <AgentDiagnostics key={boardId} token={token} boardId={boardId} onExpired={onExpired} />
+          )}
         </>
       ) : failed ? (
         <p role="alert">无法读取连接信息，请关闭后重试。</p>

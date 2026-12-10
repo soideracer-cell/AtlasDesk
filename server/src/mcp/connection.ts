@@ -1,15 +1,17 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { z } from 'zod';
 import type { RasterSlots } from '../media/raster.js';
 import type { BoardStore } from '../storage/board-store.js';
 import { LOCK_NAME, MCP_CONNECTION_FILE } from '../storage/directory-lock.js';
 import type { ImportDirectory } from '../storage/import-directory.js';
 import { checkedFile } from '../storage/paths.js';
+import { diagnosticsFor } from './diagnostics.js';
 import { createBoardMcp } from './tools.js';
 
 const Connection = z.strictObject({
@@ -17,6 +19,10 @@ const Connection = z.strictObject({
   capability: z.string().regex(/^[0-9a-f]{64}$/),
 });
 const capabilityBytes = 32;
+
+export function organizeCapability(capability: Buffer) {
+  return createHmac('sha256', capability).update('atlasdesk:tool-set:organize').digest();
+}
 
 export function endpointPath(id: string) {
   return process.platform === 'win32'
@@ -44,6 +50,8 @@ export async function listenForMcp(
     capability: randomBytes(capabilityBytes).toString('hex'),
   };
   const capability = Buffer.from(connection.capability, 'hex');
+  const organizeKey = organizeCapability(capability);
+  const diagnostics = diagnosticsFor(store);
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -54,17 +62,43 @@ export async function listenForMcp(
       const presented = socket.read(capabilityBytes) as Buffer | null;
       if (!presented) return;
       socket.off('readable', authenticate);
-      if (!timingSafeEqual(presented, capability)) {
+      const organize = timingSafeEqual(presented, organizeKey);
+      if (!organize && !timingSafeEqual(presented, capability)) {
         socket.destroy();
         return;
       }
       socket.setTimeout(0);
-      const mcp = createBoardMcp(store, importDirectory, rasterSlots);
+      const knownTools = new Set<string>();
+      const meter = diagnostics.open(knownTools);
+      const mcp = createBoardMcp(store, importDirectory, rasterSlots, {
+        organize,
+        knownTools,
+        internalRetry: meter.internalRetry,
+      });
       const transport = new StdioServerTransport(socket, socket, {
         maxBufferSize: 2 * 1024 * 1024,
       });
-      socket.once('close', () => void mcp.close().catch(() => undefined));
-      void mcp.connect(transport).then(
+      const observed: Transport = {
+        start() {
+          transport.onmessage = (message) => {
+            meter.receive(message);
+            observed.onmessage?.(message);
+          };
+          transport.onclose = observed.onclose;
+          transport.onerror = observed.onerror;
+          return transport.start();
+        },
+        send(message) {
+          meter.send(message);
+          return transport.send(message);
+        },
+        close: () => transport.close(),
+      };
+      socket.once('close', () => {
+        meter.close();
+        void mcp.close().catch(() => undefined);
+      });
+      void mcp.connect(observed).then(
         () => socket.resume(),
         () => socket.destroy(),
       );

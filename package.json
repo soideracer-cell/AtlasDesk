@@ -1,6 +1,6 @@
 {
   "name": "atlasdesk",
-  "version": "0.4.5-mcp.2",
+  "version": "0.4.6",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,7 @@
     "test:integration": "pnpm build:shared && vitest run --project integration",
     "test:watch": "pnpm build:shared && vitest",
     "test:e2e": "playwright test",
+    "test:tokens": "node --import ./tests/fixtures/block-server-egress.mjs --import tsx server/test/tokens/run.ts",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && vitest run"
   },
   "devDependencies": {
@@ -31,6 +32,7 @@
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "17.14.0",
+    "js-tiktoken": "1.0.21",
     "jsdom": "^29.1.1",
     "prettier": "^3.10.1",
     "tsx": "^4.23.15",

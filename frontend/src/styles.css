@@ -506,6 +506,33 @@
   outline-offset: 2px;
 }
 
+.agent-diagnostics,
+.agent-diagnostics details {
+  min-width: 0;
+}
+
+.agent-diagnostics .agent-connection-actions {
+  flex-wrap: wrap;
+  margin-block: 0.5rem;
+}
+
+.agent-diagnostics-scroll {
+  overflow-x: auto;
+}
+
+.agent-diagnostics table {
+  border-collapse: collapse;
+  white-space: nowrap;
+  font-size: 0.875rem;
+}
+
+.agent-diagnostics th,
+.agent-diagnostics td {
+  padding: 0.375rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
 .canvas-search-dialog input,
 .link-title-dialog input {
   width: 100%;

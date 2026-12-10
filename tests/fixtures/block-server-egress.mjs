@@ -8,7 +8,11 @@ function unavailable() {
 }
 
 // Incoming loopback requests still use the real production server and filesystem.
-Socket.prototype.connect = function () {
+const connect = Socket.prototype.connect;
+Socket.prototype.connect = function (...args) {
+  const [target] = Array.isArray(args[0]) ? args[0] : args;
+  if (target && typeof target === 'object' && typeof target.path === 'string')
+    return connect.apply(this, args);
   throw unavailable();
 };
 dns.Resolver.prototype.resolve4 = dns.Resolver.prototype.resolve6 = async function () {

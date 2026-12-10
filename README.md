@@ -2,7 +2,7 @@
 
 AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支持画布平移缩放、Markdown 便签、本地图片和离线链接卡片。Agent 可通过本机 MCP 批量导入便签、图片、网页和附件，再按内容分组整理。
 
-[v0.4.5-mcp.2 MCP 轻量读取](docs/MILESTONES.md#v045-mcp2-交付记录) · [v0.4.4 大画布性能更新](docs/RELEASE_v0.4.4.md) · [v0.4.3 更新与 Inbox 导入](docs/RELEASE_v0.4.3.md) · [v0.4.2 更新与便签迁移](docs/RELEASE_v0.4.2.md) · [v0.4.1 修复与升级说明](docs/RELEASE_v0.4.1.md) · [v0.4.0 更新与升级指南](docs/RELEASE_v0.4.0.md) · [v0.3.0 本地试用说明](docs/RELEASE_v0.3.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
+[v0.4.6 Agent 整理与消耗诊断](docs/RELEASE_v0.4.6.md) · [v0.4.5-mcp.2 MCP 轻量读取](docs/MILESTONES.md#v045-mcp2-交付记录) · [v0.4.4 大画布性能更新](docs/RELEASE_v0.4.4.md) · [v0.4.3 更新与 Inbox 导入](docs/RELEASE_v0.4.3.md) · [v0.4.2 更新与便签迁移](docs/RELEASE_v0.4.2.md) · [v0.4.1 修复与升级说明](docs/RELEASE_v0.4.1.md) · [v0.4.0 更新与升级指南](docs/RELEASE_v0.4.0.md) · [v0.3.0 本地试用说明](docs/RELEASE_v0.3.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
 
 ## Windows 便携版
 
@@ -111,6 +111,31 @@ pnpm start --data-dir $atlasData --import-root $atlasInbox
 }
 ```
 
+### Agent 按需读取
+
+验证连接和查看规模用 `revision({"overview":true})`，只拿写入版本用 `revision({})`。需要分区 ID、标题和数量时用 `revision({"zones":true})`。避免用无参 `snapshot` 做连接检查，它会读取整个画布和便签摘要。
+
+- 找卡片用 `search({"query":"关键词","compact":true})`，浏览用 `list({"compact":true})`。默认每页 10 个 ID 和名称，同时返回总数及版本。只统计时传 `countOnly:true`，无需逐页遍历。需要更多字段时显式指定 `fields`。
+- 读长便签用 `read_markdown({"nodeId":"…","limit":1000})`，需要继续时传回 `cursor`。只在需要完整内容时用 `get` 加 `body:true`。
+- 整理单区用 `batch_arrange` 的 `layout:"grid"` 和 `zoneId`，无需先读成员。需要全板归属才用 `snapshot({"compact":true})`。只看局部坐标可给 `list` 传 `zoneId`、`compact:true` 和 `fields:["id","x","y","width","height"]`。
+- `get`、`list_import_files`、`import_items`、`update_node` 也支持 `compact:true`。收件目录默认每页 20 项，导入按原顺序返回 `nodeIds` 并保留文件处理结果，改名省略卡片详情。写入复用返回的版本。
+- 上述轻量调用只返回一份 JSON 文本，客户端从 `content[0].text` 解析。旧版便携包请沿用下方原有参数。
+
+### Agent 布局和增量同步
+
+以下六个工具均直接返回一份 JSON 文本，不用先取全板快照。写入时传当前 `expectedRevision`，后续复用回执中的 `revision`。下面的数字和 ID 仅作示例。
+
+| 工具              | 示例参数                                                     | 使用方式                                                                                                                                       |
+| ----------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `find_free_space` | `{"width":600,"height":420,"near":{"x":0,"y":0}}`            | 查询能容纳矩形的空位，返回位置、尺寸和版本，不预留空间。                                                                                       |
+| `create_zone`     | `{"expectedRevision":7,"title":"待整理"}`                    | 直接建区并自动避让，返回 `zone.id` 和位置。可指定 `color`、`near`、`width`、`height`、`gap`。默认尺寸 800×600，间隔 32。                       |
+| `move_zone`       | `{"expectedRevision":8,"zoneId":"…","by":{"dx":100,"dy":0}}` | 连同成员平移，也可用 `to:{"x":500,"y":100}` 指定左上角。移动整个编组需 `wholeGroup:true`。默认拒绝外部重叠，明确允许时传 `allowOverlap:true`。 |
+| `arrange_board`   | `{"expectedRevision":9,"mode":"spacious","dryRun":true}`     | 预览影响数量，去掉 `dryRun` 提交。默认 `compact`，可用 `lockedZoneIds` 固定分区及所在编组。保留区内相对位置。                                  |
+| `check_overlap`   | `{"zoneId":"…","limit":10}`                                  | 只列重叠对及总数。省略分区查全板，忽略边缘接触及卡片与所属分区的重叠。                                                                         |
+| `changes_since`   | `{"since":7,"limit":20}`                                     | 列出该版本之后卡片、分区和编组的新增、更新、删除记录，仅含类型、ID、动作和版本。需要详情再按 ID 查。                                           |
+
+最后两项默认每页 20 条，最多 100 条。用相同筛选和 `cursor` 续取，直到 `nextCursor` 为空。查增量时保留原 `since`，读完再推进到返回的版本。服务仅在内存保留最近 64 次提交。重启、重新打开画布或超出窗口时，若收到 `historyAvailable:false`，用 `revision({"zones":true})`、`list` 或 `get` 按需重建当前视图。分页期间版本变化需重查。
+
 连接后，可以给 Agent 以下指令。
 
 > 导入 AtlasDesk 收件目录里的 Markdown 和图片。读便签原文、查看图片预览，按主题创建 Zone，把相关资料摆在一起。
@@ -149,6 +174,12 @@ URL 导入可离线完成。成功获取的网页标题、简介和图标保存�
 
 导入和整理各自整批提交。先用 `revision` 取版本，之后可将 `import_items` 返回的新版本和节点 ID 直接交给 `batch_arrange`。`REVISION_CONFLICT` 会返回 `currentRevision`，按需查看受影响的卡片或分区再提交。分页期间若画布发生变化，从第一页重新查询。`import_items` 可设 `retryOnConflict: true`，授权服务端在导入开始前遇到版本冲突时重试一次。提交超时后先用 `search` 或 `get` 核对结果，以免重复提交。页面打开时会自动同步，重启后可重新连接 MCP 读取已保存的画布。
 
+### Agent 轻量整理和消耗诊断
+
+「连接 Agent」里的「轻量整理」适用于查找、收藏网页、建区、移动、排版和增量核对。全量导出、改名、删卡、读取原文和图片、列出收件目录可使用「完整工具集」。已有配置默认连接完整工具集。命令行可显式使用 `--tool-set organize`。文件导入仍受启动时的目录授权限制。
+
+在同一窗口打开「消耗诊断」，可以按连接和工具查看调用、错误、重试、累计耗时、请求和响应字节，也能刷新、清空或下载脱敏 JSON。初始化和工具发现各有一行。字节基于紧凑 JSON 的 UTF-8 序列化，计入 JSON-RPC 外层，省略行结束符。统计保存在当前画布的运行内存，服务停止时清空。
+
 ## 本地数据与恢复
 
 - 一个数据目录对应一个画布和一个服务进程。使用工作区及前端静态目录外的本地磁盘目录，如 `%LOCALAPPDATA%\AtlasDesk\Board`。启动时会检查目录链接解析后的真实位置。若曾将数据放在工作区内，停服后复制整个数据目录到外部位置，再更新 `--data-dir`。运行期间请通过 AtlasDesk 写入，同步盘、网络盘和直接修改运行中的数据目录不在支持范围内。
@@ -181,6 +212,12 @@ pnpm test:e2e windows-clipboard.spec.ts
 
 CI 在 Windows 和 Linux 上执行质量检查与构建，在 Linux 上执行 Chromium 冒烟测试。
 
+### Agent Token 验收
+
+从 v0.4.6 开始，每个版本都要完成[离线 Token 基准和真实 Agent 任务验收](docs/MCP_TOKEN_BENCHMARK.md)。涉及 MCP、连接指令、工具说明、检索或响应结构时，同步更新对应测试。比较完整任务的调用次数、请求、响应、工具发现成本和全板读取次数，不能只看单次响应大小。
+
+先运行 `pnpm build`，再运行 `pnpm test:tokens`。依赖安装后，基准通过本机 STDIO 运行，阻断测试进程的出站 TCP 和 DNS，并将明细与摘要写入 `validation-results/mcp-tokens/`。真实 Agent 另用已登录 ChatGPT 的 Codex CLI 验证。执行 `pnpm exec tsx server/test/tokens/agent.ts` 跑冷连接任务，再用 `pnpm exec tsx server/test/tokens/agent-reuse.ts` 验证同一连接上的后续任务。两项验收均使用合成画布。
+
 ### 画布性能采样
 
 以下命令对 500 个混合节点进行 5 秒拖拽与缩放采样。它会输出浏览器版本、CPU、可见节点数和帧间隔。
@@ -195,9 +232,9 @@ Windows 实测环境为 Intel Core i5-8400、Chrome 158.0.8127.37 无头模式�
 
 ## Agent 接手开发
 
-继续开发从 `main` 开始。需要复现当前发布版时，检出 `v0.4.5-mcp.2` 并按上面的打包步骤构建。如果要让 Agent 整理画布，请按 [连接 MCP Agent](#连接-mcp-agent) 操作。
+继续开发从 `main` 开始。需要复现 v0.4.6 时，检出 `v0.4.6` 并按上面的打包步骤构建。如果要让 Agent 整理画布，请按 [连接 MCP Agent](#连接-mcp-agent) 操作。
 
-建议按以下顺序阅读，再打开任务相关的代码和测试。
+后续版本按[版本开发路线与验收标准](<docs/AtlasDesk 下一版本开发记录.md>)排期。先确认当前版本、需求编号和工作区已有进度，再按以下顺序阅读。
 
 1. 本 README 的[本地启动](#本地启动)、[本地数据与恢复](#本地数据与恢复)和[验证](#验证)，了解怎么启动、隔离数据和运行检查。
 2. [技术规范](docs/TECH_SPEC.md)和[架构审阅](docs/ARCHITECTURE_REVIEW.md)，了解画布目录、每张画布的提交规则、MCP 边界和网页抓取约束。
@@ -215,18 +252,19 @@ Windows 实测环境为 Intel Core i5-8400、Chrome 158.0.8127.37 无头模式�
 ### 发布 Windows 便携版
 
 1. 确认根目录和各工作区的版本号一致，更新 `docs/RELEASE_v<版本>.md`，记录变更、适用的旧版本和回退步骤。
-2. 从待发布的源码执行 `pnpm check`、`pnpm build` 和浏览器回归。按 [Windows 便携版](#windows-便携版) 的命令生成 ZIP 和 `.sha256` 文件。
+2. 先完成 [Agent Token 验收](#agent-token-验收)并关联报告。从待发布的源码执行 `pnpm check`、`pnpm build` 和浏览器回归。按 [Windows 便携版](#windows-便携版) 的命令生成 ZIP 和 `.sha256` 文件。
 3. 在独立目录解压，用旧数据的副本验证升级、重启和 Agent 连接。确认压缩包中没有个人画布和设置。
 4. 将版本标签指向已验证的源码提交。在 GitHub Release 附上 ZIP、`.sha256` 和更新说明。发布后核对标签提交、资产大小和发布包 SHA-256。
 
 ## 工程文档
 
-- [下一版本开发记录](<docs/AtlasDesk 下一版本开发记录.md>)
+- [版本开发路线与验收标准（v0.4.6 至 v1.0.0）](<docs/AtlasDesk 下一版本开发记录.md>)
 - [架构审阅与风险清单](docs/ARCHITECTURE_REVIEW.md)
 - [技术规范](docs/TECH_SPEC.md)
 - [代码规范与测试策略](docs/CODE_AND_TEST_STANDARDS.md)
+- [MCP Token 基准、任务预算与验收记录](docs/MCP_TOKEN_BENCHMARK.md)
 - [开发里程碑与验收记录](docs/MILESTONES.md)
-- [下一大版本开发大纲](<docs/AtlasDesk 下一大版本开发大纲.md>) · [分阶段开发细则](<docs/AtlasDesk 下一大版本开发细则.md>)
+- 历史规划 · [下一大版本开发大纲](<docs/AtlasDesk 下一大版本开发大纲.md>) · [分阶段开发细则](<docs/AtlasDesk 下一大版本开发细则.md>)
 
 ## 许可证
 

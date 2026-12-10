@@ -6,7 +6,11 @@ import {
   type BatchArrangeRequest,
 } from '@atlasdesk/shared';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import {
+  StdioClientTransport,
+  type StdioServerParameters,
+} from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { ImportRequest } from '../src/mcp/import-request.js';
 
 export async function callMcp(client: Client, name: string, args: Record<string, unknown> = {}) {
@@ -31,14 +35,31 @@ export function connectMcp(root: string) {
   return launchMcp({ command: process.execPath, args: [entry, '--data-dir', root] });
 }
 
-export async function launchMcp({ command, args }: Pick<AgentSetup, 'command' | 'args'>) {
+class TestStdioTransport extends StdioClientTransport {
+  constructor(
+    options: StdioServerParameters,
+    private readonly drop: (message: JSONRPCMessage) => boolean,
+  ) {
+    super(options);
+  }
+
+  override start() {
+    const deliver = this.onmessage;
+    this.onmessage = (message) => {
+      if (!this.drop(message)) deliver?.(message);
+    };
+    return super.start();
+  }
+}
+
+export async function launchMcp(
+  { command, args }: Pick<AgentSetup, 'command' | 'args'>,
+  drop?: (message: JSONRPCMessage) => boolean,
+) {
   const client = new Client({ name: 'atlasdesk-test-client', version: '1.0.0' });
+  const options = { command, args, stderr: 'inherit' as const };
   await client.connect(
-    new StdioClientTransport({
-      command,
-      args,
-      stderr: 'inherit',
-    }),
+    drop ? new TestStdioTransport(options, drop) : new StdioClientTransport(options),
     { timeout: 8000 },
   );
   return {

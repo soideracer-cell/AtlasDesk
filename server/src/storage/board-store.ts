@@ -110,6 +110,7 @@ import {
 } from './external-copy.js';
 import type { ReadImportFile } from './import-directory.js';
 import { checkedDirectory, checkedFile, hasCode } from './paths.js';
+import { ChangeLog } from './change-log.js';
 import { SnapshotReader } from './snapshot-reader.js';
 import type { BoardSearch } from './board-search.js';
 import {
@@ -539,6 +540,7 @@ export class BoardStore {
   private writes = Promise.resolve();
   private closing?: Promise<void>;
   private frozen = false;
+  private readonly changes = new ChangeLog();
   private readonly snapshots = new SnapshotReader();
   private readonly markdownBeingSaved = new Map<string, MarkdownContent>();
 
@@ -605,6 +607,17 @@ export class BoardStore {
     if (!this.current)
       throw new BoardError('STORAGE_UNAVAILABLE', 'No validated board is available');
     return this.current;
+  }
+
+  changesSince(since: number) {
+    const { revision } = this.read();
+    if (since > revision)
+      throw new BoardError(
+        'REVISION_CONFLICT',
+        'Requested revision is ahead of the board',
+        revision,
+      );
+    return this.changes.since(since, revision);
   }
 
   private async pendingCopyEdits(source: BoardStore) {
@@ -2226,6 +2239,7 @@ export class BoardStore {
         cause: error,
       });
     }
+    this.changes.record(board, next);
     this.current = next;
     return { revision: next.revision, changed: true };
   }

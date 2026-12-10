@@ -2,6 +2,15 @@
 
 本文记录各版本的交付范围，并保留 M0–M4 的原始计划和首轮验收记录。开发入口见 [技术规范](TECH_SPEC.md) 和 [README](../README.md#agent-接手开发)。每个阶段结束时都应能从干净工作区构建，复现本阶段的验收步骤，并通过已有回归测试。Git 提交建议按里程碑内的可验证改动划分。
 
+## v0.5.0 交付记录
+
+2026-12-11 正式发布。标签 `v0.5.0` 指向 `8df82344f49f3b75490c3c8a75db9bc60c469f79`。Windows x64 便携包共 104,222,037 字节，SHA-256 为 `d39443492f0ec337d8f4dcdbf6a552144c2c22d37f6a2c1897b3f01d9e4c8265`。便携包与校验文件均已核对 GitHub 记录的大小及摘要。[GitHub Release](https://github.com/soideracer-cell/AtlasDesk/releases/tag/v0.5.0) · [更新与升级说明](RELEASE_v0.5.0.md)
+
+- **数据保护。** 持久化操作历史支持批量撤销和重做。回收站保留卡片和原件，便签可预览并恢复旧版。支持完整恢复点、共享内容的增量备份、保留策略与只读健康扫描。
+- **连接授权。** 支持四档 Agent 权限、分区和内容范围、临时授权以及撤权。旧配置兼容 18 项完整工具和 12 项轻量工具，画布可关闭旧入口。
+- **质量与兼容。** 202 项 Vitest、60 项 Windows 浏览器测试和 Windows／Linux CI 通过。原生剪贴板、外部 Office 和性能采样共 6 项可选测试跳过。正式 ZIP 已独立验证离线启动、旧 STDIO 配置、重启、预升级恢复点和 v0.4.6 回退，便签与附件哈希一致。恢复副本中的旧跨画布撤销回执可能因文件时间戳变化提示冲突。[GitHub CI](https://github.com/soideracer-cell/AtlasDesk/actions/runs/48591415442)
+- **Token 验收。** 44 个离线场景相比 v0.4.6 无偏差。真实 Codex 冷连接 T01–T08 及复用会话通过，无整板读取。正式基线已登记。[正式基线](benchmarks/mcp-v0.5.0.json) · [自动化报告](benchmarks/v0.5.0-automation.md) · [真实 Agent 报告](benchmarks/v0.5.0-agent.md)
+
 ## v0.4.6 交付记录
 
 2026-12-10 正式发布。标签 `v0.4.6` 指向 `7dba00dc1fa31c00d432c9b92cd36af9ab6c4969`。Windows x64 便携包和 SHA-256 文件已作为正式资产发布，并与 GitHub 记录的资产大小和摘要逐一核对。[GitHub Release](https://github.com/soideracer-cell/AtlasDesk/releases/tag/v0.4.6) · [更新与升级说明](RELEASE_v0.4.6.md)

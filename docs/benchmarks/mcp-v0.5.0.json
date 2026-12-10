@@ -1,0 +1,1035 @@
+{
+  "tag": "v0.5.0",
+  "version": "0.5.0",
+  "commit": "8df82344f49f3b75490c3c8a75db9bc60c469f79",
+  "platform": "win32",
+  "arch": "x64",
+  "node": "v24.20.0",
+  "sdk": "1.32.2",
+  "fixtureVersion": 1,
+  "tokenizer": {
+    "package": "js-tiktoken@1.0.21",
+    "encoding": "o200k_base",
+    "sha256": "de7eb511338b0e23589a3cae2dceb8dd66c2a9fd70dbf7ea778fd9df9f175d45"
+  },
+  "discoveries": {
+    "full": {
+      "list": {
+        "bytes": 18247,
+        "tokens": 5388
+      },
+      "names": {
+        "bytes": 190,
+        "tokens": 36
+      },
+      "descriptions": {
+        "bytes": 2491,
+        "tokens": 526
+      },
+      "schemas": {
+        "bytes": 13002,
+        "tokens": 4286
+      },
+      "tools": [
+        "arrange_board",
+        "batch_arrange",
+        "changes_since",
+        "check_overlap",
+        "create_zone",
+        "delete_node",
+        "find_free_space",
+        "get",
+        "import_items",
+        "list",
+        "list_import_files",
+        "move_zone",
+        "read_image",
+        "read_markdown",
+        "revision",
+        "search",
+        "snapshot",
+        "update_node"
+      ],
+      "common": {
+        "list": {
+          "bytes": 13005,
+          "tokens": 3945
+        },
+        "names": {
+          "bytes": 116,
+          "tokens": 22
+        },
+        "descriptions": {
+          "bytes": 1675,
+          "tokens": 359
+        },
+        "schemas": {
+          "bytes": 9466,
+          "tokens": 3192
+        },
+        "tools": [
+          "batch_arrange",
+          "delete_node",
+          "get",
+          "import_items",
+          "list",
+          "list_import_files",
+          "read_image",
+          "read_markdown",
+          "revision",
+          "search",
+          "snapshot",
+          "update_node"
+        ]
+      },
+      "instructions": {
+        "bytes": 197,
+        "tokens": 39
+      }
+    },
+    "organize": {
+      "list": {
+        "bytes": 13243,
+        "tokens": 3929
+      },
+      "names": {
+        "bytes": 120,
+        "tokens": 23
+      },
+      "descriptions": {
+        "bytes": 1703,
+        "tokens": 360
+      },
+      "schemas": {
+        "bytes": 9736,
+        "tokens": 3193
+      },
+      "tools": [
+        "arrange_board",
+        "batch_arrange",
+        "changes_since",
+        "check_overlap",
+        "create_zone",
+        "find_free_space",
+        "get",
+        "import_items",
+        "list",
+        "move_zone",
+        "revision",
+        "search"
+      ],
+      "common": {
+        "list": {
+          "bytes": 8001,
+          "tokens": 2486
+        },
+        "names": {
+          "bytes": 46,
+          "tokens": 9
+        },
+        "descriptions": {
+          "bytes": 887,
+          "tokens": 193
+        },
+        "schemas": {
+          "bytes": 6200,
+          "tokens": 2099
+        },
+        "tools": [
+          "batch_arrange",
+          "get",
+          "import_items",
+          "list",
+          "revision",
+          "search"
+        ]
+      },
+      "instructions": {
+        "bytes": 249,
+        "tokens": 50
+      }
+    }
+  },
+  "rows": [
+    {
+      "scenario": "T01",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 11
+      },
+      "body": {
+        "bytes": 112,
+        "tokens": 39
+      },
+      "response": {
+        "bytes": 169,
+        "tokens": 52
+      }
+    },
+    {
+      "scenario": "T02",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 126,
+        "tokens": 36
+      },
+      "body": {
+        "bytes": 204,
+        "tokens": 86
+      },
+      "response": {
+        "bytes": 267,
+        "tokens": 99
+      }
+    },
+    {
+      "scenario": "T03",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 194,
+        "tokens": 46
+      },
+      "body": {
+        "bytes": 193,
+        "tokens": 75
+      },
+      "response": {
+        "bytes": 297,
+        "tokens": 102
+      }
+    },
+    {
+      "scenario": "T04",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 814,
+        "tokens": 369
+      },
+      "body": {
+        "bytes": 468,
+        "tokens": 193
+      },
+      "response": {
+        "bytes": 649,
+        "tokens": 238
+      }
+    },
+    {
+      "scenario": "T05",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 158,
+        "tokens": 52
+      },
+      "body": {
+        "bytes": 45,
+        "tokens": 14
+      },
+      "response": {
+        "bytes": 216,
+        "tokens": 56
+      }
+    },
+    {
+      "scenario": "T06",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 297,
+        "tokens": 98
+      },
+      "body": {
+        "bytes": 260,
+        "tokens": 87
+      },
+      "response": {
+        "bytes": 415,
+        "tokens": 124
+      }
+    },
+    {
+      "scenario": "T07",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 54,
+        "tokens": 17
+      },
+      "response": {
+        "bytes": 101,
+        "tokens": 30
+      }
+    },
+    {
+      "scenario": "T07-ten",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 1124,
+        "tokens": 588
+      },
+      "response": {
+        "bytes": 1291,
+        "tokens": 620
+      }
+    },
+    {
+      "scenario": "T07-pages",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 4,
+      "snapshots": 0,
+      "request": {
+        "bytes": 322,
+        "tokens": 117
+      },
+      "body": {
+        "bytes": 4152,
+        "tokens": 2149
+      },
+      "response": {
+        "bytes": 4778,
+        "tokens": 2272
+      }
+    },
+    {
+      "scenario": "T08",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 259,
+        "tokens": 94
+      },
+      "body": {
+        "bytes": 1176,
+        "tokens": 476
+      },
+      "response": {
+        "bytes": 1467,
+        "tokens": 534
+      }
+    },
+    {
+      "scenario": "T01",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 11
+      },
+      "body": {
+        "bytes": 116,
+        "tokens": 39
+      },
+      "response": {
+        "bytes": 173,
+        "tokens": 52
+      }
+    },
+    {
+      "scenario": "T02",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 126,
+        "tokens": 36
+      },
+      "body": {
+        "bytes": 204,
+        "tokens": 86
+      },
+      "response": {
+        "bytes": 267,
+        "tokens": 99
+      }
+    },
+    {
+      "scenario": "T03",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 194,
+        "tokens": 46
+      },
+      "body": {
+        "bytes": 197,
+        "tokens": 75
+      },
+      "response": {
+        "bytes": 301,
+        "tokens": 102
+      }
+    },
+    {
+      "scenario": "T04",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 814,
+        "tokens": 369
+      },
+      "body": {
+        "bytes": 468,
+        "tokens": 193
+      },
+      "response": {
+        "bytes": 649,
+        "tokens": 238
+      }
+    },
+    {
+      "scenario": "T05",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 158,
+        "tokens": 52
+      },
+      "body": {
+        "bytes": 45,
+        "tokens": 14
+      },
+      "response": {
+        "bytes": 216,
+        "tokens": 56
+      }
+    },
+    {
+      "scenario": "T06",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 297,
+        "tokens": 98
+      },
+      "body": {
+        "bytes": 268,
+        "tokens": 87
+      },
+      "response": {
+        "bytes": 423,
+        "tokens": 124
+      }
+    },
+    {
+      "scenario": "T07",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 54,
+        "tokens": 17
+      },
+      "response": {
+        "bytes": 101,
+        "tokens": 30
+      }
+    },
+    {
+      "scenario": "T07-ten",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 1124,
+        "tokens": 588
+      },
+      "response": {
+        "bytes": 1291,
+        "tokens": 620
+      }
+    },
+    {
+      "scenario": "T07-pages",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 4,
+      "snapshots": 0,
+      "request": {
+        "bytes": 322,
+        "tokens": 117
+      },
+      "body": {
+        "bytes": 4152,
+        "tokens": 2149
+      },
+      "response": {
+        "bytes": 4778,
+        "tokens": 2272
+      }
+    },
+    {
+      "scenario": "T08",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 259,
+        "tokens": 94
+      },
+      "body": {
+        "bytes": 1176,
+        "tokens": 476
+      },
+      "response": {
+        "bytes": 1467,
+        "tokens": 534
+      }
+    },
+    {
+      "scenario": "T01",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 11
+      },
+      "body": {
+        "bytes": 120,
+        "tokens": 42
+      },
+      "response": {
+        "bytes": 177,
+        "tokens": 55
+      }
+    },
+    {
+      "scenario": "T02",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 126,
+        "tokens": 36
+      },
+      "body": {
+        "bytes": 204,
+        "tokens": 86
+      },
+      "response": {
+        "bytes": 267,
+        "tokens": 99
+      }
+    },
+    {
+      "scenario": "T03",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 194,
+        "tokens": 46
+      },
+      "body": {
+        "bytes": 201,
+        "tokens": 78
+      },
+      "response": {
+        "bytes": 305,
+        "tokens": 105
+      }
+    },
+    {
+      "scenario": "T04",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 814,
+        "tokens": 369
+      },
+      "body": {
+        "bytes": 468,
+        "tokens": 193
+      },
+      "response": {
+        "bytes": 649,
+        "tokens": 238
+      }
+    },
+    {
+      "scenario": "T05",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 158,
+        "tokens": 52
+      },
+      "body": {
+        "bytes": 45,
+        "tokens": 14
+      },
+      "response": {
+        "bytes": 216,
+        "tokens": 56
+      }
+    },
+    {
+      "scenario": "T06",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 297,
+        "tokens": 98
+      },
+      "body": {
+        "bytes": 276,
+        "tokens": 92
+      },
+      "response": {
+        "bytes": 431,
+        "tokens": 129
+      }
+    },
+    {
+      "scenario": "T07",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 54,
+        "tokens": 17
+      },
+      "response": {
+        "bytes": 101,
+        "tokens": 30
+      }
+    },
+    {
+      "scenario": "T07-ten",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 1124,
+        "tokens": 588
+      },
+      "response": {
+        "bytes": 1291,
+        "tokens": 620
+      }
+    },
+    {
+      "scenario": "T07-pages",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 4,
+      "snapshots": 0,
+      "request": {
+        "bytes": 322,
+        "tokens": 117
+      },
+      "body": {
+        "bytes": 4152,
+        "tokens": 2149
+      },
+      "response": {
+        "bytes": 4778,
+        "tokens": 2272
+      }
+    },
+    {
+      "scenario": "T08",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 259,
+        "tokens": 94
+      },
+      "body": {
+        "bytes": 1176,
+        "tokens": 476
+      },
+      "response": {
+        "bytes": 1467,
+        "tokens": 534
+      }
+    },
+    {
+      "scenario": "T01",
+      "size": "reference",
+      "toolSet": "full",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 11
+      },
+      "body": {
+        "bytes": 116,
+        "tokens": 39
+      },
+      "response": {
+        "bytes": 173,
+        "tokens": 52
+      }
+    },
+    {
+      "scenario": "single-and-controls",
+      "size": "M",
+      "toolSet": "full",
+      "success": true,
+      "calls": 21,
+      "snapshots": 2,
+      "request": {
+        "bytes": 1812,
+        "tokens": 589
+      },
+      "body": {
+        "bytes": 341099,
+        "tokens": 102272
+      },
+      "response": {
+        "bytes": 695023,
+        "tokens": 201402
+      }
+    },
+    {
+      "scenario": "full-board-capacity",
+      "size": "L",
+      "toolSet": "full",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 232,
+        "tokens": 58
+      },
+      "body": {
+        "bytes": 154,
+        "tokens": 36
+      },
+      "response": {
+        "bytes": 278,
+        "tokens": 72
+      }
+    },
+    {
+      "scenario": "lost-reply",
+      "size": "S",
+      "toolSet": "full",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 295,
+        "tokens": 70
+      },
+      "body": {
+        "bytes": 296,
+        "tokens": 111
+      },
+      "response": {
+        "bytes": 453,
+        "tokens": 152
+      }
+    },
+    {
+      "scenario": "T01",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 11
+      },
+      "body": {
+        "bytes": 116,
+        "tokens": 39
+      },
+      "response": {
+        "bytes": 173,
+        "tokens": 52
+      }
+    },
+    {
+      "scenario": "T02",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 126,
+        "tokens": 36
+      },
+      "body": {
+        "bytes": 204,
+        "tokens": 86
+      },
+      "response": {
+        "bytes": 267,
+        "tokens": 99
+      }
+    },
+    {
+      "scenario": "T03",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 194,
+        "tokens": 46
+      },
+      "body": {
+        "bytes": 197,
+        "tokens": 75
+      },
+      "response": {
+        "bytes": 301,
+        "tokens": 102
+      }
+    },
+    {
+      "scenario": "T04",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 814,
+        "tokens": 369
+      },
+      "body": {
+        "bytes": 468,
+        "tokens": 193
+      },
+      "response": {
+        "bytes": 649,
+        "tokens": 238
+      }
+    },
+    {
+      "scenario": "T05",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 2,
+      "snapshots": 0,
+      "request": {
+        "bytes": 158,
+        "tokens": 52
+      },
+      "body": {
+        "bytes": 45,
+        "tokens": 14
+      },
+      "response": {
+        "bytes": 216,
+        "tokens": 56
+      }
+    },
+    {
+      "scenario": "T06",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 297,
+        "tokens": 98
+      },
+      "body": {
+        "bytes": 268,
+        "tokens": 87
+      },
+      "response": {
+        "bytes": 423,
+        "tokens": 124
+      }
+    },
+    {
+      "scenario": "T07",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 54,
+        "tokens": 17
+      },
+      "response": {
+        "bytes": 101,
+        "tokens": 30
+      }
+    },
+    {
+      "scenario": "T07-ten",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 1,
+      "snapshots": 0,
+      "request": {
+        "bytes": 49,
+        "tokens": 12
+      },
+      "body": {
+        "bytes": 1124,
+        "tokens": 588
+      },
+      "response": {
+        "bytes": 1291,
+        "tokens": 620
+      }
+    },
+    {
+      "scenario": "T07-pages",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 4,
+      "snapshots": 0,
+      "request": {
+        "bytes": 322,
+        "tokens": 117
+      },
+      "body": {
+        "bytes": 4152,
+        "tokens": 2149
+      },
+      "response": {
+        "bytes": 4778,
+        "tokens": 2272
+      }
+    },
+    {
+      "scenario": "T08",
+      "size": "M",
+      "toolSet": "organize",
+      "success": true,
+      "calls": 3,
+      "snapshots": 0,
+      "request": {
+        "bytes": 259,
+        "tokens": 94
+      },
+      "body": {
+        "bytes": 1176,
+        "tokens": 476
+      },
+      "response": {
+        "bytes": 1467,
+        "tokens": 534
+      }
+    }
+  ]
+}

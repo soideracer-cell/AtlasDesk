@@ -2,6 +2,14 @@
 
 本文记录各版本的交付范围，并保留 M0–M4 的原始计划和首轮验收记录。开发入口见 [技术规范](TECH_SPEC.md) 和 [README](../README.md#agent-接手开发)。每个阶段结束时都应能从干净工作区构建，复现本阶段的验收步骤，并通过已有回归测试。Git 提交建议按里程碑内的可验证改动划分。
 
+## v0.4.6 交付记录
+
+2026-12-10 正式发布。标签 `v0.4.6` 指向 `7dba00dc1fa31c00d432c9b92cd36af9ab6c4969`。Windows x64 便携包和 SHA-256 文件已作为正式资产发布，并与 GitHub 记录的资产大小和摘要逐一核对。[GitHub Release](https://github.com/soideracer-cell/AtlasDesk/releases/tag/v0.4.6) · [更新与升级说明](RELEASE_v0.4.6.md)
+
+- **Agent 操作。** 概览、条件计数、紧凑分页和便签分段读取通过 STDIO 验证。六项新工具覆盖空位、分区、排版、重叠与增量同步。完整工具集 18 项，轻量整理 12 项。浏览器支持查看、清空和导出脱敏的本机 MCP 消耗统计。
+- **质量与兼容。** 正式源码通过 183 项 Vitest、51 项 Windows 浏览器测试和 GitHub Windows／Linux CI。6 项可选浏览器检查跳过。便携包通过独立启动、旧 MCP 配置连接、离线访问、预览与提交、重启和旧版回退，测试副本的便签与附件哈希一致。[GitHub CI](https://github.com/soideracer-cell/AtlasDesk/actions/runs/48438856948)
+- **Token 验收。** 离线基准 44 个场景通过，正式基线已登记。真实 Codex 冷连接八项任务及复用会话通过，零全板读取。[正式 Token 基线](benchmarks/mcp-v0.4.6.json) · [自动化报告](benchmarks/v0.4.6-automation.md) · [真实 Agent 报告](benchmarks/v0.4.6-agent.md)
+
 ## v0.4.5-mcp.2 交付记录
 
 ### Agent 读取与整理

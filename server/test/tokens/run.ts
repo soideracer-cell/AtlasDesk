@@ -260,8 +260,7 @@ type Comparable = {
   rows: Pick<Row, 'toolSet' | 'size' | 'scenario' | 'body' | 'request' | 'response' | 'success'>[];
 };
 const baselinePath =
-  values.baseline ??
-  (!release ? join(repo, 'docs', 'benchmarks', 'mcp-v0.4.5-mcp.2.json') : undefined);
+  values.baseline ?? (!release ? join(repo, 'docs', 'benchmarks', 'mcp-v0.4.6.json') : undefined);
 const baseline = baselinePath
   ? (JSON.parse(await readFile(baselinePath, 'utf8')) as Comparable)
   : undefined;

@@ -88,6 +88,8 @@ test('shows note excerpts, the PDF first page and ebook covers, with format badg
     await checkImage(card(filename.epub), '电子书封面', [40, 118, 192]);
     await checkImage(card(filename.mobi), '电子书封面', [119, 68, 180]);
 
+    // Imports run in order, and the earlier previews can load before the final save.
+    await expect(card(filename.office)).toContainText('DOCX');
     const manifest = join(folder.root, 'board.json');
     const originalBoard = await readFile(manifest, 'utf8');
     const state = BoardState.parse(JSON.parse(originalBoard));
@@ -100,7 +102,6 @@ test('shows note excerpts, the PDF first page and ebook covers, with format badg
     await expect.poll(() => responses.get(previewPath(filename.broken))).toBe(204);
     expect(responses.has(previewPath(filename.office))).toBe(false);
     await expect(card(filename.broken)).toContainText('PDF');
-    await expect(card(filename.office)).toContainText('DOCX');
     await expect(card(filename.broken).getByRole('img')).toHaveCount(0);
     await expect(card(filename.office).getByRole('img')).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath('card-previews.png') });

@@ -1,5 +1,6 @@
 import { createConnection } from 'node:net';
 import { parseArgs } from 'node:util';
+import { AgentGrantToken } from '@atlasdesk/shared';
 import { endpointPath, organizeCapability, readConnection } from './connection.js';
 
 async function main() {
@@ -7,6 +8,7 @@ async function main() {
     options: {
       'data-dir': { type: 'string' },
       'tool-set': { type: 'string', default: 'full' },
+      'grant-token': { type: 'string' },
     },
   });
   if (values['tool-set'] !== 'full' && values['tool-set'] !== 'organize')
@@ -16,7 +18,13 @@ async function main() {
   const connection = await readConnection(directory).catch(() => {
     throw new Error('Start AtlasDesk with the same --data-dir before connecting the MCP client.');
   });
-  const capability = Buffer.from(connection.capability, 'hex');
+  const token = values['grant-token'];
+  if (
+    token !== undefined &&
+    (!AgentGrantToken.safeParse(token).success || values['tool-set'] !== 'full')
+  )
+    throw new Error('Invalid Agent authorization configuration.');
+  const capability = Buffer.from(token ?? connection.capability, 'hex');
 
   const socket = createConnection(endpointPath(connection.endpoint));
   socket.once('connect', () => {

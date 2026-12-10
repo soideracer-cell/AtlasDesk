@@ -2,6 +2,7 @@ import { AGENT_SETUP_PATH, AgentSetup } from '@atlasdesk/shared';
 import { useEffect, useRef, useState } from 'react';
 import { localHeaders } from '../api/local-headers.js';
 import { AgentDiagnostics } from './AgentDiagnostics.js';
+import { AgentAccessPanel } from './AgentAccessPanel.js';
 import {
   agentClients,
   connectionText,
@@ -38,6 +39,7 @@ export function AgentConnection({
   const [client, setClient] = useState<AgentClient>('generic');
   const [toolSet, setToolSet] = useState<AgentToolSet>('full');
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [showAccess, setShowAccess] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
@@ -100,10 +102,27 @@ export function AgentConnection({
       {setup ? (
         <>
           <p>当前画布为「{boardTitle}」。</p>
+          <button
+            type="button"
+            aria-expanded={showAccess}
+            onClick={() => setShowAccess(!showAccess)}
+          >
+            授权与连接管理
+          </button>
+          {showAccess && (
+            <AgentAccessPanel
+              token={token}
+              boardId={boardId}
+              setup={setup}
+              client={client}
+              onExpired={onExpired}
+            />
+          )}
           <p>
             把连接指令发给在同一台电脑上运行、支持本机 MCP 的 Agent。保持 AtlasDesk
             运行。首次注册后，客户端可能需要重启或开启新会话。
           </p>
+          <p>下方为旧版配置，权限由旧版工具集和本机收件目录设置决定。</p>
           <label>
             工具集{' '}
             <select

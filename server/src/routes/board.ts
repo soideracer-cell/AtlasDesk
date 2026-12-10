@@ -1,7 +1,18 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
+  ApplyHistoryRequest,
+  OPERATION_HISTORY_PATH,
+  TRASH_PATH,
+  NOTE_VERSIONS_SUFFIX,
+  TrashActionRequest,
+  TrashQuery,
   AGENT_DIAGNOSTICS_PATH,
   AGENT_SETUP_PATH,
+  AGENT_ACCESS_PATH,
+  DATA_HEALTH_PATH,
+  type DataHealthReport,
+  CreateAgentGrant,
+  SetLegacyAgentAccess,
   ARRANGE_PATH,
   ZONE_GROUPS_PATH,
   ZoneGroupRequest,
@@ -64,6 +75,7 @@ import { BoardSearch } from '../storage/board-search.js';
 import { AttachmentPreviews } from '../media/attachment-previews.js';
 import { summarizeMarkdownCard } from '../media/markdown-summary.js';
 import type { BoardLibrary } from '../storage/board-library.js';
+import type { AgentRegistry } from '../mcp/agent-registry.js';
 import { readFileUpload } from './file-upload.js';
 import { openWindowsDocument } from '../windows/desktop.js';
 
@@ -74,6 +86,7 @@ function nodeId(params: unknown) {
 }
 
 const versionParams = NodeParams.extend(AssetParams.shape);
+const noteVersionParams = NodeParams.extend({ versionId: Id });
 const externalEditsQuery = NodeParams.partial();
 
 export function boardRoutes(
@@ -84,6 +97,8 @@ export function boardRoutes(
   slots: RasterSlots,
   {
     agentSetup,
+    agentRegistry,
+    inspectData,
     revealFile,
     openAttachment,
     hasSession,
@@ -92,6 +107,8 @@ export function boardRoutes(
     retryIcons,
   }: {
     agentSetup?: AgentSetup;
+    agentRegistry?: AgentRegistry;
+    inspectData?: () => Promise<DataHealthReport>;
     revealFile?: (path: string) => Promise<void>;
     openAttachment?: (path: string, format: ExternalAttachmentFormat) => Promise<void>;
     hasSession: (request: FastifyRequest) => boolean;
@@ -119,7 +136,7 @@ export function boardRoutes(
   };
 
   async function boardById(id: string) {
-    if (id === store.read().boardId) return { store, agentSetup };
+    if (id === store.read().boardId) return { store, agentSetup, agentRegistry };
     if (!library) throw new BoardError('NOT_FOUND', 'Board not found');
     const selected = await library.open(id);
     onBoardOpen(selected.store);
@@ -128,7 +145,7 @@ export function boardRoutes(
 
   async function selectBoard(request: FastifyRequest) {
     const header = request.headers[BOARD_HEADER];
-    if (header === undefined) return { store, agentSetup };
+    if (header === undefined) return { store, agentSetup, agentRegistry };
     const id = Id.safeParse(header);
     if (!id.success) throw new BoardError('VALIDATION_ERROR', 'Invalid board ID');
     return boardById(id.data);
@@ -139,6 +156,16 @@ export function boardRoutes(
     const id = store.read().boardId;
     return { defaultBoardId: id, boards: [{ id, title: '默认画布' }] };
   });
+
+  if (inspectData) {
+    let scanning: Promise<DataHealthReport> | undefined;
+    app.get(DATA_HEALTH_PATH, { onRequest: requireToken }, () => {
+      scanning ??= inspectData().finally(() => {
+        scanning = undefined;
+      });
+      return scanning;
+    });
+  }
   if (library) {
     app.get(BOARD_TRANSFER_UNDO_PATH, { onRequest: requireToken }, async (request) => {
       const boardId = (await selectBoard(request)).store.read().boardId;
@@ -316,6 +343,73 @@ export function boardRoutes(
       async (request) => (await selectBoard(request)).agentSetup,
     );
 
+  if (agentRegistry) {
+    async function access(request: FastifyRequest) {
+      const selected = await selectBoard(request);
+      if (!selected.agentRegistry)
+        throw new BoardError('STORAGE_UNAVAILABLE', 'Agent authorization is unavailable');
+      const board = selected.store.read();
+      const targets =
+        (await library?.list())?.boards.filter(({ id }) => id !== board.boardId) ?? [];
+      return {
+        registry: selected.agentRegistry,
+        board,
+        targets,
+        fileImportAvailable: selected.agentSetup?.fileImportEnabled ?? false,
+      };
+    }
+
+    app.get(AGENT_ACCESS_PATH, { onRequest: requireToken }, async (request) => {
+      const { registry, board, targets, fileImportAvailable } = await access(request);
+      return {
+        ...registry.list(),
+        zones: board.zones.map(({ id, title }) => ({ id, title })),
+        targets,
+        fileImportAvailable,
+      };
+    });
+
+    app.post(
+      AGENT_ACCESS_PATH,
+      { onRequest: requireToken, bodyLimit: 16 * 1024 },
+      async (request, reply) => {
+        const parsed = CreateAgentGrant.safeParse(request.body);
+        if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid Agent grant');
+        const { registry, board, targets, fileImportAvailable } = await access(request);
+        const { zoneIds, files, targets: targetIds } = parsed.data;
+        if (
+          zoneIds?.some((id) => !board.zones.some((zone) => zone.id === id)) ||
+          targetIds.some((id) => !targets.some((target) => target.id === id)) ||
+          (files && !fileImportAvailable)
+        )
+          throw new BoardError(
+            'VALIDATION_ERROR',
+            'Choose available zones, boards and file access',
+          );
+        return reply.code(201).send(await registry.issue(parsed.data));
+      },
+    );
+
+    app.delete(`${AGENT_ACCESS_PATH}/:id`, { onRequest: requireToken }, async (request, reply) => {
+      const { registry } = await access(request);
+      await registry.revoke(nodeId(request.params));
+      return reply.code(204).send();
+    });
+
+    app.put(
+      `${AGENT_ACCESS_PATH}/legacy`,
+      { onRequest: requireToken, bodyLimit: 1024 },
+      async (request, reply) => {
+        const parsed = SetLegacyAgentAccess.safeParse(request.body);
+        if (!parsed.success)
+          throw new BoardError('VALIDATION_ERROR', 'Invalid legacy Agent policy');
+        const { registry } = await access(request);
+        await registry.setLegacy(parsed.data.enabled);
+        return reply.code(204).send();
+      },
+    );
+  }
+
   app.get(AGENT_DIAGNOSTICS_PATH, { onRequest: requireToken }, async (request) =>
     diagnosticsFor((await selectBoard(request)).store).report(),
   );
@@ -363,6 +457,29 @@ export function boardRoutes(
     return reply.send(await (await selectBoard(request)).store.arrange(batch.data));
   });
 
+  app.get(OPERATION_HISTORY_PATH, { onRequest: requireToken }, async (request) => {
+    const { store } = await selectBoard(request);
+    return { revision: store.read().revision, items: store.operationHistory() };
+  });
+
+  app.post(OPERATION_HISTORY_PATH, { onRequest: requireToken }, async (request) => {
+    const change = ApplyHistoryRequest.safeParse(request.body);
+    if (!change.success) throw new BoardError('VALIDATION_ERROR', 'Invalid history request');
+    return (await selectBoard(request)).store.applyHistory(change.data);
+  });
+
+  app.get(TRASH_PATH, { onRequest: requireToken }, async (request) => {
+    const query = TrashQuery.safeParse(request.query);
+    if (!query.success) throw new BoardError('VALIDATION_ERROR', 'Invalid trash page');
+    return (await selectBoard(request)).store.listTrash(query.data.offset);
+  });
+
+  app.post(`${TRASH_PATH}/:id`, { onRequest: requireToken, bodyLimit: 2048 }, async (request) => {
+    const input = TrashActionRequest.safeParse(request.body);
+    if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid trash action');
+    return (await selectBoard(request)).store.applyTrash(nodeId(request.params), input.data);
+  });
+
   app.post(ZONE_GROUPS_PATH, { onRequest: requireToken }, async (request) => {
     const change = ZoneGroupRequest.safeParse(request.body);
     if (!change.success) throw new BoardError('VALIDATION_ERROR', 'Invalid zone group change');
@@ -384,6 +501,36 @@ export function boardRoutes(
   app.get(`${NODES_PATH}/:id/markdown`, { onRequest: requireToken }, async (request) => {
     return (await selectBoard(request)).store.readMarkdown(nodeId(request.params));
   });
+
+  const versionsPath = `${NODES_PATH}/:id${NOTE_VERSIONS_SUFFIX}`;
+  app.get(versionsPath, { onRequest: requireToken }, async (request) => {
+    return (await selectBoard(request)).store.listNoteVersions(nodeId(request.params));
+  });
+
+  app.get(`${versionsPath}/:versionId`, { onRequest: requireToken }, async (request) => {
+    const params = noteVersionParams.safeParse(request.params);
+    if (!params.success) throw new BoardError('VALIDATION_ERROR', 'Invalid note version');
+    return (await selectBoard(request)).store.readNoteVersion(
+      params.data.id,
+      params.data.versionId,
+    );
+  });
+
+  app.post(
+    `${versionsPath}/:versionId`,
+    { onRequest: requireToken, bodyLimit: 1024 },
+    async (request) => {
+      const params = noteVersionParams.safeParse(request.params);
+      const input = RevisionRequest.safeParse(request.body);
+      if (!params.success || !input.success)
+        throw new BoardError('VALIDATION_ERROR', 'Invalid note version restore request');
+      return (await selectBoard(request)).store.restoreNoteVersion(
+        params.data.id,
+        params.data.versionId,
+        input.data.expectedRevision,
+      );
+    },
+  );
 
   app.get(
     `${NODES_PATH}/:id/markdown-preview`,

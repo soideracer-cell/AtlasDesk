@@ -4,7 +4,6 @@ import {
   type BoardLayoutMode,
   type BoardState,
   type CanvasNode,
-  type LayoutPlan,
   type Rect,
   type Zone,
 } from '@atlasdesk/shared';
@@ -115,7 +114,7 @@ export default function BoardArrangement({
   frame: (rectangles: Rect[]) => void;
   label: (node: CanvasNode) => string;
   close: () => void;
-  applied: (plan: LayoutPlan, revision: number) => void;
+  applied: (revision: number) => void;
 }) {
   const [mode, setMode] = useState<BoardLayoutMode>('compact');
   const [locked, setLocked] = useState<ReadonlySet<string>>(() => new Set());
@@ -163,7 +162,7 @@ export default function BoardArrangement({
       const result = await save(plan.batch);
       if (result.kind === 'conflict') return '画布已更新，请重新预览。';
       if (result.kind === 'failed') return result.message;
-      applied(plan, result.revision);
+      applied(result.revision);
       close();
       return '已应用整板整理。';
     });

@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 import { searchableNames } from '../storage/board-search.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
+import { activeGrant, agentContext, visibleBoard } from './access-context.js';
 
 export const Cursor = z.string().regex(/^\d{1,16}\.\d{1,7}\.[0-9a-f]{24}$/);
 const pageFields = {
@@ -111,6 +112,12 @@ export const MarkdownInput = z.strictObject({
     .regex(/^[0-9a-f-]{36}\.\d{1,6}$/)
     .optional(),
 });
+export const ScopedMarkdownInput = MarkdownInput.extend({
+  cursor: z
+    .string()
+    .regex(/^[0-9a-f-]{36}\.\d{1,6}\.[0-9a-f]{32}$/)
+    .optional(),
+});
 
 export async function agentMarkdown(
   store: BoardStore,
@@ -118,8 +125,15 @@ export async function agentMarkdown(
 ) {
   const note = await store.readNote(nodeId);
   if (limit === undefined && cursor === undefined) return note;
-  const [version, offset] = cursor?.split('.') ?? [note.contentId, '0'];
-  if (version !== note.contentId)
+  const scope = agentContext.getStore()?.cursorScope;
+  const [version, offset, tag] = cursor?.split('.') ?? [note.contentId, '0'];
+  const signature = (position: number) =>
+    scope &&
+    createHash('sha256')
+      .update(JSON.stringify([scope, nodeId, note.contentId, position]))
+      .digest('hex')
+      .slice(0, 32);
+  if (version !== note.contentId || (cursor !== undefined && tag !== signature(Number(offset))))
     throw new BoardError('VALIDATION_ERROR', 'Note changed or cursor mismatch. Restart reading.');
   const chars = Array.from(note.markdown);
   const start = Number(offset);
@@ -129,7 +143,10 @@ export async function agentMarkdown(
   return {
     ...note,
     markdown: chars.slice(start, end).join(''),
-    nextCursor: end < chars.length ? note.contentId + '.' + end : null,
+    nextCursor:
+      end < chars.length
+        ? [note.contentId, end, ...(scope ? [signature(end)] : [])].join('.')
+        : null,
   };
 }
 
@@ -160,8 +177,9 @@ function page<T>(
 }
 
 export function pageStart(board: BoardState, cursor: string | undefined, scope: unknown[]) {
+  const connection = agentContext.getStore()?.cursorScope;
   const key = createHash('sha256')
-    .update(JSON.stringify([board.boardId, ...scope]))
+    .update(JSON.stringify([board.boardId, ...(connection ? [connection] : []), ...scope]))
     .digest('hex')
     .slice(0, 24);
   let start = 0;
@@ -256,13 +274,14 @@ export async function agentSnapshot(store: BoardStore, args: SnapshotOptions) {
     zoneIds,
     cursor,
     limit = MAX_NODES,
-    includeSummaries = legacy,
+    includeSummaries: requestedSummaries = legacy,
     includeCoordinates = !args.compact ||
       !!args.fields?.some((field) => ['x', 'y', 'width', 'height'].includes(field)),
     includeDescriptions = !args.compact || !!args.fields?.includes('description'),
     includeFavicons = !args.compact || !!args.fields?.includes('favicon'),
     fields,
   } = args;
+  const includeSummaries = (activeGrant()?.content ?? true) && requestedSummaries;
   const layoutRows = usesLayoutRows(args);
   const selectedFields = fields && new Set(fields);
   const projection =
@@ -272,7 +291,8 @@ export async function agentSnapshot(store: BoardStore, args: SnapshotOptions) {
   const scope = zoneIds === undefined ? undefined : [...new Set(zoneIds)].sort();
   const zoneSet = scope === undefined ? undefined : new Set(scope);
   let nextCursor: string | null = null;
-  const select = (board: BoardState) => {
+  const select = (raw: BoardState) => {
+    const board = visibleBoard(raw);
     if (legacy) return board;
     const nodes = sortedNodes(board).filter(
       ({ zoneId }) => !zoneSet || (zoneId !== null && zoneSet.has(zoneId)),

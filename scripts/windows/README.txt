@@ -9,6 +9,21 @@ the launcher shows a dialog and writes a summary to startup.log where possible.
 The Node.js runtime and production dependencies are included.
 Read the versioned RELEASE_v*.md file for changes and data upgrade steps.
 
+AtlasDesk creates a verified recovery point before opening existing data with
+a new version. Run these commands from a terminal:
+
+  AtlasDesk.exe --list-backups
+  AtlasDesk.exe --backup-now
+  AtlasDesk.exe --backup-incremental
+  AtlasDesk.exe --data-health
+  AtlasDesk.exe --verify-backup BACKUP_ID
+  AtlasDesk.exe --restore-backup BACKUP_ID --restore-to "D:\AtlasDesk-Recovered"
+
+Close the active board before creating a manual recovery point. Restore writes
+AtlasDesk-Data inside the new destination. To roll back, place the old portable
+application beside the restored AtlasDesk-Data directory. The backup-settings.json
+file in the storage root supports intervalHours, keep, maxBytes and incremental.
+
 With portable.flag, AtlasDesk creates an AtlasDesk-Data folder next to the app
 folder. Board contains your board and attachments, and Inbox holds files for
 Agent import. Keep the app folder in a writable location. Close AtlasDesk and

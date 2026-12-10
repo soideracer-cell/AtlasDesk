@@ -182,13 +182,17 @@ describe('board storage', () => {
   );
 
   it('freezes writes after a primary directory-sync failure and reloads the on-disk revision', async () => {
-    let syncCount = 0;
+    let replaced = '';
     let fail = false;
     store = await BoardStore.open(folder.root, {
       disk: {
         ...diskOperations,
+        rename: async (source, target) => {
+          await diskOperations.rename(source, target);
+          replaced = target;
+        },
         syncDirectory: async () => {
-          if (fail && ++syncCount === 2)
+          if (fail && replaced === file())
             throw new Error('Injected sync failure after main file was replaced');
         },
       },
@@ -204,6 +208,103 @@ describe('board storage', () => {
     store = await BoardStore.open(folder.root);
     expect(store.ready).toBe(true);
     expect(store.read().revision).toBe(1);
+    expect(store.operationHistory()).toEqual([
+      expect.objectContaining({ revision: 1, kind: 'layout', state: 'applied' }),
+    ]);
+  });
+
+  it('does not recover a staged history entry whose board replacement failed', async () => {
+    let fail = false;
+    store = await BoardStore.open(folder.root, {
+      disk: {
+        ...diskOperations,
+        rename: (source, target) =>
+          fail && target === file()
+            ? Promise.reject(new Error('Injected primary replacement failure'))
+            : diskOperations.rename(source, target),
+      },
+    });
+    fail = true;
+    await expect(store.arrange(move)).rejects.toMatchObject({ code: 'STORAGE_UNAVAILABLE' });
+    expect(store.read().revision).toBe(0);
+    expect(store.operationHistory()).toEqual([]);
+    await store.close();
+    store = await BoardStore.open(folder.root);
+    expect(store.operationHistory()).toEqual([]);
+    await store.createLink({
+      expectedRevision: 0,
+      id: randomUUID(),
+      x: 0,
+      y: 0,
+      url: 'https://example.test/',
+    });
+    expect(store.read().revision).toBe(1);
+    await store.close();
+    store = await BoardStore.open(folder.root);
+    expect(store.operationHistory()).toEqual([]);
+  });
+
+  it('rejects layout undo when another card occupies the original position', async () => {
+    store = await BoardStore.open(folder.root);
+    const original = store.read().nodes.find(({ id }) => id === demoNodeId)!;
+    await store.arrange({
+      expectedRevision: 0,
+      zoneOps: [],
+      moves: [{ nodeId: demoNodeId, x: 30_000, y: 0 }],
+    });
+    await store.createLink({
+      id: randomUUID(),
+      expectedRevision: 1,
+      x: original.x,
+      y: original.y,
+      url: 'https://example.test/occupies-old-position',
+    });
+    const before = await readFile(file());
+    await expect(store.applyHistory({ action: 'undo', expectedRevision: 2 })).rejects.toMatchObject(
+      { code: 'UNDO_CONFLICT' },
+    );
+    expect(await readFile(file())).toEqual(before);
+    expect(store.operationHistory()[0]?.state).toBe('applied');
+  });
+
+  it('replays note edits and managed renames across restart with exact original bytes', async () => {
+    const original = Buffer.from('\uFEFF# 旧便签\r\n🧪\r\n');
+    await writeFile(join(folder.root, 'notes', demoNote), original);
+    store = await BoardStore.open(folder.root);
+    const originalPath = await store.managedPath(demoNodeId);
+    const edited = '# 新稿\n内容 🌱\n';
+    await store.updateMarkdown(demoNodeId, {
+      expectedRevision: 0,
+      markdown: edited,
+      appearance: 'grid',
+    });
+    const edit = store.operationHistory()[0]!.id;
+    await store.close();
+    store = await BoardStore.open(folder.root);
+    await store.applyHistory({ action: 'undo', id: edit, expectedRevision: 1 });
+    expect(await readFile(originalPath)).toEqual(original);
+    expect(store.read().nodes.find(({ id }) => id === demoNodeId)).not.toHaveProperty('appearance');
+    await store.applyHistory({ action: 'redo', id: edit, expectedRevision: 2 });
+    expect(await readFile(originalPath, 'utf8')).toBe(edited);
+    expect(store.read().nodes.find(({ id }) => id === demoNodeId)).toHaveProperty(
+      'appearance',
+      'grid',
+    );
+    await store.renameManagedFile(demoNodeId, 3, 'Agent 更名.md', 'agent');
+    const rename = store.operationHistory()[0]!;
+    expect(rename).toMatchObject({ source: 'agent', kind: 'file-name', state: 'applied' });
+    await writeFile(originalPath, '保留同名文件');
+    await expect(
+      store.applyHistory({ action: 'undo', id: rename.id, expectedRevision: 4 }),
+    ).rejects.toMatchObject({ code: 'UNDO_CONFLICT' });
+    expect(await readFile(originalPath, 'utf8')).toBe('保留同名文件');
+    await unlink(originalPath);
+    await store.applyHistory({ action: 'undo', id: rename.id, expectedRevision: 4 });
+    expect(await store.managedPath(demoNodeId)).toBe(originalPath);
+    expect(await readFile(originalPath, 'utf8')).toBe(edited);
+    await store.applyHistory({ action: 'redo', id: rename.id, expectedRevision: 5 });
+    expect(await readFile(await store.managedPath(demoNodeId), 'utf8')).toBe(edited);
+    expect(store.operationHistory()).toHaveLength(2);
   });
 
   it.each(['flushing the new note', 'replacing the primary board'])(
@@ -290,13 +391,17 @@ describe('board storage', () => {
   });
 
   it('keeps the committed Markdown after a restart with an unfinished edit journal', async () => {
-    let rootSyncs = 0;
+    let replaced = '';
     let interrupt = false;
     store = await BoardStore.open(folder.root, {
       disk: {
         ...diskOperations,
+        rename: async (source, target) => {
+          await diskOperations.rename(source, target);
+          replaced = target;
+        },
         syncDirectory: (directory) => {
-          if (interrupt && directory === folder.root && ++rootSyncs === 2)
+          if (interrupt && replaced === file())
             return Promise.reject(new Error('Interrupted after publishing the edited board'));
           return diskOperations.syncDirectory(directory);
         },
@@ -312,6 +417,11 @@ describe('board storage', () => {
     store = await BoardStore.open(folder.root);
     expect(store.read().revision).toBe(1);
     expect(await store.readMarkdown(demoNodeId)).toMatchObject({ markdown });
+    expect(store.operationHistory()[0]).toMatchObject({ kind: 'markdown', revision: 1 });
+    const {
+      items: [version],
+    } = await store.listNoteVersions(demoNodeId);
+    expect((await store.readNoteVersion(demoNodeId, version!.id)).markdown).toContain('AtlasDesk');
     expect(await readdir(file('file-operations'))).toEqual([]);
   });
 

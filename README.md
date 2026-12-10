@@ -2,7 +2,7 @@
 
 AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支持画布平移缩放、Markdown 便签、本地图片和离线链接卡片。Agent 可通过本机 MCP 批量导入便签、图片、网页和附件，再按内容分组整理。
 
-[v0.4.6 Agent 整理与消耗诊断](docs/RELEASE_v0.4.6.md) · [v0.4.5-mcp.2 MCP 轻量读取](docs/MILESTONES.md#v045-mcp2-交付记录) · [v0.4.4 大画布性能更新](docs/RELEASE_v0.4.4.md) · [v0.4.3 更新与 Inbox 导入](docs/RELEASE_v0.4.3.md) · [v0.4.2 更新与便签迁移](docs/RELEASE_v0.4.2.md) · [v0.4.1 修复与升级说明](docs/RELEASE_v0.4.1.md) · [v0.4.0 更新与升级指南](docs/RELEASE_v0.4.0.md) · [v0.3.0 本地试用说明](docs/RELEASE_v0.3.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
+[v0.5.0 数据保护与 Agent 授权](docs/RELEASE_v0.5.0.md) · [v0.4.6 Agent 整理与消耗诊断](docs/RELEASE_v0.4.6.md) · [v0.4.5-mcp.2 MCP 轻量读取](docs/MILESTONES.md#v045-mcp2-交付记录) · [v0.4.4 大画布性能更新](docs/RELEASE_v0.4.4.md) · [v0.4.3 更新与 Inbox 导入](docs/RELEASE_v0.4.3.md) · [v0.4.2 更新与便签迁移](docs/RELEASE_v0.4.2.md) · [v0.4.1 修复与升级说明](docs/RELEASE_v0.4.1.md) · [v0.4.0 更新与升级指南](docs/RELEASE_v0.4.0.md) · [v0.3.0 本地试用说明](docs/RELEASE_v0.3.0.md) · [M0–M4 验收记录](docs/MILESTONES.md#v010-验收记录)
 
 ## Windows 便携版
 
@@ -151,7 +151,7 @@ pnpm start --data-dir $atlasData --import-root $atlasInbox
 | `read_markdown`               | 传 `{ "nodeId": "便签的 UUID" }`，读取保存后的 UTF-8 原文、文件名和内容版本。                                                                                                                                                                                                      |
 | `read_image`                  | 传 `{ "nodeId": "图片节点的 UUID" }`，以 MCP 图像结果返回最大 768×768 的 JPEG 预览和原文件名，适合按画面内容分类。                                                                                                                                                                 |
 | `batch_arrange`               | 用 `expectedRevision` 提交。可用 `zoneOps` 更新或删除分区，用 `moves` 指定 World 坐标或用 `{ "nodeId": "…", "placeInZone": "…" }` 追加到分区并按需扩容。可用 `{ "layout": "grid", "zoneId": "…" }` 重排单个分区。分区可设 `color` 为 `#RRGGBB`。                                   |
-| `update_node` / `delete_node` | 都需要 `nodeId` 和 `expectedRevision`。`update_node` 用 `name` 改托管文件名，需保留原扩展名。用 `title` 改网页标题，传 `null` 恢复页面标题。`delete_node` 删除卡片及其托管文件。                                                                                                   |
+| `update_node` / `delete_node` | 都需要 `nodeId` 和 `expectedRevision`。`update_node` 用 `name` 改托管文件名，需保留原扩展名。用 `title` 改网页标题，传 `null` 恢复页面标题。`delete_node` 将卡片及其托管文件移入回收站。                                                                                           |
 
 `snapshot`、`search` 和 `list` 可用 `fields` 选择卡片字段，例如 `{"fields":["id","kind","title","url","zoneId"]}`。该选项只影响卡片返回值，分页继续使用同样的筛选和字段。`snapshot` 的 `includeDescriptions: false` 和 `includeFavicons: false` 可分别去掉链接描述和图标引用。需要看某张卡片的完整元数据时调用 `get`。
 
@@ -178,14 +178,69 @@ URL 导入可离线完成。成功获取的网页标题、简介和图标保存�
 
 「连接 Agent」里的「轻量整理」适用于查找、收藏网页、建区、移动、排版和增量核对。全量导出、改名、删卡、读取原文和图片、列出收件目录可使用「完整工具集」。已有配置默认连接完整工具集。命令行可显式使用 `--tool-set organize`。文件导入仍受启动时的目录授权限制。
 
+### Agent 授权与连接管理
+
+在「连接 Agent」打开「授权与连接管理」。为独立客户端选择当前画布的分区范围、有效期和权限档位，再生成新的 MCP 配置。可分别授权未分区卡片、便签正文与图片内容，以及本机已配置收件箱的文件导入。授权令牌仅在生成时显示，可以从面板查看连接和撤销授权。
+
+| 权限档位 | 允许的操作                                                               |
+| -------- | ------------------------------------------------------------------------ |
+| 只读     | 查找、查看与核对授权范围内的卡片。正文和图片需要额外开启。               |
+| 整理     | 增加移动及排版。覆盖整张画布时可建区。                                   |
+| 编辑     | 增加改名、便签编辑和导入。导入落在未分区区域，文件导入还需要收件箱权限。 |
+| 完整管理 | 增加移入回收站。覆盖整张画布且启用正文时，可以选择允许转移到的其他画布。 |
+
+旧配置沿用 v0.4.6 的实际能力和 STDIO 参数。可按画布关闭「允许旧版连接」，随后该画布仅接受单独授权。授权通过 AtlasDesk MCP 生效，本机进程的文件权限由操作系统管理。
+
 在同一窗口打开「消耗诊断」，可以按连接和工具查看调用、错误、重试、累计耗时、请求和响应字节，也能刷新、清空或下载脱敏 JSON。初始化和工具发现各有一行。字节基于紧凑 JSON 的 UTF-8 序列化，计入 JSON-RPC 外层，省略行结束符。统计保存在当前画布的运行内存，服务停止时清空。
+
+### 操作历史
+
+从「画布菜单」打开「操作历史」，可以撤销或重做同一画布上的移动、分区编辑与编组、排版、改名和便签编辑。界面和 Agent 发起的布局批次各记为一条操作。记录会显示来源、时间、影响数量和当前状态，重启后仍可查看。历史面板也可打开原有的跨画布撤销窗口。
+
+画布中使用 `Ctrl+Z` 撤销，`Ctrl+Y` 或 `Ctrl+Shift+Z` 重做。焦点在输入控件或便签编辑器时，快捷键优先编辑草稿。后续编辑改变了相关对象，或目标位置和文件名已被占用时，AtlasDesk 会提示冲突并保留当前数据。
+
+### 回收站与便签版本
+
+界面和 Agent 删除的卡片进入当前画布的「回收站」，随后从普通搜索中隐藏。可从「画布菜单」打开回收站，将卡片及原文件恢复到原位置。原分区消失时，可按原坐标恢复为散卡。文件名冲突时，填写保留原扩展名的新文件名。回收站条目保留至用户恢复或确认永久清除；永久清除只能通过已授权的本机界面执行。
+
+编辑便签时打开「便签版本」，可查看最近 20 个已保存旧版本的原文和纸张样式。恢复前会自动保留当前版本。若编辑器已有未保存草稿，可先继续编辑或保存，再恢复旧版本。画布外直接覆盖原文件时，AtlasDesk 无法补存被覆盖的内容。
 
 ## 本地数据与恢复
 
 - 一个数据目录对应一个画布和一个服务进程。使用工作区及前端静态目录外的本地磁盘目录，如 `%LOCALAPPDATA%\AtlasDesk\Board`。启动时会检查目录链接解析后的真实位置。若曾将数据放在工作区内，停服后复制整个数据目录到外部位置，再更新 `--data-dir`。运行期间请通过 AtlasDesk 写入，同步盘、网络盘和直接修改运行中的数据目录不在支持范围内。
 - `board.json` 保存当前布局，`board.json.bak` 是上一份已提交的清单。新便签、图片和附件保存在 `files/<卡片ID>/`，`assets/` 保存网页图标和旧版文件资源。旧便签迁入 `files/` 后，历史原文归档在 `legacy-notes/`。备份时先正常退出，再复制完整的 `AtlasDesk-Data/`。Windows 上会刷新文件内容并替换文件，断电后的持久性仍依赖文件系统。
+- `recovery/` 保存该画布的回收站和便签版本，备份时一并复制。回到旧版时使用升级前的完整数据副本。独立备份和旧版迁移留档按各自流程管理。
 - 异常退出后，同一台电脑上确认已经结束的进程锁会自动归档到 `.atlasdesk-recovered-*`，画布原文件仍在原处。若检测到符合条件的 v0.1.5 旧锁，Windows 启动器会询问是否恢复。若进程还存在、来自其他电脑，或锁信息不足，先确认所有副本上的 AtlasDesk 都已退出，再按诊断手动改名保留 `.atlasdesk.lock` 或在受控条件下针对旧锁使用 `--recover-legacy-lock`。PID 可能被复用，单凭 PID 数字无法判定进程身份。
 - 如果 `board.json` 损坏，先停服并保留原目录。把完整数据复制到新目录，确保副本内没有运行锁，再将副本中的 `board.json.bak` 复制为 `board.json`。使用 `--data-dir` 指向副本启动，AtlasDesk 会校验清单和引用文件。备份不可用时启动会失败，原始文件仍可用于排查。
+
+### 备份与恢复
+
+恢复点包含默认画布和附加画布、托管原件、回收站、便签版本、配置的收件箱及 `external-tools.json`、`backup-settings.json`。运行锁与会话凭据由各次启动生成，备份仓库单独管理。恢复副本保留「允许旧版连接」设置，单独授权需要重新生成。Windows 启动器在已有数据首次用新版本打开时自动创建升级前恢复点，完成后才打开画布。命令行用户可在停服后显式执行 `--backup-before-upgrade`。
+
+在 Windows 终端用 `AtlasDesk.exe` 管理恢复点。创建手动恢复点前先退出正在使用同一数据的 AtlasDesk。
+
+```powershell
+.\AtlasDesk.exe --backup-now
+.\AtlasDesk.exe --backup-incremental
+.\AtlasDesk.exe --list-backups
+.\AtlasDesk.exe --verify-backup <恢复点ID>
+.\AtlasDesk.exe --restore-backup <恢复点ID> --restore-to 'D:\AtlasDesk-恢复副本'
+.\AtlasDesk.exe --data-health
+```
+
+默认仓库位于设置根目录的 `backups/`。开发环境可将上述命令选项传给 `pnpm start`，通过 `--data-dir`、`--import-root`、`--tools-root` 选择来源。仅有备份时，用 `--backup-root` 指定仓库即可列出、校验或恢复恢复点。恢复要求目标目录尚不存在，输出位于目标下的 `AtlasDesk-Data/`。回退时把旧版便携程序放在这份 `AtlasDesk-Data/` 旁启动，或在命令行将 `--data-dir` 和设置、收件箱路径指向副本。
+
+定期备份通过设置根目录的 `backup-settings.json` 启用。设置示例如下。
+
+```json
+{ "intervalHours": 24, "keep": 5, "maxBytes": 5368709120, "incremental": true }
+```
+
+未配置时仅启用手动和升级前备份，默认保留 5 个恢复点及最多 5 GiB 数据文件。定期备份在程序运行期间执行，间隔从最近成功的恢复点计算。每次备份校验成功后才应用保留策略，创建时需要容纳新文件和保留点的可用空间。恢复按文件校验 SHA-256；复制或校验失败时保留原目录与已有恢复点。
+
+增量模式按 SHA-256 复用已有内容。每个恢复点有完整清单，删除旧点后，保留的恢复点仍可独立恢复。`--backup-incremental` 可单次创建增量点，设置中的 `incremental` 适用于手动和定期备份。升级前恢复点沿用完整备份格式。
+
+从「画布菜单」打开「数据健康」，可查看备份范围内的空间占用、最近成功备份及异常路径。扫描只读，可能报告缺失原件、损坏清单、疑似无主文件和未完成的文件事务。画布无法启动时可在终端执行 `--data-health`。需要重新核对备份文件内容时，使用 `--verify-backup` 验证 SHA-256。
 
 ## 验证
 

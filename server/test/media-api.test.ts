@@ -1,6 +1,11 @@
 import { chmod, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { EXTERNAL_EDITS_PATH, MAX_ATTACHMENT_BYTES } from '@atlasdesk/shared';
+import {
+  EXTERNAL_EDITS_PATH,
+  MAX_ATTACHMENT_BYTES,
+  TRASH_PATH,
+  TrashResponse,
+} from '@atlasdesk/shared';
 import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fixturePng } from '../../tests/fixtures/raster-fixture.js';
@@ -445,7 +450,7 @@ it('queues existing letter-only website cards and saves their icons without recr
   expect((await retryIcons()).json()).toEqual({ queued: 0, missing: 0 });
 });
 
-it('reads a legacy thumbnail and original and removes both when the picture is deleted', async () => {
+it('hides legacy image assets in the recycle bin and releases them only after a purge', async () => {
   const target = await openApp();
   const creation = await target.inject({
     method: 'POST',
@@ -499,6 +504,53 @@ it('reads a legacy thumbnail and original and removes both when the picture is d
     404,
   );
   expect((await reopened.inject({ url: originalUrl, headers })).statusCode).toBe(404);
+  expect((await assetFiles()).sort()).toEqual(files);
+  await reopened.close();
+  const restarted = await openApp({}, false);
+  const trash = async () =>
+    TrashResponse.parse((await restarted.inject({ url: TRASH_PATH, headers })).json());
+  const action = async (payload: object) =>
+    restarted.inject({ method: 'POST', url: `${TRASH_PATH}/${id}`, headers, payload });
+  const {
+    revision,
+    items: [entry],
+  } = await trash();
+  expect(
+    (await action({ action: 'restore', deletionId: entry!.deletionId, expectedRevision: revision }))
+      .statusCode,
+  ).toBe(200);
+  expect(
+    (await restarted.inject({ url: assetPath(saved.node.asset.id), headers })).rawPayload,
+  ).toEqual(fileBytes);
+  expect((await restarted.inject({ url: originalUrl, headers })).rawPayload).toEqual(fixturePng);
+  await restarted.inject({
+    method: 'DELETE',
+    url: `${nodes}/${id}`,
+    headers,
+    payload: { expectedRevision: revision + 1 },
+  });
+  const deleted = await trash();
+  expect(deleted.items[0]?.deletionId).not.toBe(entry?.deletionId);
+  expect(
+    (
+      await action({
+        action: 'purge',
+        confirm: true,
+        deletionId: entry!.deletionId,
+        expectedRevision: deleted.revision,
+      })
+    ).statusCode,
+  ).toBe(404);
+  expect(
+    (
+      await action({
+        action: 'purge',
+        confirm: true,
+        deletionId: deleted.items[0]!.deletionId,
+        expectedRevision: deleted.revision,
+      })
+    ).statusCode,
+  ).toBe(200);
   expect(await assetFiles()).toEqual([]);
 });
 

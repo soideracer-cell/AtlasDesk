@@ -101,72 +101,80 @@ export function findSpace(
 
 export async function createZone(store: BoardStore, args: z.infer<typeof CreateInput>) {
   let zone: Zone;
-  const receipt = await store.arrangeAtRevision(args.expectedRevision, (board) => {
-    const { x, y, width, height } = findSpace(board, args);
-    zone = {
-      id: randomUUID(),
-      title: args.title,
-      x,
-      y,
-      width,
-      height,
-      ...(args.color && { color: args.color }),
-    };
-    return applyArrangement(board, {
-      expectedRevision: board.revision,
-      zoneOps: [{ op: 'upsert', zone }],
-      moves: [],
-    });
-  });
+  const receipt = await store.arrangeAtRevision(
+    args.expectedRevision,
+    (board) => {
+      const { x, y, width, height } = findSpace(board, args);
+      zone = {
+        id: randomUUID(),
+        title: args.title,
+        x,
+        y,
+        width,
+        height,
+        ...(args.color && { color: args.color }),
+      };
+      return applyArrangement(board, {
+        expectedRevision: board.revision,
+        zoneOps: [{ op: 'upsert', zone }],
+        moves: [],
+      });
+    },
+    'agent',
+  );
   return { ...receipt, zone: zone! };
 }
 
 export async function moveZone(store: BoardStore, args: z.infer<typeof MoveInput>) {
   let movedZones = 0,
     movedNodes = 0;
-  const receipt = await store.arrangeAtRevision(args.expectedRevision, (board) => {
-    const source = board.zones.find((z) => z.id === args.zoneId);
-    if (!source) throw new BoardError('NOT_FOUND', 'Zone not found');
-    const group = board.zoneGroups?.find((g) => g.zoneIds.includes(source.id));
-    if (group && !args.wholeGroup)
-      throw new BoardError(
-        'ZONE_GROUP_CONFLICT',
-        'Grouped zone. Set wholeGroup:true to move all group members.',
-      );
-    const ids = new Set(group?.zoneIds ?? [source.id]);
-    const dx = args.by?.dx ?? args.to!.x - source.x;
-    const dy = args.by?.dy ?? args.to!.y - source.y;
-    if (dx === 0 && dy === 0) return { candidate: board };
-    const zones = board.zones.filter((z) => ids.has(z.id));
-    const cards = board.nodes.filter((n) => n.zoneId !== null && ids.has(n.zoneId));
-    const outside: Rect[] = [
-      ...board.zones.filter((z) => !ids.has(z.id)),
-      ...board.nodes.filter((n) => n.zoneId === null || !ids.has(n.zoneId)),
-    ];
-    function translate<T extends Rect>(box: T) {
-      const next = { ...box, x: box.x + dx, y: box.y + dy };
-      if (
-        next.x < -MAX_AXIS ||
-        next.y < -MAX_AXIS ||
-        next.x + box.width > MAX_AXIS ||
-        next.y + box.height > MAX_AXIS
-      )
-        throw new BoardError('VALIDATION_ERROR', 'Move exceeds board bounds');
-      if (!args.allowOverlap && outside.some((other) => overlaps(next, other)))
-        throw new BoardError('ZONE_NO_SPACE', 'Target overlaps another card or zone');
-      return next;
-    }
-    movedZones = zones.length;
-    movedNodes = cards.length;
-    return applyArrangement(board, {
-      expectedRevision: board.revision,
-      zoneOps: zones.map((z) => ({ op: 'upsert', zone: translate(z) })),
-      moves: cards.map((card) => {
-        const { id: nodeId, x, y } = translate(card);
-        return { nodeId, x, y };
-      }),
-    });
-  });
+  const receipt = await store.arrangeAtRevision(
+    args.expectedRevision,
+    (board) => {
+      const source = board.zones.find((z) => z.id === args.zoneId);
+      if (!source) throw new BoardError('NOT_FOUND', 'Zone not found');
+      const group = board.zoneGroups?.find((g) => g.zoneIds.includes(source.id));
+      if (group && !args.wholeGroup)
+        throw new BoardError(
+          'ZONE_GROUP_CONFLICT',
+          'Grouped zone. Set wholeGroup:true to move all group members.',
+        );
+      const ids = new Set(group?.zoneIds ?? [source.id]);
+      const dx = args.by?.dx ?? args.to!.x - source.x;
+      const dy = args.by?.dy ?? args.to!.y - source.y;
+      if (dx === 0 && dy === 0) return { candidate: board };
+      const zones = board.zones.filter((z) => ids.has(z.id));
+      const cards = board.nodes.filter((n) => n.zoneId !== null && ids.has(n.zoneId));
+      const outside: Rect[] = [
+        ...board.zones.filter((z) => !ids.has(z.id)),
+        ...board.nodes.filter((n) => n.zoneId === null || !ids.has(n.zoneId)),
+      ];
+      function translate<T extends Rect>(box: T) {
+        const next = { ...box, x: box.x + dx, y: box.y + dy };
+        if (
+          next.x < -MAX_AXIS ||
+          next.y < -MAX_AXIS ||
+          next.x + box.width > MAX_AXIS ||
+          next.y + box.height > MAX_AXIS
+        )
+          throw new BoardError('VALIDATION_ERROR', 'Move exceeds board bounds');
+        if (!args.allowOverlap && outside.some((other) => overlaps(next, other)))
+          throw new BoardError('ZONE_NO_SPACE', 'Target overlaps another card or zone');
+        return next;
+      }
+      movedZones = zones.length;
+      movedNodes = cards.length;
+      return applyArrangement(board, {
+        expectedRevision: board.revision,
+        zoneOps: zones.map((z) => ({ op: 'upsert', zone: translate(z) })),
+        moves: cards.map((card) => {
+          const { id: nodeId, x, y } = translate(card);
+          return { nodeId, x, y };
+        }),
+      });
+    },
+    'agent',
+  );
   return { ...receipt, movedZones, movedNodes };
 }
 
@@ -186,10 +194,14 @@ export async function arrangeBoard(store: BoardStore, args: z.infer<typeof Arran
     nodeCount = batch.moves.length;
     return applyArrangement(board, batch);
   };
-  const receipt = await store.arrangeAtRevision(args.expectedRevision, (board) => {
-    const planned = plan(board);
-    return args.dryRun && !('code' in planned) ? { candidate: board } : planned;
-  });
+  const receipt = await store.arrangeAtRevision(
+    args.expectedRevision,
+    (board) => {
+      const planned = plan(board);
+      return args.dryRun && !('code' in planned) ? { candidate: board } : planned;
+    },
+    'agent',
+  );
   return { ...receipt, dryRun: args.dryRun ?? false, zoneCount, nodeCount };
 }
 

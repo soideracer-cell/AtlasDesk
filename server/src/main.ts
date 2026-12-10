@@ -1,14 +1,26 @@
 import { randomBytes } from 'node:crypto';
-import { access, writeFile } from 'node:fs/promises';
+import { access, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DEFAULT_API_PORT, DEV_UI_PORT, LOOPBACK_HOST } from '@atlasdesk/shared';
 import { buildApp } from './app.js';
+import {
+  backupOptions,
+  markVersion,
+  prepareUpgrade,
+  readBackupSettings,
+  runBackupCommand,
+  scheduleBackups,
+  serverVersion,
+} from './backup-cli.js';
 import { listenForMcp } from './mcp/connection.js';
+import { AgentRegistry } from './mcp/agent-registry.js';
 import { RasterSlots } from './media/raster.js';
 import { BoardLibrary } from './storage/board-library.js';
+import { BackupRepository, assertBackupLocation } from './storage/backups.js';
 import { BoardStore } from './storage/board-store.js';
+import { scanDataHealth } from './storage/data-health.js';
 import { DESKTOP_CONNECTION_FILE, LOCK_NAME } from './storage/directory-lock.js';
 import { allowFileImports } from './storage/import-directory.js';
 import { privateDataDirectory } from './storage/paths.js';
@@ -28,6 +40,7 @@ async function main() {
       'recover-legacy-lock': { type: 'boolean', default: false },
       'enable-link-preview': { type: 'boolean', default: false },
       'disable-auto-link-preview': { type: 'boolean', default: false },
+      ...backupOptions,
     },
   });
 
@@ -36,7 +49,41 @@ async function main() {
     throw new Error('--port must be an integer between 1 and 65535.');
   }
   const dataDirectory = values['data-dir'] ?? process.env.ATLASDESK_DATA_DIR;
-  if (!dataDirectory) throw new Error('Pass --data-dir <directory> or set ATLASDESK_DATA_DIR.');
+  const requestedBackup = values['backup-root'] ?? process.env.ATLASDESK_BACKUP_DIR;
+  if (!dataDirectory && !requestedBackup)
+    throw new Error('Pass --data-dir <directory> or --backup-root for a backup command.');
+
+  const workspace = fileURLToPath(new URL('../../', import.meta.url));
+  const privateDirectory =
+    dataDirectory && (await privateDataDirectory(dataDirectory, [workspace]));
+  const toolsRoot = values['tools-root']
+    ? resolve(values['tools-root'])
+    : privateDirectory || undefined;
+  const backupRoot = await privateDataDirectory(requestedBackup ?? join(toolsRoot!, 'backups'), [
+    workspace,
+  ]);
+  const needsPolicy =
+    !values['list-backups'] &&
+    !values['verify-backup'] &&
+    !values['restore-backup'] &&
+    !values['data-health'];
+  const policy = await readBackupSettings(needsPolicy ? toolsRoot : undefined);
+  const repo = new BackupRepository(backupRoot, policy);
+  const inbox =
+    values['import-root'] === undefined
+      ? undefined
+      : values['data-health']
+        ? await privateDataDirectory(values['import-root'], [workspace])
+        : await realpath(values['import-root']);
+  const source =
+    privateDirectory && toolsRoot
+      ? { board: privateDirectory, settings: toolsRoot, inbox }
+      : undefined;
+  const destination =
+    values['restore-to'] && (await privateDataDirectory(values['restore-to'], [workspace]));
+  if (await runBackupCommand(values, repo, serverVersion, source, destination || undefined)) return;
+  if (!source) throw new Error('Pass --data-dir <directory> or set ATLASDESK_DATA_DIR.');
+  if (values.desktop || policy.intervalHours) assertBackupLocation(backupRoot, source);
 
   const allowedHosts = [new URL(`http://${LOOPBACK_HOST}:${port}`).host];
   let staticRoot: string | undefined;
@@ -48,21 +95,29 @@ async function main() {
     await access(new URL('index.html', frontendDist)).catch(() => {
       throw new Error('Frontend build is missing. Run pnpm build before starting AtlasDesk.');
     });
+    await privateDataDirectory(source.board, [staticRoot]);
+    if (values.desktop || policy.intervalHours)
+      await privateDataDirectory(backupRoot, [staticRoot]);
   }
 
-  const workspace = fileURLToPath(new URL('../../', import.meta.url));
-  const privateDirectory = await privateDataDirectory(
-    dataDirectory,
-    staticRoot ? [workspace, staticRoot] : [workspace],
-  );
-  const toolsRoot = resolve(values['tools-root'] ?? privateDirectory);
   const importDirectory =
-    values['import-root'] === undefined
-      ? undefined
-      : await allowFileImports(values['import-root'], privateDirectory);
-  const store = await BoardStore.open(privateDirectory, {
+    inbox === undefined ? undefined : await allowFileImports(inbox, source.board);
+  const store = await BoardStore.open(source.board, {
     init: values.init,
     recoverLegacyLock: values['recover-legacy-lock'],
+    beforeMigration:
+      values.desktop && !values.dev
+        ? async ({ boardId }) => {
+            try {
+              await prepareUpgrade(source, repo, serverVersion, boardId);
+            } catch (cause) {
+              throw new Error(
+                `AtlasDesk upgrade backup failed: ${cause instanceof Error ? cause.message : 'backup unavailable'}`,
+                { cause },
+              );
+            }
+          }
+        : undefined,
   });
   const slots = new RasterSlots();
   const uiToken = randomBytes(32).toString('base64url');
@@ -82,18 +137,30 @@ async function main() {
     ],
     fileImportEnabled: importDirectory !== undefined,
   });
-  const library = new BoardLibrary(
-    privateDirectory,
+  const agentRegistry = await AgentRegistry.open(source.board, store.read().boardId).catch(
+    async (error: unknown) => {
+      await store.close();
+      throw error;
+    },
+  );
+  const library: BoardLibrary = new BoardLibrary(
+    source.board,
     store.read().boardId,
     async (directory, id) => {
       const selected = await BoardStore.open(directory);
       try {
         if (selected.read().boardId !== id)
           throw new Error('Board content and folder IDs do not match.');
-        const closeMcp = await listenForMcp(directory, selected, importDirectory, slots);
+        const registry = await AgentRegistry.open(directory, id);
+        const closeMcp = await listenForMcp(directory, selected, importDirectory, slots, {
+          registry,
+          library,
+          defaultStore: store,
+        });
         return {
           store: selected,
           agentSetup: agentSetup(selected, directory),
+          agentRegistry: registry,
           close: async () => {
             try {
               await closeMcp();
@@ -117,7 +184,9 @@ async function main() {
     desktopKey,
     library,
     autoPreview: !values['disable-auto-link-preview'],
-    agentSetup: agentSetup(store, privateDirectory),
+    agentSetup: agentSetup(store, source.board),
+    agentRegistry,
+    inspectData: () => scanDataHealth(source, repo),
     preview: {
       enabled: values['enable-link-preview'],
       proxyFor: process.platform === 'win32' ? windowsProxyFor : undefined,
@@ -125,20 +194,27 @@ async function main() {
     revealFile: process.platform === 'win32' ? revealWindowsFile : undefined,
     openAttachment:
       process.platform === 'win32'
-        ? (path, format) => openExternalCopy(toolsRoot, format, path)
+        ? (path, format) => openExternalCopy(source.settings, format, path)
         : undefined,
   });
-  const closeMcp = await listenForMcp(privateDirectory, store, importDirectory, slots).catch(
-    async (error: unknown) => {
-      await app.close();
-      throw error;
-    },
-  );
+  const closeMcp = await listenForMcp(source.board, store, importDirectory, slots, {
+    registry: agentRegistry,
+    library,
+    defaultStore: store,
+  }).catch(async (error: unknown) => {
+    await app.close();
+    throw error;
+  });
+  let stopBackups: (() => Promise<void>) | undefined;
   const stop = async () => {
     try {
-      await closeMcp();
+      await stopBackups?.();
     } finally {
-      await app.close();
+      try {
+        await closeMcp();
+      } finally {
+        await app.close();
+      }
     }
   };
   const address = await app.listen({ host: LOOPBACK_HOST, port }).catch(async (error: unknown) => {
@@ -147,7 +223,7 @@ async function main() {
   });
   if (desktopKey) {
     await writeFile(
-      join(privateDirectory, LOCK_NAME, DESKTOP_CONNECTION_FILE),
+      join(source.board, LOCK_NAME, DESKTOP_CONNECTION_FILE),
       `${address}\n${desktopKey}\n`,
       {
         flag: 'wx',
@@ -157,6 +233,28 @@ async function main() {
       await stop();
       throw error;
     });
+  }
+  if (values.desktop && !values.dev)
+    await markVersion(repo, store.read().boardId, serverVersion).catch(async (error: unknown) => {
+      await stop();
+      throw error;
+    });
+  if (policy.intervalHours > 0) {
+    const capture = () =>
+      library.captureForBackup(store, () =>
+        repo.create(source, store.read().boardId, serverVersion, 'scheduled'),
+      );
+    stopBackups = scheduleBackups(
+      repo,
+      store.read().boardId,
+      policy.intervalHours,
+      () => (importDirectory ? importDirectory.runImport(capture) : capture()),
+      (error) =>
+        console.error(
+          'Scheduled AtlasDesk backup failed:',
+          error instanceof Error ? error.message : error,
+        ),
+    );
   }
   let stopping: Promise<void> | undefined;
   const onSignal = () => {

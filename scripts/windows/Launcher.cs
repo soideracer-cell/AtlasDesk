@@ -18,6 +18,8 @@ internal static class Launcher
         try
         {
             if (args.Length == 0) return Run();
+            if (new[] { "--backup-now", "--backup-before-upgrade", "--backup-incremental", "--data-health", "--list-backups", "--verify-backup", "--restore-backup" }.Contains(args[0]))
+                return RunBackupCommand(args);
             if (args.Length != 2) throw new ArgumentException("Expected a mode and its argument.");
             if (args[0] == "--system-proxy") {
                 var destination = new Uri(args[1], UriKind.Absolute);
@@ -124,6 +126,29 @@ internal static class Launcher
         return Environment.GetEnvironmentVariable("ATLASDESK_NO_BROWSER") != "1";
     }
 
+    private static int RunBackupCommand(string[] args)
+    {
+        string app = AppDomain.CurrentDomain.BaseDirectory;
+        string root = GetStorageRoot(app);
+        string data = Environment.GetEnvironmentVariable("ATLASDESK_DATA_DIR") ?? Path.Combine(root, "Board");
+        string inbox = Environment.GetEnvironmentVariable("ATLASDESK_IMPORT_DIR") ?? Path.Combine(root, "Inbox");
+        var arguments = new List<string> {
+            Path.Combine(app, "server", "dist", "main.js"), "--data-dir", Path.GetFullPath(data),
+            "--tools-root", root
+        };
+        if (Directory.Exists(inbox)) arguments.AddRange(new[] { "--import-root", Path.GetFullPath(inbox) });
+        arguments.AddRange(args);
+        using (Process job = Process.Start(new ProcessStartInfo {
+            FileName = Path.Combine(app, "runtime", "node.exe"),
+            Arguments = String.Join(" ", arguments.Select(Quote)),
+            WorkingDirectory = app,
+            UseShellExecute = false
+        })) {
+            job.WaitForExit();
+            return job.ExitCode;
+        }
+    }
+
     private static bool HasInactiveLegacyLock(string data)
     {
         try
@@ -160,6 +185,7 @@ internal static class Launcher
                 if (error == null) return;
                 Console.Error.WriteLine(error);
                 if (error.StartsWith("Data directory is locked", StringComparison.Ordinal)) failure = Locked;
+                else if (error.StartsWith("AtlasDesk upgrade backup failed:", StringComparison.Ordinal)) failure = error;
                 else if (error.IndexOf("EADDRINUSE", StringComparison.Ordinal) >= 0)
                     failure = "The AtlasDesk port is already in use. Close the program using that port and try again.";
             };

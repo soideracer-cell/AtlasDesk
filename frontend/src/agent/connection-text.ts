@@ -1,4 +1,4 @@
-import type { AgentSetup } from '@atlasdesk/shared';
+import type { AgentGrant, AgentSetup } from '@atlasdesk/shared';
 
 export const agentClients = {
   generic: { label: '通用 STDIO', help: '在客户端设置中添加本机 MCP 服务器，选择 STDIO。' },
@@ -23,9 +23,18 @@ export function connectionText(
   { name, command, args }: AgentSetup,
   client: AgentClient = 'generic',
   toolSet: AgentToolSet = 'full',
+  scoped?: { grant: AgentGrant; token: string },
 ) {
-  const serverName = toolSet === 'organize' ? `${name}-organize` : name;
-  const launchArgs = toolSet === 'organize' ? [...args, '--tool-set', 'organize'] : args;
+  const serverName = scoped
+    ? `${name}-${scoped.grant.id.slice(0, 8)}`
+    : toolSet === 'organize'
+      ? `${name}-organize`
+      : name;
+  const launchArgs = scoped
+    ? [...args, '--grant-token', scoped.token]
+    : toolSet === 'organize'
+      ? [...args, '--tool-set', 'organize']
+      : args;
   const entry =
     client === 'claude'
       ? { command, args: launchArgs }

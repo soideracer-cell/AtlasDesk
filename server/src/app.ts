@@ -1,6 +1,7 @@
 import {
   HEALTH_PATH,
   type AgentSetup,
+  type DataHealthReport,
   type ExternalAttachmentFormat,
   type HealthResponse,
   type LinkNode,
@@ -15,6 +16,7 @@ import { boardRoutes } from './routes/board.js';
 import { registerUiSession } from './routes/ui-session.js';
 import { BoardError, type BoardStore } from './storage/board-store.js';
 import type { BoardLibrary } from './storage/board-library.js';
+import type { AgentRegistry } from './mcp/agent-registry.js';
 
 const boardStatus = {
   REVISION_CONFLICT: 409,
@@ -37,6 +39,9 @@ const boardStatus = {
   MOVE_TARGET_NOT_SAVED: 409,
   UNDO_CONFLICT: 409,
   UNDO_UNAVAILABLE: 409,
+  TRASH_ZONE_MISSING: 409,
+  TRASH_FILENAME_CONFLICT: 409,
+  AGENT_ACCESS_DENIED: 403,
   STORAGE_UNAVAILABLE: 503,
   COMMIT_UNCERTAIN: 503,
 } as const;
@@ -60,6 +65,8 @@ interface AppOptions {
   store: BoardStore;
   uiToken: string;
   agentSetup?: AgentSetup;
+  agentRegistry?: AgentRegistry;
+  inspectData?: () => Promise<DataHealthReport>;
   library?: BoardLibrary;
   revealFile?: (path: string) => Promise<void>;
   openAttachment?: (path: string, format: ExternalAttachmentFormat) => Promise<void>;
@@ -75,6 +82,8 @@ export function buildApp({
   store,
   uiToken,
   agentSetup,
+  agentRegistry,
+  inspectData,
   library,
   revealFile,
   openAttachment,
@@ -152,6 +161,8 @@ export function buildApp({
   onBoardOpen(store);
   boardRoutes(app, store, uiToken, linkPreview, slots, {
     agentSetup,
+    agentRegistry,
+    inspectData,
     revealFile,
     openAttachment,
     hasSession,

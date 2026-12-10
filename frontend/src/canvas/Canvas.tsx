@@ -11,7 +11,6 @@ import {
   LINK_NODE_SIZE,
   MARKDOWN_NODE_SIZE,
   parseCardUrl,
-  loadBoardArrangement,
   loadLocalReflow,
   screenToWorld,
   snapToGrid,
@@ -19,13 +18,11 @@ import {
   worldToScreen,
   zoomAt,
   type BoardState,
-  type BatchArrangeRequest,
   type Camera,
   type CanvasNode,
   type FileNode,
   type ImageNode,
   type LinkNode,
-  type LayoutPlan,
   type LocalReflowPlan,
   type MarkdownNode,
   type Point,
@@ -113,7 +110,7 @@ type Gesture =
 type PendingMove = { move: DragIntent; result: SaveResult | null };
 type StagedCard = { nodeId: string; zoneId: string; revision: number };
 type LayoutUndo = { revision: number } & (
-  { kind: 'local'; plan: LocalReflowPlan } | { kind: 'board'; plan: LayoutPlan }
+  { kind: 'local'; cardId: string; zoneId: string } | { kind: 'board' }
 );
 type RemovableMedia = CanvasNode['kind'];
 const snapPreference = 'atlasdesk.grid-snap';
@@ -381,12 +378,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     (id: string, kind: RemovableMedia) => {
       void runMedia(async () => {
         const label = nodeLabels[kind];
-        if (
-          !window.confirm(
-            kind === 'link' ? `要从画布移除这张${label}吗？` : `要删除这张${label}及其托管文件吗？`,
-          )
-        )
-          return '';
+        if (!window.confirm(`要将这张${label}移入回收站吗？`)) return '';
         const result = await actions.deleteNode(id, board.revision);
         if (result.kind === 'saved') return '';
         return result.kind === 'conflict' ? '画布已有更新，请重试删除。' : result.message;
@@ -930,7 +922,12 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       if (result.kind === 'conflict') return '画布已更新，请重新预览。';
       if (result.kind === 'failed') return result.message;
       setStagedCards((previous) => previous.filter(({ nodeId }) => nodeId !== reflowPlan.cardId));
-      setLayoutUndo({ kind: 'local', plan: reflowPlan, revision: result.revision });
+      setLayoutUndo({
+        kind: 'local',
+        cardId: reflowPlan.cardId,
+        zoneId: reflowPlan.zoneId,
+        revision: result.revision,
+      });
       setReflowPlan(null);
       return '已应用局部重排。';
     });
@@ -939,23 +936,19 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
   function undoArrangement() {
     if (!layoutUndo || board.revision < layoutUndo.revision) return;
     void runMedia(async () => {
-      let batch: BatchArrangeRequest | undefined;
-      if (layoutUndo.kind === 'board') {
-        const arrangement = await loadBoardArrangement().catch(() => undefined);
-        if (!arrangement) return '整板整理加载失败。';
-        batch = arrangement.undoLayout(board, layoutUndo.plan);
-      } else {
-        const reflow = await loadLocalReflow().catch(() => undefined);
-        if (!reflow) return '局部重排加载失败。';
-        batch = reflow.undoLocalReflow(board, layoutUndo.plan);
-      }
-      if (!batch) return '受影响的布局或原位置已有变动，无法安全撤销。';
-      const result = await actions.saveArrangement(batch);
+      const result = await actions.applyHistory({
+        action: 'undo',
+        expectedRevision: board.revision,
+        operationRevision: layoutUndo.revision,
+      });
       if (result.kind === 'conflict') return '画布已更新，请重试撤销。';
-      if (result.kind === 'failed') return result.message;
+      if (result.kind === 'failed')
+        return result.code === 'UNDO_CONFLICT'
+          ? '受影响的布局或原位置已有变动，无法安全撤销。'
+          : result.message;
       setLayoutUndo(null);
       if (layoutUndo.kind === 'board') return '已撤销整板布局。';
-      const { cardId, zoneId } = layoutUndo.plan;
+      const { cardId, zoneId } = layoutUndo;
       setStagedCards((previous) => [
         { nodeId: cardId, zoneId, revision: result.revision },
         ...previous,
@@ -1407,7 +1400,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
             frame={frameLayout}
             label={nodeLabel}
             close={() => setBoardArrangementOpen(false)}
-            applied={(plan, revision) => setLayoutUndo({ kind: 'board', plan, revision })}
+            applied={(revision) => setLayoutUndo({ kind: 'board', revision })}
           />
         </Suspense>
       ) : reflowPlan ? (

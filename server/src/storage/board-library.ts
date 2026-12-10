@@ -19,6 +19,7 @@ import {
   writeImmutableFile,
 } from './atomic-write.js';
 import { BoardError, BoardStore } from './board-store.js';
+import type { AgentRegistry } from '../mcp/agent-registry.js';
 import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 
 const directoryName = 'boards';
@@ -47,6 +48,7 @@ async function readCopyIntent(path: string, size: number) {
 export interface OpenBoard {
   store: BoardStore;
   agentSetup: AgentSetup;
+  agentRegistry?: AgentRegistry;
   close: () => Promise<void>;
 }
 
@@ -85,7 +87,11 @@ export class BoardLibrary {
     return { defaultBoardId: this.initialId, boards: [initial, ...added] };
   }
 
-  async create(title: string): Promise<BoardSummary> {
+  create(title: string): Promise<BoardSummary> {
+    return this.serializeTitles(() => this.createBoard(title));
+  }
+
+  private async createBoard(title: string): Promise<BoardSummary> {
     const directory = await this.directory(true);
     if (!directory) throw new Error('Could not create boards directory.');
     const board = BoardSummary.parse({ id: randomUUID(), title });
@@ -103,8 +109,7 @@ export class BoardLibrary {
   }
 
   rename(id: string, { title, expectedTitle }: RenameBoardRequest) {
-    if (this.closing) throw new BoardError('STORAGE_UNAVAILABLE', 'AtlasDesk is closing');
-    const result = this.titleWrites.then(async () => {
+    return this.serializeTitles(async () => {
       try {
         let boardRoot = this.root;
         if (id !== this.initialId) {
@@ -133,10 +138,35 @@ export class BoardLibrary {
         );
       }
     });
+  }
+
+  private serializeTitles<T>(operation: () => Promise<T>) {
+    if (this.closing) throw new BoardError('STORAGE_UNAVAILABLE', 'AtlasDesk is closing');
+    const result = this.titleWrites.then(operation);
     this.titleWrites = result.then(
       () => undefined,
       () => undefined,
     );
+    return result;
+  }
+
+  captureForBackup<T>(initial: BoardStore, capture: () => Promise<T>) {
+    if (this.closing) throw new BoardError('STORAGE_UNAVAILABLE', 'AtlasDesk is closing');
+    const result = Promise.all([this.titleWrites, this.copyWrites]).then(async () => {
+      const { boards } = await this.list();
+      const stores = await Promise.all(
+        boards
+          .filter(({ id }) => id !== this.initialId)
+          .map(async ({ id }) => (await this.open(id)).store),
+      );
+      return BoardStore.withStableBoards([initial, ...stores], capture);
+    });
+    const settled = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.titleWrites = settled;
+    this.copyWrites = settled;
     return result;
   }
 

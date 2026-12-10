@@ -7,7 +7,6 @@ import {
   applyArrangement,
   appendPositionInZone,
   compactZone,
-  BoardSchemaVersion,
   BoardState,
   FileName,
   FILE_NODE_SIZE,
@@ -35,6 +34,7 @@ import {
   parseCardUrl,
   referencedAssets,
   supportsExternalEdit,
+  type ApplyHistoryRequest,
   type AttachmentRef,
   type AttachmentMeta,
   type AssetRef,
@@ -59,21 +59,36 @@ import {
   type FileNode,
   type ImageMeta,
   type ImageNode,
+  type HistorySource,
   type LinkNode,
   type ManagedFileNode,
   type FileCardNode,
   type MarkdownContent,
   type MarkdownNode,
   type MutationResult,
+  type NoteVersion,
   type PreviewOutcome,
   type Point,
   type Rect,
   type UpdateLinkTitleRequest,
   type UpdateFileDisplayNameRequest,
   type UpdateMarkdownRequest,
+  type TrashActionRequest,
   type ZoneGroupRequest,
 } from '@atlasdesk/shared';
 import type { PreviewScan } from '../media/link-preview.js';
+import {
+  activeGrant,
+  agentContext,
+  allowedZone,
+  assertAgentActive,
+  assertVisibleNode,
+  denyAgent,
+  mergeAgentLayout,
+  requireContent,
+  visibleBoard,
+  wholeBoard,
+} from '../mcp/access-context.js';
 import { normalizeRaster, RasterError, type Raster } from '../media/raster.js';
 import { MAX_IMPORT_BYTES, type ImportRequest } from '../mcp/import-request.js';
 import {
@@ -98,6 +113,7 @@ import {
   isSafeManagedName,
   managedFileInspector,
   managedFilePath,
+  ManagedDestinationExistsError,
   recoverManagedOperations,
   stageManagedFile,
   startManagedOperation,
@@ -111,7 +127,18 @@ import {
 import type { ReadImportFile } from './import-directory.js';
 import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 import { ChangeLog } from './change-log.js';
+import {
+  layoutPatch,
+  linkTitlePatch,
+  restorePatch,
+  type FileNameHistory,
+  type HistoryPatch,
+  type MarkdownHistory,
+} from './history-patch.js';
+import { appendHistory, OperationHistory, type HistoryChange } from './operation-history.js';
+import { BoardRecovery, type RecoveryChange } from './board-recovery.js';
 import { SnapshotReader } from './snapshot-reader.js';
+import { readBoardManifest } from './board-manifest.js';
 import type { BoardSearch } from './board-search.js';
 import {
   captureMoveUndo,
@@ -145,6 +172,9 @@ type BoardErrorCode =
   | 'MOVE_TARGET_NOT_SAVED'
   | 'UNDO_CONFLICT'
   | 'UNDO_UNAVAILABLE'
+  | 'TRASH_ZONE_MISSING'
+  | 'TRASH_FILENAME_CONFLICT'
+  | 'AGENT_ACCESS_DENIED'
   | 'STORAGE_UNAVAILABLE'
   | 'COMMIT_UNCERTAIN';
 
@@ -504,35 +534,14 @@ async function checkInBatches<T>(items: readonly T[], check: (item: T) => Promis
 
 async function loadBoard(root: string, filename = BOARD_FILE, recoverFiles = false) {
   const file = await checkedFile(root, root, filename);
-  const handle = await open(file, 'r');
-  let raw: unknown;
-  try {
-    if ((await handle.stat()).size > MAX_BOARD_BYTES)
-      throw new Error('board.json exceeds the file size limit.');
-    const data = await handle.readFile();
-    if (data.length > MAX_BOARD_BYTES) throw new Error('board.json exceeds the file size limit.');
-    try {
-      raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
-    } catch (error) {
-      throw new Error('board.json is not valid UTF-8 JSON.', { cause: error });
-    }
-  } finally {
-    await handle.close();
-  }
-  if (
-    raw &&
-    typeof raw === 'object' &&
-    'schemaVersion' in raw &&
-    !BoardSchemaVersion.safeParse(raw.schemaVersion).success
-  ) {
-    throw new Error('Unsupported board.json schemaVersion.');
-  }
-  const parsed = BoardState.safeParse(raw);
-  if (!parsed.success)
-    throw new Error('board.json failed board schema validation.', { cause: parsed.error });
-  if (recoverFiles) await recoverManagedOperations(root, parsed.data);
-  await validateReferences(root, parsed.data);
-  return parsed.data;
+  const board = await readBoardManifest(file);
+  if (recoverFiles) await recoverManagedOperations(root, board);
+  await validateReferences(root, board);
+  return board;
+}
+
+export function inspectStoredBoard(root: string) {
+  return loadBoard(root);
 }
 
 export class BoardStore {
@@ -549,6 +558,8 @@ export class BoardStore {
     private current: BoardState | undefined,
     private readonly release: () => Promise<void>,
     private readonly disk: DiskOperations,
+    private readonly history: OperationHistory,
+    private readonly recovery: BoardRecovery,
   ) {}
 
   static async open(
@@ -558,11 +569,13 @@ export class BoardStore {
       recoverLegacyLock = false,
       disk = diskOperations,
       boardId,
+      beforeMigration,
     }: {
       init?: boolean;
       recoverLegacyLock?: boolean;
       disk?: DiskOperations;
       boardId?: string;
+      beforeMigration?: (board: BoardState) => Promise<void>;
     } = {},
   ) {
     if (init) await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -585,14 +598,18 @@ export class BoardStore {
         };
         await atomicWrite(join(root, BOARD_FILE), serialize(empty), disk);
       }
+      if (beforeMigration && !init) await beforeMigration(await loadBoard(root));
       const original = await loadBoard(root, BOARD_FILE, true);
+      const history = await OperationHistory.open(root, original, disk);
+      const recovery = new BoardRecovery(root, disk);
+      await recovery.settle(original, history);
       const current = await migrateLegacyNotes(root, original, disk);
       if (current !== original) {
         // The migration preserves card IDs, contents, positions and the logical revision.
         await atomicWrite(join(root, BOARD_FILE), serialize(current), disk);
       }
       await archiveLegacyNotes(root, disk);
-      return new BoardStore(root, current, release, disk);
+      return new BoardStore(root, current, release, disk, history, recovery);
     } catch (error) {
       await release();
       throw error;
@@ -617,7 +634,12 @@ export class BoardStore {
         'Requested revision is ahead of the board',
         revision,
       );
-    return this.changes.since(since, revision);
+    const grant = activeGrant();
+    return this.changes.since(
+      since,
+      revision,
+      grant && !wholeBoard(grant) ? (zoneId) => allowedZone(grant, zoneId) : undefined,
+    );
   }
 
   private async pendingCopyEdits(source: BoardStore) {
@@ -1058,9 +1080,20 @@ export class BoardStore {
   }
 
   private withBoardWrite<T>(other: BoardStore, write: () => Promise<T>): Promise<T> {
-    const [first, second] =
-      this.read().boardId < other.read().boardId ? [this, other] : [other, this];
-    return first.enqueueWrite(() => second.enqueueWrite(write));
+    return BoardStore.withStableBoards([this, other], write);
+  }
+
+  static withStableBoards<T>(
+    boards: readonly BoardStore[],
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const sorted = [...new Set(boards)].sort((first, second) =>
+      first.read().boardId < second.read().boardId ? -1 : 1,
+    );
+    return sorted.reduceRight<() => Promise<T>>(
+      (next, board) => () => board.enqueueWrite(next),
+      operation,
+    )();
   }
 
   snapshot(select: (board: BoardState) => BoardState = (board) => board) {
@@ -1084,6 +1117,62 @@ export class BoardStore {
     this.onLinksAdded = schedule;
   }
 
+  operationHistory() {
+    if (!this.history.available || !this.ready)
+      throw new BoardError('STORAGE_UNAVAILABLE', 'Operation history is unavailable');
+    return this.history.list();
+  }
+
+  applyHistory({ action, expectedRevision, id, operationRevision }: ApplyHistoryRequest) {
+    return this.enqueueWrite(async () => {
+      const board = this.read();
+      assertRevision(board, expectedRevision);
+      if (!this.history.available)
+        throw new BoardError('STORAGE_UNAVAILABLE', 'Operation history is unavailable');
+      const entry = this.history.select(action, id, operationRevision);
+      if (!entry) throw new BoardError('UNDO_UNAVAILABLE', 'Operation is not available');
+      const change = {
+        type: 'reverse',
+        id: entry.id,
+        action,
+        revision: board.revision + 1,
+      } as const;
+      const { patch } = entry;
+      if (patch.kind === 'markdown') {
+        const current = board.nodes.find(({ id }) => id === patch.id);
+        if (!current || current.kind !== 'markdown' || !isManagedFile(current))
+          throw new BoardError('UNDO_CONFLICT', 'The note no longer exists');
+        const expected = action === 'undo' ? patch.after : patch.before;
+        const target = action === 'undo' ? patch.before : patch.after;
+        const { revision, changed } = await this.saveMarkdown(
+          board,
+          patch.id,
+          target.markdown,
+          target.appearance,
+          { expected, change },
+        );
+        return { revision, changed };
+      }
+      if (patch.kind === 'file-name') {
+        const expected = action === 'undo' ? patch.after : patch.before;
+        const target = action === 'undo' ? patch.before : patch.after;
+        const node = board.nodes.find(({ id }) => id === patch.id);
+        const displayName = node && 'displayName' in node ? node.displayName : undefined;
+        if (
+          !node ||
+          !isManagedFile(node) ||
+          node.name !== expected.name ||
+          displayName !== expected.displayName
+        )
+          throw new BoardError('UNDO_CONFLICT', 'The filename has changed');
+        return this.saveFileName(board, node, target, change);
+      }
+      const candidate = restorePatch(board, patch, action);
+      if (!candidate) throw new BoardError('UNDO_CONFLICT', 'Affected board objects have changed');
+      return this.commit(board, candidate, undefined, change);
+    });
+  }
+
   arrange(batch: BatchArrangeRequest): Promise<MutationResult> {
     return this.arrangeAtRevision(batch.expectedRevision, (board) =>
       applyArrangement(board, batch),
@@ -1093,40 +1182,51 @@ export class BoardStore {
   arrangeAtRevision(
     expectedRevision: number,
     plan: (board: BoardState) => ReturnType<typeof applyArrangement>,
+    source: HistorySource = 'ui',
   ): Promise<MutationResult> {
-    return this.mutate(expectedRevision, (board) => {
-      const result = plan(board);
-      if ('code' in result) throw new BoardError(result.code, result.message);
-      return { candidate: result.candidate, fields: {} };
-    });
+    return this.mutate(
+      expectedRevision,
+      (board) => {
+        const view = visibleBoard(board);
+        const result = plan(view);
+        if ('code' in result) throw new BoardError(result.code, result.message);
+        return { candidate: mergeAgentLayout(board, view, result.candidate), fields: {} };
+      },
+      layoutPatch,
+      source,
+    );
   }
 
   updateZoneGroups(request: ZoneGroupRequest): Promise<MutationResult> {
-    return this.mutate(request.expectedRevision, (board) => {
-      const groups = board.zoneGroups ?? [];
-      if (request.op === 'delete') {
-        const zoneGroups = groups.filter(({ id }) => id !== request.groupId);
-        if (zoneGroups.length === groups.length)
-          throw new BoardError('NOT_FOUND', 'Zone group not found');
-        return { candidate: { ...board, zoneGroups }, fields: {} };
-      }
-      const { group } = request;
-      if (groups.some(({ id }) => id === group.id))
-        throw new BoardError('ID_EXISTS', 'Zone group ID already exists');
-      const known = new Set(board.zones.map(({ id }) => id));
-      const grouped = new Set(groups.flatMap(({ zoneIds }) => zoneIds));
-      if (group.zoneIds.some((id) => !known.has(id) || grouped.has(id))) {
-        throw new BoardError('ZONE_GROUP_CONFLICT', 'Every member must exist and be ungrouped');
-      }
-      return {
-        candidate: {
-          ...board,
-          schemaVersion: board.schemaVersion < 3 ? 3 : board.schemaVersion,
-          zoneGroups: [...groups, group],
-        },
-        fields: {},
-      };
-    });
+    return this.mutate(
+      request.expectedRevision,
+      (board) => {
+        const groups = board.zoneGroups ?? [];
+        if (request.op === 'delete') {
+          const zoneGroups = groups.filter(({ id }) => id !== request.groupId);
+          if (zoneGroups.length === groups.length)
+            throw new BoardError('NOT_FOUND', 'Zone group not found');
+          return { candidate: { ...board, zoneGroups }, fields: {} };
+        }
+        const { group } = request;
+        if (groups.some(({ id }) => id === group.id))
+          throw new BoardError('ID_EXISTS', 'Zone group ID already exists');
+        const known = new Set(board.zones.map(({ id }) => id));
+        const grouped = new Set(groups.flatMap(({ zoneIds }) => zoneIds));
+        if (group.zoneIds.some((id) => !known.has(id) || grouped.has(id))) {
+          throw new BoardError('ZONE_GROUP_CONFLICT', 'Every member must exist and be ungrouped');
+        }
+        return {
+          candidate: {
+            ...board,
+            schemaVersion: board.schemaVersion < 3 ? 3 : board.schemaVersion,
+            zoneGroups: [...groups, group],
+          },
+          fields: {},
+        };
+      },
+      layoutPatch,
+    );
   }
 
   importItems(
@@ -1136,10 +1236,16 @@ export class BoardStore {
   ) {
     return this.enqueueWrite(async () => {
       const board = this.read();
+      const grant = activeGrant();
+      if (
+        grant &&
+        (!grant.unassigned || (items.some(({ kind }) => kind === 'file') && !grant.files))
+      )
+        denyAgent();
       assertRevision(board, expectedRevision);
       if (board.nodes.length + items.length > MAX_NODES)
         throw new BoardError('BOARD_LIMIT_EXCEEDED', 'Board node limit has been reached');
-      const positions = importPositions(board.nodes);
+      const positions = importPositions(visibleBoard(board).nodes);
       const nodes: CanvasNode[] = [];
       const files: {
         path: string;
@@ -1214,7 +1320,7 @@ export class BoardStore {
           : 'managed-file-unavailable';
         fileMoves.push({ path, nodeId: node.id, outcome });
       }
-      this.onLinksAdded?.(nodes.filter((node) => node.kind === 'link'));
+      agentContext.exit(() => this.onLinksAdded?.(nodes.filter((node) => node.kind === 'link')));
       return { ...saved, nodes, ...(fileMoves.length && { fileMoves }) };
     });
   }
@@ -1315,6 +1421,8 @@ export class BoardStore {
   }
 
   async readNote(id: string) {
+    assertVisibleNode(this.read(), id);
+    requireContent();
     const node = findMarkdown(this.read(), id);
     return {
       nodeId: node.id,
@@ -1325,7 +1433,10 @@ export class BoardStore {
 
   readNodeDetails(id: string, includeBody: boolean) {
     return this.enqueueWrite(async () => {
-      const node = this.read().nodes.find((entry) => entry.id === id);
+      const board = this.read();
+      assertVisibleNode(board, id);
+      if (includeBody) requireContent();
+      const node = board.nodes.find((entry) => entry.id === id);
       if (!node) throw new BoardError('NOT_FOUND', 'Node not found');
       if (includeBody && node.kind !== 'markdown')
         throw new BoardError('VALIDATION_ERROR', 'Only Markdown nodes have a text body');
@@ -1354,78 +1465,258 @@ export class BoardStore {
     checkMarkdownLength(markdown);
     return this.enqueueWrite(async () => {
       const board = this.read();
+      assertVisibleNode(board, id);
       assertRevision(board, expectedRevision);
-      const current = findMarkdown(board, id);
-      if (!isManagedFile(current))
-        throw new BoardError('STORAGE_UNAVAILABLE', 'Markdown has not been migrated');
-      const path = await managedFilePath(this.root, id, current.name);
-      if ((await fileStamp(path)).stamp !== current.managed.stamp)
-        throw new BoardError(
-          'REVISION_CONFLICT',
-          'Markdown was changed outside the canvas',
-          board.revision + 1,
-        );
-      const previous = await this.readMarkdownVersion(current.contentId);
-      const contentChanged = markdown !== previous.markdown;
-      const currentAppearance = current.appearance ?? 'paper';
-      const nextAppearance = appearance ?? currentAppearance;
-      if (!contentChanged && nextAppearance === currentAppearance)
-        return { node: current, revision: board.revision, changed: false };
-      const contentId = contentChanged ? randomUUID() : current.contentId;
-      const node = { ...current, contentId };
-      if (nextAppearance === 'paper') delete node.appearance;
-      else node.appearance = nextAppearance;
-      let pending: Awaited<ReturnType<typeof startManagedOperation>> | undefined;
-      let saved: MutationResult;
-      try {
-        if (contentChanged) {
-          this.markdownBeingSaved.set(current.contentId, previous);
-          pending = await startManagedOperation(
-            this.root,
-            current,
-            { before: current.name, after: null, replaceWithContentId: contentId },
-            this.disk,
-          );
-          await atomicWrite(path, markdown, this.disk);
-          node.managed = { stamp: (await fileStamp(path)).stamp };
-        }
-        const candidate = {
-          ...board,
-          nodes: board.nodes.map((entry) => (entry.id === id ? node : entry)),
-        };
-        saved = await this.commit(board, candidate);
-      } catch (error) {
-        if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
-          await pending?.finish(false);
-        if (error instanceof BoardError) throw error;
-        throw new BoardError(
-          'STORAGE_UNAVAILABLE',
-          'Could not update the managed Markdown file',
-          undefined,
-          { cause: error },
-        );
-      } finally {
-        this.markdownBeingSaved.delete(current.contentId);
-      }
-      await pending?.finish(true);
-      return { ...saved, node };
+      return this.saveMarkdown(board, id, markdown, appearance);
     });
   }
 
-  deleteNode(id: string, expectedRevision: number): Promise<MutationResult> {
-    return this.enqueueWrite(async () => {
-      const board = this.read();
-      assertRevision(board, expectedRevision);
-      const removed = board.nodes.find((node) => node.id === id);
-      if (!removed) throw new BoardError('NOT_FOUND', 'Node not found');
-      const nodes = board.nodes.filter((node) => node.id !== id);
-      const candidate = { ...board, nodes };
-      if (isManagedFile(removed))
-        return this.commitManagedOperation(board, candidate, removed, null);
-      const result = await this.commit(board, candidate);
-      if (removed.kind !== 'link') await this.releaseLegacySource(removed, candidate);
-      return result;
+  private async saveMarkdown(
+    board: BoardState,
+    id: string,
+    markdown: string,
+    appearance: UpdateMarkdownRequest['appearance'],
+    reverse?: { expected: MarkdownHistory['before']; change: HistoryChange },
+  ) {
+    const current = findMarkdown(board, id);
+    if (!isManagedFile(current))
+      throw new BoardError('STORAGE_UNAVAILABLE', 'Markdown has not been migrated');
+    const { path, stamp } = await managedFilePath(this.root, id, current.name)
+      .then(async (path) => ({ path, ...(await fileStamp(path)) }))
+      .catch((cause: unknown) => {
+        if (reverse)
+          throw new BoardError('UNDO_CONFLICT', 'The note file is unavailable', undefined, {
+            cause,
+          });
+        throw cause;
+      });
+    if (stamp !== current.managed.stamp)
+      throw new BoardError(
+        reverse ? 'UNDO_CONFLICT' : 'REVISION_CONFLICT',
+        'Markdown was changed outside the canvas',
+        board.revision + 1,
+      );
+    const previous = await this.readMarkdownVersion(current.contentId);
+    const contentChanged = markdown !== previous.markdown;
+    const currentAppearance = current.appearance ?? 'paper';
+    if (
+      reverse &&
+      (reverse.expected.markdown !== previous.markdown ||
+        reverse.expected.appearance !== currentAppearance)
+    )
+      throw new BoardError('UNDO_CONFLICT', 'The note has changed');
+    const nextAppearance = appearance ?? currentAppearance;
+    if (!contentChanged && nextAppearance === currentAppearance)
+      return { node: current, revision: board.revision, changed: false };
+    const contentId = contentChanged ? randomUUID() : current.contentId;
+    const node = { ...current, contentId };
+    if (nextAppearance === 'paper') delete node.appearance;
+    else node.appearance = nextAppearance;
+    let pending: Awaited<ReturnType<typeof startManagedOperation>> | undefined;
+    let saved: MutationResult;
+    try {
+      if (contentChanged) {
+        this.markdownBeingSaved.set(current.contentId, previous);
+        pending = await startManagedOperation(
+          this.root,
+          current,
+          { before: current.name, after: null, replaceWithContentId: contentId },
+          this.disk,
+        );
+        await atomicWrite(path, markdown, this.disk);
+        node.managed = { stamp: (await fileStamp(path)).stamp };
+      }
+      const candidate = {
+        ...board,
+        nodes: board.nodes.map((entry) => (entry.id === id ? node : entry)),
+      };
+      const change =
+        reverse?.change ??
+        (this.history.available
+          ? appendHistory(
+              {
+                kind: 'markdown',
+                id,
+                before: { markdown: previous.markdown, appearance: currentAppearance },
+                after: { markdown, appearance: nextAppearance },
+              },
+              activeGrant() ? 'agent' : 'ui',
+              board.revision + 1,
+            )
+          : undefined);
+      // Check the existing archive before publishing a note that depends on it.
+      await this.recovery.readVersions(id);
+      saved = await this.commit(board, candidate, undefined, change, {
+        kind: 'version',
+        id,
+        version: {
+          id: randomUUID(),
+          savedAt: new Date().toISOString(),
+          appearance: currentAppearance,
+          bytes: Buffer.byteLength(previous.markdown),
+          markdown: previous.markdown,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
+        await pending?.finish(false);
+      if (error instanceof BoardError) throw error;
+      throw new BoardError(
+        'STORAGE_UNAVAILABLE',
+        'Could not update the managed Markdown file',
+        undefined,
+        { cause: error },
+      );
+    } finally {
+      this.markdownBeingSaved.delete(current.contentId);
+    }
+    await pending?.finish(true);
+    return { ...saved, node };
+  }
+
+  listNoteVersions(id: string) {
+    return this.withRecovery(async (board) => {
+      findMarkdown(board, id);
+      return { revision: board.revision, items: await this.recovery.listVersions(id) };
     });
+  }
+
+  readNoteVersion(id: string, versionId: string): Promise<NoteVersion> {
+    return this.withRecovery(async (board) => {
+      findMarkdown(board, id);
+      const version = (await this.recovery.readVersions(id)).find((item) => item.id === versionId);
+      if (!version) throw new BoardError('NOT_FOUND', 'Note version not found');
+      return version;
+    });
+  }
+
+  restoreNoteVersion(id: string, versionId: string, expectedRevision: number) {
+    return this.withRecovery(async (board) => {
+      assertRevision(board, expectedRevision);
+      findMarkdown(board, id);
+      const version = (await this.recovery.readVersions(id)).find((item) => item.id === versionId);
+      if (!version) throw new BoardError('NOT_FOUND', 'Note version not found');
+      checkMarkdownLength(version.markdown);
+      return this.saveMarkdown(board, id, version.markdown, version.appearance);
+    });
+  }
+
+  private withRecovery<T>(operation: (board: BoardState) => Promise<T>): Promise<T> {
+    return this.enqueueWrite(async () => {
+      try {
+        return await operation(this.read());
+      } catch (cause) {
+        if (cause instanceof BoardError) throw cause;
+        throw new BoardError(
+          'STORAGE_UNAVAILABLE',
+          'Could not access board recovery data',
+          undefined,
+          {
+            cause,
+          },
+        );
+      }
+    });
+  }
+
+  listTrash(offset: number) {
+    return this.withRecovery(async (board) => ({
+      revision: board.revision,
+      ...(await this.recovery.listTrash(offset)),
+    }));
+  }
+
+  deleteNode(id: string, expectedRevision: number, source: HistorySource = 'ui') {
+    return this.withRecovery(async (board) => {
+      assertVisibleNode(board, id);
+      assertRevision(board, expectedRevision);
+      const node = board.nodes.find((node) => node.id === id);
+      if (!node) throw new BoardError('NOT_FOUND', 'Node not found');
+      if (await this.recovery.reserved(id))
+        throw new BoardError('ID_EXISTS', 'This card already has a trash record');
+      const hasManagedFile = isManagedFile(node) && (await this.managedFileExists(id, node.name));
+      const candidate = { ...board, nodes: board.nodes.filter((node) => node.id !== id) };
+      return this.commit(board, candidate, undefined, undefined, {
+        kind: 'delete',
+        record: {
+          node,
+          deletionId: randomUUID(),
+          deletedAt: new Date().toISOString(),
+          source,
+          zoneTitle: board.zones.find((zone) => zone.id === node.zoneId)?.title,
+          hasManagedFile,
+        },
+      });
+    });
+  }
+
+  applyTrash(id: string, request: TrashActionRequest) {
+    return this.withRecovery(async (board) => {
+      assertRevision(board, request.expectedRevision);
+      const record = await this.recovery.getTrash(id);
+      if (!record || record.deletionId !== request.deletionId)
+        throw new BoardError('NOT_FOUND', 'Deleted card not found');
+      if (board.nodes.some((node) => node.id === id))
+        throw new BoardError('ID_EXISTS', 'A live card already has this ID');
+      if (request.action === 'purge') {
+        if (!this.history.available)
+          throw new BoardError('STORAGE_UNAVAILABLE', 'Operation history is unavailable');
+        const removed = record.node;
+        const otherCards = (await this.recovery.records())
+          .filter(({ node }) => node.id !== id)
+          .map(({ node }) => node);
+        const retainedAssets = [...board.nodes, ...otherCards]
+          .filter((node) => !isManagedFile(node))
+          .flatMap(referencedAssets);
+        const assets = isManagedFile(removed)
+          ? []
+          : referencedAssets(removed)
+              .filter((asset) => !retainedAssets.some(({ id }) => id === asset.id))
+              .map(({ id, ext }) => `${id}.${ext}`);
+        return this.commit(board, board, undefined, undefined, { kind: 'purge', record, assets });
+      }
+      assertNewNode(board, id);
+      const node = { ...record.node };
+      if (request.placement === 'unassigned') node.zoneId = null;
+      else if (node.zoneId && !board.zones.some((zone) => zone.id === node.zoneId))
+        throw new BoardError('TRASH_ZONE_MISSING', 'The original zone no longer exists');
+      if (isManagedFile(node)) {
+        if (request.filename !== undefined) {
+          if (
+            !isSafeManagedName(request.filename) ||
+            extname(request.filename).toLowerCase() !== extname(node.name).toLowerCase()
+          )
+            throw new BoardError(
+              'VALIDATION_ERROR',
+              'Choose a safe filename with the original extension',
+            );
+          node.name = request.filename;
+        }
+        if (await this.managedFileExists(id, node.name))
+          throw new BoardError(
+            'TRASH_FILENAME_CONFLICT',
+            'The restored filename is already in use',
+          );
+      } else if (request.filename !== undefined) {
+        throw new BoardError('VALIDATION_ERROR', 'This card has no managed filename');
+      }
+      const candidate = { ...board, nodes: [...board.nodes, node] };
+      return this.commit(board, candidate, undefined, undefined, {
+        kind: 'restore',
+        record,
+        filename: isManagedFile(node) ? node.name : undefined,
+      });
+    });
+  }
+
+  private async managedFileExists(id: string, name: string) {
+    try {
+      await managedFilePath(this.root, id, name);
+      return true;
+    } catch (error) {
+      if (hasCode(error, 'ENOENT')) return false;
+      throw error;
+    }
   }
 
   async createImage(request: ImageMeta, bytes: Buffer) {
@@ -1479,6 +1770,8 @@ export class BoardStore {
   }
 
   async readImage(id: string) {
+    assertVisibleNode(this.read(), id);
+    requireContent();
     const node = this.read().nodes.find((candidate) => candidate.id === id);
     if (node?.kind !== 'image') throw new BoardError('NOT_FOUND', 'Image node not found');
     return {
@@ -1578,7 +1871,11 @@ export class BoardStore {
 
   private async releaseLegacySource(node: FileCardNode, board: BoardState) {
     if (node.kind === 'markdown') return; // Keep the archive available for historical undo.
-    const others = board.nodes.filter((other) => !isManagedFile(other));
+    const records = await this.recovery.records().catch(() => undefined);
+    if (!records) return;
+    const others = [...board.nodes, ...records.map(({ node }) => node)].filter(
+      (other) => !isManagedFile(other),
+    );
     const referenced = others
       .flatMap(referencedAssets)
       .some(
@@ -1595,7 +1892,7 @@ export class BoardStore {
     board: BoardState,
     node: FileCardNode,
     name: string,
-    renamed = false,
+    renameSource?: HistorySource,
   ) {
     const [source] = await this.legacySources(node);
     const incoming = await stageManagedFile(this.root, createReadStream(source!), this.disk);
@@ -1606,13 +1903,31 @@ export class BoardStore {
       installed = true;
       const stamp = (await fileStamp(path)).stamp;
       const next: ManagedFileNode = { ...node, name, managed: { stamp } };
-      if (renamed && next.kind !== 'markdown') delete next.displayName;
+      if (renameSource && next.kind !== 'markdown') delete next.displayName;
       if (next.kind === 'image') delete next.originalAsset;
       const candidate = {
         ...board,
         nodes: board.nodes.map((entry) => (entry.id === node.id ? next : entry)),
       };
-      const result = await this.commit(board, candidate);
+      const original = this.fileName(node);
+      const displayName = node.kind === 'markdown' ? undefined : node.displayName;
+      const change =
+        renameSource &&
+        this.history.available &&
+        isSafeManagedName(original) &&
+        (name !== original || displayName)
+          ? appendHistory(
+              {
+                kind: 'file-name',
+                id: node.id,
+                before: { name: original, displayName },
+                after: { name },
+              },
+              renameSource,
+              board.revision + 1,
+            )
+          : undefined;
+      const result = await this.commit(board, candidate, undefined, change);
       await this.releaseLegacySource(node, candidate);
       return { ...result, path };
     } catch (error) {
@@ -1640,9 +1955,15 @@ export class BoardStore {
     return node.kind === 'image' ? (node.name ?? imageFileName(node)) : node.name;
   }
 
-  renameManagedFile(id: string, expectedRevision: number, name: string) {
+  renameManagedFile(
+    id: string,
+    expectedRevision: number,
+    name: string,
+    source: HistorySource = 'ui',
+  ) {
     return this.enqueueWrite(async () => {
       const board = this.read();
+      assertVisibleNode(board, id);
       assertRevision(board, expectedRevision);
       const node = board.nodes.find((entry) => entry.id === id);
       if (!node || node.kind === 'link') throw new BoardError('NOT_FOUND', 'File card not found');
@@ -1652,16 +1973,51 @@ export class BoardStore {
         extname(original).toLowerCase() !== extname(name).toLowerCase()
       )
         throw new BoardError('VALIDATION_ERROR', 'File name is invalid or its extension changed');
-      if (!isManagedFile(node)) return this.manageExisting(board, node, name, true);
+      if (!isManagedFile(node)) return this.manageExisting(board, node, name, source);
       if (original === name) return { revision: board.revision, changed: false };
-      const renamed = { ...node, name };
-      if (renamed.kind !== 'markdown') delete renamed.displayName;
-      const candidate = {
-        ...board,
-        nodes: board.nodes.map((entry) => (entry.id === id ? renamed : entry)),
-      };
-      return this.commitManagedOperation(board, candidate, node, name);
+      const target = { name };
+      const change = this.history.available
+        ? appendHistory(
+            {
+              kind: 'file-name',
+              id,
+              before: {
+                name: original,
+                displayName: node.kind === 'markdown' ? undefined : node.displayName,
+              },
+              after: target,
+            },
+            source,
+            board.revision + 1,
+          )
+        : undefined;
+      return this.saveFileName(board, node, target, change);
     });
+  }
+
+  private saveFileName(
+    board: BoardState,
+    node: ManagedFileNode,
+    target: FileNameHistory['after'],
+    change?: HistoryChange,
+  ) {
+    if (
+      !isSafeManagedName(target.name) ||
+      extname(node.name).toLowerCase() !== extname(target.name).toLowerCase()
+    )
+      throw new BoardError('UNDO_CONFLICT', 'The previous filename cannot be restored');
+    const renamed = { ...node, name: target.name };
+    if (renamed.kind !== 'markdown') {
+      if (target.displayName === undefined) delete renamed.displayName;
+      else renamed.displayName = target.displayName;
+    }
+    const candidate = {
+      ...board,
+      nodes: board.nodes.map((entry) => (entry.id === node.id ? renamed : entry)),
+    };
+    return node.name === target.name
+      ? this.commit(board, candidate, undefined, change)
+      : this.commitManagedOperation(board, candidate, node, target.name, change);
   }
 
   private async commitManagedOperation(
@@ -1669,6 +2025,7 @@ export class BoardStore {
     next: BoardState,
     node: ManagedFileNode,
     name: string | null,
+    historyChange?: HistoryChange,
   ) {
     let pending: Awaited<ReturnType<typeof startManagedOperation>>;
     try {
@@ -1679,6 +2036,13 @@ export class BoardStore {
         this.disk,
       );
     } catch (cause) {
+      if (
+        historyChange?.type === 'reverse' &&
+        (cause instanceof ManagedDestinationExistsError || hasCode(cause, 'ENOENT'))
+      )
+        throw new BoardError('UNDO_CONFLICT', 'The original filename is unavailable', undefined, {
+          cause,
+        });
       if (name === null && hasCode(cause, 'ENOENT')) {
         const missing = await managedFilePath(this.root, node.id, node.name).then(
           () => false,
@@ -1705,7 +2069,7 @@ export class BoardStore {
             ),
           }
         : next;
-      saved = await this.commit(board, candidate);
+      saved = await this.commit(board, candidate, undefined, historyChange);
     } catch (error) {
       if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
         await pending.finish(false);
@@ -2002,28 +2366,38 @@ export class BoardStore {
     });
   }
 
-  updateLinkTitle(id: string, { expectedRevision, title }: UpdateLinkTitleRequest) {
-    return this.mutate(expectedRevision, (board) => {
-      const current = findLink(board, id);
-      const titles = { ...linkTitles(current) };
-      if (title === null) {
-        if (!titles.custom && !titles.legacy)
-          return { candidate: board, fields: { node: current } };
-        delete titles.custom;
-        delete titles.legacy;
-      } else {
-        if (titles.custom === title) return { candidate: board, fields: { node: current } };
-        titles.custom = title;
-      }
-      const node = { ...current, titles, title: effectiveLinkTitle(titles) };
-      return {
-        candidate: {
-          ...board,
-          nodes: board.nodes.map((entry) => (entry.id === id ? node : entry)),
-        },
-        fields: { node },
-      };
-    });
+  updateLinkTitle(
+    id: string,
+    { expectedRevision, title }: UpdateLinkTitleRequest,
+    source: HistorySource = 'ui',
+  ) {
+    return this.mutate(
+      expectedRevision,
+      (board) => {
+        assertVisibleNode(board, id);
+        const current = findLink(board, id);
+        const titles = { ...linkTitles(current) };
+        if (title === null) {
+          if (!titles.custom && !titles.legacy)
+            return { candidate: board, fields: { node: current } };
+          delete titles.custom;
+          delete titles.legacy;
+        } else {
+          if (titles.custom === title) return { candidate: board, fields: { node: current } };
+          titles.custom = title;
+        }
+        const node = { ...current, titles, title: effectiveLinkTitle(titles) };
+        return {
+          candidate: {
+            ...board,
+            nodes: board.nodes.map((entry) => (entry.id === id ? node : entry)),
+          },
+          fields: { node },
+        };
+      },
+      (before, after) => linkTitlePatch(findLink(before, id), findLink(after, id)),
+      source,
+    );
   }
 
   linkAtRevision(id: string, expectedRevision: number): LinkNode {
@@ -2151,13 +2525,19 @@ export class BoardStore {
   private mutate<T extends object>(
     expectedRevision: number | undefined,
     prepare: (board: BoardState) => Mutation<T> | Promise<Mutation<T>>,
+    capture?: (before: BoardState, after: BoardState) => HistoryPatch,
+    source: HistorySource = 'ui',
   ): Promise<T & MutationResult> {
     return this.enqueueWrite(async () => {
       const board = this.read();
       if (expectedRevision !== undefined) assertRevision(board, expectedRevision);
       const { candidate, fields, assets } = await prepare(board);
       if (candidate === board) return { ...fields, revision: board.revision, changed: false };
-      const mutation = await this.commit(board, candidate, assets);
+      const change =
+        capture && this.history.available
+          ? appendHistory(capture(board, candidate), source, board.revision + 1)
+          : undefined;
+      const mutation = await this.commit(board, candidate, assets, change);
       return { ...fields, ...mutation };
     });
   }
@@ -2167,6 +2547,7 @@ export class BoardStore {
       return Promise.reject(new BoardError('STORAGE_UNAVAILABLE', 'Board is closing'));
     const result = this.writes.then(async () => {
       if (this.frozen) throw new BoardError('STORAGE_UNAVAILABLE', 'Writes require a restart');
+      assertAgentActive();
       return write();
     });
     this.writes = result.then(
@@ -2180,9 +2561,19 @@ export class BoardStore {
     board: BoardState,
     candidate: BoardState,
     assets?: StoredAsset[],
+    historyChange?: HistoryChange,
+    recoveryChange?: RecoveryChange,
   ): Promise<MutationResult> {
+    assertAgentActive();
     if (board.revision === Number.MAX_SAFE_INTEGER) {
       throw new BoardError('BOARD_LIMIT_EXCEEDED', 'Board revision limit has been reached');
+    }
+    if (candidate.nodes.length > board.nodes.length && recoveryChange?.kind !== 'restore') {
+      const currentIds = new Set(board.nodes.map(({ id }) => id));
+      for (const { id } of candidate.nodes) {
+        if (!currentIds.has(id) && (await this.recovery.reserved(id)))
+          throw new BoardError('ID_EXISTS', 'Node ID is reserved by a deleted card');
+      }
     }
     let schemaVersion = candidate.schemaVersion;
     const copying = candidate.copyReceipts !== board.copyReceipts;
@@ -2207,7 +2598,8 @@ export class BoardStore {
     )
       schemaVersion = 2;
     const next = { ...candidate, schemaVersion, revision: board.revision + 1 } satisfies BoardState;
-    if (copying || finishingMove || undoing) BoardState.parse(next);
+    if (copying || finishingMove || undoing || recoveryChange?.kind === 'restore')
+      BoardState.parse(next);
     const nextText = serialize(next);
     let writingPrimary = false;
     try {
@@ -2219,7 +2611,10 @@ export class BoardStore {
           await writeImmutableFile(join(directory, `${ref.id}.${ref.ext}`), bytes, this.disk);
         }
       }
-      if (copying || undoing) await validateReferences(this.root, next);
+      if (copying || undoing || recoveryChange?.kind === 'restore')
+        await validateReferences(this.root, next);
+      await this.history.stage(next, historyChange);
+      if (recoveryChange) await this.recovery.stage(board, next, recoveryChange);
       await atomicWrite(backup, serialize(board), this.disk);
       writingPrimary = true;
       await atomicWrite(primary, nextText, this.disk);
@@ -2235,12 +2630,43 @@ export class BoardStore {
           { cause: error },
         );
       }
+      if (recoveryChange) {
+        try {
+          await this.recovery.settle(board, this.history);
+        } catch (cause) {
+          this.frozen = true;
+          throw new BoardError(
+            'COMMIT_UNCERTAIN',
+            'Restart to reconcile the recovery files',
+            undefined,
+            {
+              cause,
+            },
+          );
+        }
+      }
       throw new BoardError('STORAGE_UNAVAILABLE', 'Could not save board', undefined, {
         cause: error,
       });
     }
     this.changes.record(board, next);
+    this.history.publish(historyChange);
     this.current = next;
+    if (recoveryChange) {
+      try {
+        await this.recovery.settle(next, this.history);
+      } catch (cause) {
+        this.frozen = true;
+        throw new BoardError(
+          'COMMIT_UNCERTAIN',
+          'Restart to finish the recovery operation',
+          undefined,
+          {
+            cause,
+          },
+        );
+      }
+    }
     return { revision: next.revision, changed: true };
   }
 }

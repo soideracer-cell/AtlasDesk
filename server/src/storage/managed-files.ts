@@ -30,6 +30,7 @@ const Operation = z
   })
   .refine(({ after, replaceWithContentId }) => !replaceWithContentId || after === null);
 export type ManagedOperation = z.infer<typeof Operation>;
+export class ManagedDestinationExistsError extends Error {}
 
 async function subdirectory(parent: string, name: string, create: boolean) {
   if (create)
@@ -117,7 +118,7 @@ export async function startManagedOperation(
     },
   );
   if (exists && (process.platform !== 'win32' || from.toLowerCase() !== to.toLowerCase()))
-    throw new Error('Managed destination already exists');
+    throw new ManagedDestinationExistsError('Managed destination already exists');
   await atomicWrite(journal, JSON.stringify(operation), disk);
   try {
     await disk.rename(from, to);

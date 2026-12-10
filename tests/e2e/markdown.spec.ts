@@ -112,7 +112,7 @@ test('creates, previews, discards, saves, reopens exact Markdown after restart, 
       (response) =>
         response.request().method() === 'DELETE' && response.url().endsWith(`/nodes/${id}`),
     );
-    await dialog.getByRole('button', { name: '确认删除' }).click();
+    await dialog.getByRole('button', { name: '确认移入回收站' }).click();
     expect(await (await deletion).json()).toEqual({ revision: 3, changed: true });
     await expect(card).toHaveCount(0);
     await expect(readFile(savedFile)).rejects.toMatchObject({ code: 'ENOENT' });

@@ -67,6 +67,10 @@ export type HealthResponse = z.infer<typeof HealthResponse>;
 
 export * from './board.js';
 export * from './board-copy.js';
+export * from './operation-history.js';
+export * from './recovery.js';
+export * from './agent-access.js';
+export * from './data-health.js';
 export * from './geometry.js';
 export * from './zone-layout.js';
 export type { LocalReflowPlan } from './local-reflow.js';

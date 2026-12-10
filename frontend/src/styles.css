@@ -511,6 +511,33 @@
   min-width: 0;
 }
 
+.agent-access,
+.agent-access form,
+.agent-access fieldset {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.agent-access {
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.agent-access fieldset {
+  padding: 0.5rem;
+}
+
+.agent-access input:not([type='checkbox']) {
+  max-width: 100%;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  padding: 0.25rem;
+}
+
 .agent-diagnostics .agent-connection-actions {
   flex-wrap: wrap;
   margin-block: 0.5rem;
@@ -531,6 +558,63 @@
   padding: 0.375rem 0.5rem;
   border-bottom: 1px solid var(--border);
   text-align: left;
+}
+
+.operation-history-list {
+  display: grid;
+  gap: 0.625rem;
+  max-height: min(55vh, 26rem);
+  overflow: auto;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.operation-history-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.operation-history-list li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.data-health-usage {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.data-health-usage > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.recovery-choice {
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.note-versions-dialog pre {
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-block: 0.5rem;
 }
 
 .canvas-search-dialog input,

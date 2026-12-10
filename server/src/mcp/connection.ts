@@ -8,11 +8,13 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { z } from 'zod';
 import type { RasterSlots } from '../media/raster.js';
 import type { BoardStore } from '../storage/board-store.js';
+import type { BoardLibrary } from '../storage/board-library.js';
 import { LOCK_NAME, MCP_CONNECTION_FILE } from '../storage/directory-lock.js';
 import type { ImportDirectory } from '../storage/import-directory.js';
 import { checkedFile } from '../storage/paths.js';
 import { diagnosticsFor } from './diagnostics.js';
 import { createBoardMcp } from './tools.js';
+import type { AgentRegistry } from './agent-registry.js';
 
 const Connection = z.strictObject({
   endpoint: z.string().regex(/^[0-9a-f]{32}$/),
@@ -44,6 +46,7 @@ export async function listenForMcp(
   store: BoardStore,
   importDirectory?: ImportDirectory,
   rasterSlots?: RasterSlots,
+  options: { registry?: AgentRegistry; library?: BoardLibrary; defaultStore?: BoardStore } = {},
 ) {
   const connection = {
     endpoint: randomBytes(16).toString('hex'),
@@ -63,7 +66,19 @@ export async function listenForMcp(
       if (!presented) return;
       socket.off('readable', authenticate);
       const organize = timingSafeEqual(presented, organizeKey);
-      if (!organize && !timingSafeEqual(presented, capability)) {
+      const full = timingSafeEqual(presented, capability);
+      const grant = !organize && !full ? options.registry?.findToken(presented) : undefined;
+      if (!organize && !full && !grant) {
+        socket.destroy();
+        return;
+      }
+      let session: ReturnType<AgentRegistry['openConnection']> | undefined;
+      try {
+        session = options.registry?.openConnection(
+          grant ? 'scoped' : organize ? 'organize' : 'full',
+          grant,
+        );
+      } catch {
         socket.destroy();
         return;
       }
@@ -74,6 +89,9 @@ export async function listenForMcp(
         organize,
         knownTools,
         internalRetry: meter.internalRetry,
+        access: session?.access,
+        library: options.library,
+        defaultStore: options.defaultStore,
       });
       const transport = new StdioServerTransport(socket, socket, {
         maxBufferSize: 2 * 1024 * 1024,
@@ -95,6 +113,7 @@ export async function listenForMcp(
         close: () => transport.close(),
       };
       socket.once('close', () => {
+        session?.close();
         meter.close();
         void mcp.close().catch(() => undefined);
       });

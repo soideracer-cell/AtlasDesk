@@ -57,6 +57,9 @@ function boardActions(overrides: Partial<NoteActions> = {}): NoteActions {
     loadMarkdown: vi.fn().mockResolvedValue({ contentId: node.contentId, markdown: '最初内容' }),
     updateMarkdown: vi.fn().mockResolvedValue({ kind: 'saved', revision: 1 }),
     deleteNode: vi.fn().mockResolvedValue({ kind: 'saved', revision: 1 }),
+    loadNoteVersions: vi.fn().mockResolvedValue({ revision: 0, items: [] }),
+    loadNoteVersion: vi.fn(),
+    restoreNoteVersion: vi.fn(),
     ...overrides,
   };
 }

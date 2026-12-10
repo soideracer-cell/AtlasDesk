@@ -16,6 +16,7 @@ import {
 } from 'react';
 import type { NoteActions, SaveResult } from '../api/use-board.js';
 import { MarkdownPreview } from './MarkdownPreview.js';
+import { NoteVersionsDialog } from './NoteVersionsDialog.js';
 import type { RichMarkdownReader } from './RichNoteEditor.js';
 
 const RichNoteEditor = lazy(() => import('./RichNoteEditor.js'));
@@ -80,6 +81,7 @@ export function NoteEditor({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [versions, setVersions] = useState<{ canRestore: boolean }>();
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [comparison, setComparison] = useState<{ revision: number; markdown: string } | null>(null);
   const [comparisonError, setComparisonError] = useState<string | null>(null);
@@ -212,19 +214,23 @@ export function NoteEditor({
     setView(mode);
   }
 
-  function requestClose() {
-    if (saving) return;
+  function hasDraftChanges() {
     const rendered = view === 'rich' ? readRichDraft.current?.() : undefined;
-    const hasChanges =
+    return (
       (rendered?.markdown ?? draft) !== originalText ||
       rendered?.safe === false ||
-      appearance !== originalAppearance;
+      appearance !== originalAppearance
+    );
+  }
+
+  function requestClose() {
+    if (saving) return;
     if (confirmDiscard) setConfirmDiscard(false);
-    else if (hasChanges) setConfirmDiscard(true);
+    else if (hasDraftChanges()) setConfirmDiscard(true);
     else close();
   }
 
-  return (
+  const editor = (
     <dialog
       ref={dialog}
       aria-labelledby="note-editor-title"
@@ -404,7 +410,7 @@ export function NoteEditor({
                         void apply(conflict.operation, comparison.revision);
                       }}
                     >
-                      {conflict.operation === 'save' ? '保存草稿到当前版本' : '确认删除当前版本'}
+                      {conflict.operation === 'save' ? '保存草稿到当前版本' : '确认移入回收站'}
                     </button>
                   </>
                 )}
@@ -415,6 +421,17 @@ export function NoteEditor({
 
         <div className="note-editor-actions">
           {confirmDiscard && <p role="alert">草稿尚未保存。点击「放弃」退出，或继续编辑。</p>}
+          {target.kind === 'edit' && (
+            <button
+              type="button"
+              disabled={saving || draft === null}
+              onClick={() => {
+                setVersions({ canRestore: !hasDraftChanges() });
+              }}
+            >
+              便签版本
+            </button>
+          )}
           {target.kind === 'edit' &&
             !conflict &&
             (confirmDelete ? (
@@ -425,7 +442,7 @@ export function NoteEditor({
                   void apply('delete', target.revision);
                 }}
               >
-                确认删除
+                确认移入回收站
               </button>
             ) : (
               <button
@@ -448,5 +465,21 @@ export function NoteEditor({
         </div>
       </form>
     </dialog>
+  );
+
+  return (
+    <>
+      {editor}
+      {versions && target.kind === 'edit' && (
+        <NoteVersionsDialog
+          id={target.node.id}
+          revision={board.revision}
+          canRestore={versions.canRestore}
+          actions={actions}
+          close={() => setVersions(undefined)}
+          restored={close}
+        />
+      )}
+    </>
   );
 }

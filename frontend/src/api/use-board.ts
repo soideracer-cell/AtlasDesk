@@ -19,6 +19,15 @@ import {
   MarkdownMutationResult,
   MutationResult,
   NODES_PATH,
+  OPERATION_HISTORY_PATH,
+  OperationHistoryResponse,
+  TRASH_PATH,
+  TrashResponse,
+  NOTE_VERSIONS_SUFFIX,
+  NoteVersionsResponse,
+  NoteVersion,
+  type ApplyHistoryRequest,
+  type TrashActionRequest,
   type BatchArrangeRequest,
   type AttachmentMeta,
   type CreateMarkdownRequest,
@@ -36,16 +45,31 @@ import { PreviewImageCache } from './preview-image-cache.js';
 export type SaveResult =
   | { kind: 'saved'; revision: number; outcome?: PreviewOutcome; stagedForZoneId?: string }
   | { kind: 'conflict'; revision: number }
-  | { kind: 'failed'; message: string };
+  | {
+      kind: 'failed';
+      message: string;
+      code?: 'UNDO_CONFLICT' | 'TRASH_ZONE_MISSING' | 'TRASH_FILENAME_CONFLICT';
+    };
 
 export interface NoteActions {
   loadMarkdown: (id: string, contentId: string, signal?: AbortSignal) => Promise<MarkdownContent>;
   createMarkdown: (request: CreateMarkdownRequest) => Promise<SaveResult>;
   updateMarkdown: (id: string, request: UpdateMarkdownRequest) => Promise<SaveResult>;
   deleteNode: (id: string, expectedRevision: number) => Promise<SaveResult>;
+  loadNoteVersions: (id: string, signal: AbortSignal) => Promise<NoteVersionsResponse>;
+  loadNoteVersion: (id: string, version: string, signal: AbortSignal) => Promise<NoteVersion>;
+  restoreNoteVersion: (
+    id: string,
+    version: string,
+    expectedRevision: number,
+  ) => Promise<SaveResult>;
 }
 
 export interface BoardActions extends NoteActions {
+  loadHistory: (signal: AbortSignal) => Promise<OperationHistoryResponse>;
+  applyHistory: (request: ApplyHistoryRequest) => Promise<SaveResult>;
+  loadTrash: (offset: number, signal: AbortSignal) => Promise<TrashResponse>;
+  applyTrash: (id: string, request: TrashActionRequest) => Promise<SaveResult>;
   saveArrangement: (request: BatchArrangeRequest) => Promise<SaveResult>;
   updateZoneGroups: (request: ZoneGroupRequest) => Promise<SaveResult>;
   searchBoard: (query: string, signal: AbortSignal) => Promise<BoardSearchResult>;
@@ -64,6 +88,10 @@ export interface BoardActions extends NoteActions {
 
 type Connection = 'connecting' | 'ready' | 'unavailable';
 const refreshInterval = 750;
+
+function noteVersionsPath(id: string) {
+  return `${NODES_PATH}/${id}${NOTE_VERSIONS_SUFFIX}`;
+}
 
 export function useBoard(token: string, onExpired: () => void, selectedBoardId: string) {
   const [board, setBoard] = useState<BoardState | null>(null);
@@ -290,6 +318,26 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
           return { kind: 'failed', message: '该节点 ID 已存在，请核对画布。' };
         if (body.error?.code === 'ZONE_GROUP_CONFLICT')
           return { kind: 'failed', message: '编组或区内卡片已有变化，请核对当前分区后重试。' };
+        if (body.error?.code === 'UNDO_CONFLICT')
+          return {
+            kind: 'failed',
+            code: 'UNDO_CONFLICT',
+            message: '受影响的对象或位置已有变化，已保留当前画布。',
+          };
+        if (body.error?.code === 'UNDO_UNAVAILABLE')
+          return { kind: 'failed', message: '没有可执行的历史操作。' };
+        if (body.error?.code === 'TRASH_ZONE_MISSING')
+          return {
+            kind: 'failed',
+            code: body.error.code,
+            message: '原分区已删除。可以按原坐标恢复为散卡。',
+          };
+        if (body.error?.code === 'TRASH_FILENAME_CONFLICT')
+          return {
+            kind: 'failed',
+            code: body.error.code,
+            message: '原文件名已被占用。请输入新的文件名并保留扩展名。',
+          };
         const revision = body.error?.currentRevision;
         if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
           throw new Error('Invalid conflict response');
@@ -308,6 +356,8 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
             kind: 'failed',
             message: '分区已没有安全空位。请先收紧卡片或手动调整分区边界。',
           };
+        if (response.status === 422 && path.startsWith(`${TRASH_PATH}/`))
+          return { kind: 'failed', message: '请使用有效的文件名并保留原扩展名。' };
         if (response.status === 413)
           return {
             kind: 'failed',
@@ -340,7 +390,53 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
     return form;
   }
 
+  const readBoardData = useCallback(
+    async <T>(path: string, schema: { parse: (value: unknown) => T }, signal: AbortSignal) => {
+      const response = await fetch(path, {
+        headers: localHeaders(token, selectedBoardId),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      });
+      if (response.status === 401 && !signal.aborted) onExpired();
+      if (!response.ok) throw new Error('Could not load board data');
+      return schema.parse(await response.json());
+    },
+    [onExpired, selectedBoardId, token],
+  );
+  const loadHistory = useCallback(
+    (signal: AbortSignal) =>
+      readBoardData(OPERATION_HISTORY_PATH, OperationHistoryResponse, signal),
+    [readBoardData],
+  );
+  const loadTrash = useCallback(
+    (offset: number, signal: AbortSignal) =>
+      readBoardData(`${TRASH_PATH}?offset=${offset}`, TrashResponse, signal),
+    [readBoardData],
+  );
+  const loadNoteVersions = useCallback(
+    (id: string, signal: AbortSignal) =>
+      readBoardData(noteVersionsPath(id), NoteVersionsResponse, signal),
+    [readBoardData],
+  );
+  const loadNoteVersion = useCallback(
+    (id: string, version: string, signal: AbortSignal) =>
+      readBoardData(`${noteVersionsPath(id)}/${version}`, NoteVersion, signal),
+    [readBoardData],
+  );
+
   const actions: BoardActions = {
+    loadHistory,
+    applyHistory: (request) => mutate(OPERATION_HISTORY_PATH, 'POST', request),
+    loadTrash,
+    applyTrash: (id, request) => mutate(`${TRASH_PATH}/${id}`, 'POST', request),
+    loadNoteVersions,
+    loadNoteVersion,
+    restoreNoteVersion: (id, version, expectedRevision) =>
+      mutate(
+        `${noteVersionsPath(id)}/${version}`,
+        'POST',
+        { expectedRevision },
+        MarkdownMutationResult,
+      ),
     saveArrangement: (request) => mutate(ARRANGE_PATH, 'POST', request),
     updateZoneGroups: (request) => mutate(ZONE_GROUPS_PATH, 'POST', request),
     searchBoard,

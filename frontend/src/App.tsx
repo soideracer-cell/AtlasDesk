@@ -19,6 +19,9 @@ import { localHeaders } from './api/local-headers.js';
 import { useBoard } from './api/use-board.js';
 import { Canvas } from './canvas/Canvas.js';
 import { usePopupDismissal } from './workspace/use-popup-dismissal.js';
+import { OperationHistoryDialog } from './workspace/OperationHistoryDialog.js';
+import { TrashDialog } from './workspace/TrashDialog.js';
+import { DataHealthDialog } from './workspace/DataHealthDialog.js';
 
 const TransferCardsDialog = lazy(() => import('./workspace/TransferCardsDialog.js'));
 const TransferUndoDialog = lazy(() => import('./workspace/TransferUndoDialog.js'));
@@ -304,7 +307,14 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       boardTitle={active.title}
       copyTargets={library.boards.filter(({ id }) => id !== active.id)}
       selectBoard={select}
-      boardControls={(openAgent, openTransferCards, openTransferUndo) => (
+      boardControls={(
+        openAgent,
+        openTransferCards,
+        openTransferUndo,
+        openHistory,
+        openTrash,
+        openHealth,
+      ) => (
         <div className="workspace-identity" ref={controls}>
           <h1 className="workspace-brand">
             <span className="workspace-brand-mark" aria-hidden="true" />
@@ -429,6 +439,36 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
               >
                 撤销跨画布操作
               </button>
+              <button
+                type="button"
+                disabled={!openHistory}
+                onClick={() => {
+                  setBoardMenu('closed');
+                  openHistory?.();
+                }}
+              >
+                操作历史
+              </button>
+              <button
+                type="button"
+                disabled={!openTrash}
+                onClick={() => {
+                  setBoardMenu('closed');
+                  openTrash?.();
+                }}
+              >
+                回收站
+              </button>
+              <button
+                type="button"
+                disabled={!openHealth}
+                onClick={() => {
+                  setBoardMenu('closed');
+                  openHealth?.();
+                }}
+              >
+                数据健康
+              </button>
             </div>
           )}
           {draft && (
@@ -488,17 +528,61 @@ function BoardSession({
     openAgent: (() => void) | null,
     openTransferCards: ((mode: 'copy' | 'move') => void) | null,
     openTransferUndo: (() => void) | null,
+    openHistory: (() => void) | null,
+    openTrash: (() => void) | null,
+    openHealth: (() => void) | null,
   ) => ReactNode;
 }) {
   const { board, connection, actions } = useBoard(token, onExpired, boardId);
   const [showAgentConnection, setShowAgentConnection] = useState(false);
   const [transferMode, setTransferMode] = useState<'copy' | 'move' | null>(null);
   const [showTransferUndo, setShowTransferUndo] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
+  const [showHealth, setShowHealth] = useState(false);
+  const [historyFeedback, setHistoryFeedback] = useState('');
   const controls = boardControls(
     board ? () => setShowAgentConnection(true) : null,
     board && copyTargets.length ? setTransferMode : null,
     board && copyTargets.length ? () => setShowTransferUndo(true) : null,
+    board ? () => setShowHistory(true) : null,
+    board ? () => setShowTrash(true) : null,
+    board ? () => setShowHealth(true) : null,
   );
+
+  useEffect(() => {
+    if (!board) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        event.altKey ||
+        !(event.ctrlKey || event.metaKey)
+      )
+        return;
+      const key = event.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          'input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])',
+        )
+      )
+        return;
+      if (document.querySelector('dialog[open]')) return;
+      const action = key === 'y' || event.shiftKey ? 'redo' : 'undo';
+      event.preventDefault();
+      void actions.applyHistory({ action, expectedRevision: board.revision }).then((result) => {
+        if (result.kind === 'saved')
+          setHistoryFeedback(action === 'undo' ? '已撤销。' : '已重做。');
+        else if (result.kind === 'failed') setHistoryFeedback(result.message);
+        else setHistoryFeedback('画布已更新，请重试。');
+      });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actions, board]);
   const sessionControls = (
     <div className="desktop-session">
       {board && (
@@ -513,6 +597,7 @@ function BoardSession({
             ? '已连接'
             : '连接中断，正在重试'}
       </span>
+      {historyFeedback && <span role="status">{historyFeedback}</span>}
       <button type="button" onClick={onDisconnect}>
         断开连接
       </button>
@@ -541,6 +626,33 @@ function BoardSession({
           onExpired={onExpired}
           close={() => setShowAgentConnection(false)}
         />
+      )}
+      {showHistory && board && (
+        <OperationHistoryDialog
+          revision={board.revision}
+          load={actions.loadHistory}
+          apply={actions.applyHistory}
+          close={() => setShowHistory(false)}
+          openTransfers={
+            copyTargets.length
+              ? () => {
+                  setShowHistory(false);
+                  setShowTransferUndo(true);
+                }
+              : undefined
+          }
+        />
+      )}
+      {showTrash && board && (
+        <TrashDialog
+          revision={board.revision}
+          load={actions.loadTrash}
+          apply={actions.applyTrash}
+          close={() => setShowTrash(false)}
+        />
+      )}
+      {showHealth && (
+        <DataHealthDialog token={token} onExpired={onExpired} close={() => setShowHealth(false)} />
       )}
       {transferMode && board && (
         <Suspense fallback={null}>

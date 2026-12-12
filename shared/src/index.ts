@@ -87,3 +87,4 @@ export * from './url-import.js';
 export * from './search.js';
 export * from './material-health.js';
 export * from './references.js';
+export * from './page-copy.js';

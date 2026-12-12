@@ -1,3 +1,5 @@
+import { readPageCopy, writePageCopy } from './page-copy.js';
+import type { PageCopy, PageCopyRequest } from '@atlasdesk/shared';
 import { randomUUID } from 'node:crypto';
 import { applyTags, forgetTags } from './board-tags.js';
 import { tagPatch } from './history-patch.js';
@@ -2812,6 +2814,26 @@ export class BoardStore {
       (before, after) => linkTitlePatch(findLink(before, id), findLink(after, id)),
       source,
     );
+  }
+
+  pageCopy(id: string) {
+    return this.enqueueWrite(() => readPageCopy(this.root, findLink(this.read(), id)));
+  }
+
+  updatePageCopy(
+    id: string,
+    request: PageCopyRequest,
+    source: string,
+    patch: Pick<PageCopy, 'article' | 'screenshot'>,
+  ) {
+    return this.enqueueWrite(async () => {
+      const node = this.linkAtRevision(id, request.expectedRevision);
+      const copy = await readPageCopy(this.root, node);
+      if (node.url !== source || copy.version !== request.version)
+        throw new BoardError('REVISION_CONFLICT', 'Page copy changed', this.read().revision);
+      if (request.action === 'remove') delete copy[request.part];
+      return writePageCopy(this.root, id, { ...copy, ...patch, version: randomUUID() }, this.disk);
+    });
   }
 
   linkAtRevision(id: string, expectedRevision: number): LinkNode {

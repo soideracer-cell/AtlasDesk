@@ -1,5 +1,8 @@
 import {
   TAGS_PATH,
+  PageCopy,
+  PAGE_COPY_SUFFIX,
+  type PageCopyRequest,
   ReferenceIndex,
   REFERENCES_PATH,
   MaterialHealth,
@@ -95,6 +98,7 @@ export interface BoardActions extends NoteActions {
   updateZoneGroups: (request: ZoneGroupRequest) => Promise<SaveResult>;
   updateRegionSettings: (request: RegionSettingsRequest) => Promise<SaveResult>;
   revealInbox: (path: string) => Promise<void>;
+  pageCopy: (id: string, signal: AbortSignal, body?: PageCopyRequest) => Promise<PageCopy>;
   references: (id: string, signal: AbortSignal) => Promise<ReferenceIndex>;
   inspectMaterials: (signal: AbortSignal) => Promise<MaterialHealth>;
   checkLink: (nodeId: string, expectedRevision: number, signal: AbortSignal) => Promise<LinkCheck>;
@@ -288,6 +292,28 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
     [token, onExpired, selectedBoardId],
   );
 
+  const pageCopy = useCallback(
+    async (id: string, signal: AbortSignal, body?: PageCopyRequest) => {
+      const headers = localHeaders(token, selectedBoardId);
+      if (body) headers.set('Content-Type', 'application/json');
+      const response = await fetch(NODES_PATH + '/' + id + PAGE_COPY_SUFFIX, {
+        headers,
+        signal,
+        cache: 'no-store',
+        method: body ? 'POST' : 'GET',
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (response.status === 401 && !signal.aborted) onExpired();
+      if (!response.ok)
+        throw new Error(
+          response.status === 409
+            ? '画布或副本有变化，请重新打开。'
+            : '无法读取或保存副本，请检查网页或文件后重试。',
+        );
+      return PageCopy.parse(await response.json());
+    },
+    [token, selectedBoardId, onExpired],
+  );
   const references = useCallback(
     async (id: string, signal: AbortSignal) => {
       const response = await fetch(REFERENCES_PATH, {
@@ -576,6 +602,7 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
       if (response.status === 401) onExpired();
       if (!response.ok) throw new Error('Could not reveal inbox file');
     },
+    pageCopy,
     references,
     inspectMaterials,
     checkLink,

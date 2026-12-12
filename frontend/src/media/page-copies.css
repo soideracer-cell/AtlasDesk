@@ -1,0 +1,33 @@
+.link-title-dialog[open] {
+  overflow: auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.page-copies {
+  overflow-wrap: anywhere;
+}
+.page-copies fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.page-copies img {
+  display: block;
+  max-width: 100%;
+  margin-block: 0.5rem;
+}
+.page-copies button {
+  margin: 0.4rem 0.5rem 0.4rem 0;
+}
+.page-copies pre {
+  max-height: 45vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.65;
+  padding: 0.75rem;
+  background: #101e2a;
+}
+.page-copies [role='alert'] {
+  color: #ffb5a6;
+}

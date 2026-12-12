@@ -2205,6 +2205,7 @@ export function Canvas({
             times={browser.times.get(linkTitleTarget.id)}
             latest={currentLink?.kind === 'link' ? currentLink : undefined}
             revision={board.revision}
+            pageCopy={actions.pageCopy}
             save={actions.updateLinkTitle}
             close={() => setLinkTitleTarget(null)}
           />

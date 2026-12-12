@@ -43,6 +43,10 @@ import {
   BOARDS_PATH,
   BoardSearchQuery,
   REFERENCES_PATH,
+  PAGE_COPY_SUFFIX,
+  PageCopyRequest,
+  MAX_SCREENSHOT_BASE64,
+  type PageCopy,
   MATERIAL_HEALTH_PATH,
   LinkCheckRequest,
   RevealInboxRequest,
@@ -84,7 +88,7 @@ import { referenceIndex } from '../storage/references.js';
 import { inspectMaterials } from '../storage/material-health.js';
 import type { LinkPreview } from '../media/link-preview.js';
 import { diagnosticsFor } from '../mcp/diagnostics.js';
-import { rasterMime, type RasterSlots } from '../media/raster.js';
+import { normalizeRaster, rasterMime, type RasterSlots } from '../media/raster.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
 import { AttachmentPreviews } from '../media/attachment-previews.js';
 import { summarizeMarkdownCard } from '../media/markdown-summary.js';
@@ -461,6 +465,47 @@ export function boardRoutes(
         return reply.code(204).send();
       },
     );
+
+  app.get(`${NODES_PATH}/:id${PAGE_COPY_SUFFIX}`, { onRequest: requireToken }, async (request) => {
+    const { store: selected } = await selectBoard(request);
+    return selected.pageCopy(nodeId(request.params));
+  });
+  app.post(
+    `${NODES_PATH}/:id${PAGE_COPY_SUFFIX}`,
+    { onRequest: requireToken, bodyLimit: MAX_SCREENSHOT_BASE64 + 1024 },
+    async (request, reply) => {
+      const parsed = PageCopyRequest.safeParse(request.body);
+      if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid page copy request');
+      const input = parsed.data;
+      const { store: selected } = await selectBoard(request);
+      const id = nodeId(request.params);
+      const { url } = selected.linkAtRevision(id, input.expectedRevision);
+      const patch: Pick<PageCopy, 'article' | 'screenshot'> = {};
+      if (input.action === 'capture') {
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        reply.raw.once('close', cancel);
+        try {
+          const article = await preview.captureArticle(url, controller.signal);
+          patch.article = { ...article, savedAt: new Date().toISOString() };
+        } catch {
+          throw new BoardError('VALIDATION_ERROR', 'Could not capture page');
+        } finally {
+          reply.raw.off('close', cancel);
+        }
+      } else if (input.action === 'upload') {
+        const image = await slots.run(() => normalizeRaster(Buffer.from(input.data, 'base64')));
+        if (!image) throw new BoardError('BUSY', 'Image processing is busy');
+        patch.screenshot = {
+          url,
+          savedAt: new Date().toISOString(),
+          ext: image.ext,
+          data: image.bytes.toString('base64'),
+        };
+      }
+      return selected.updatePageCopy(id, input, url, patch);
+    },
+  );
 
   app.get(REFERENCES_PATH, { onRequest: requireToken }, async (request, reply) => {
     const { store: selected } = await selectBoard(request);

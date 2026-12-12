@@ -1,3 +1,4 @@
+import { removePageCopy } from './page-copy.js';
 import { mkdir, open, readdir, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
@@ -376,6 +377,7 @@ export class BoardRecovery {
     if (change.kind === 'purge') {
       await this.remove(directory, cardName(node.id, 'bin'));
       if (node.kind === 'markdown') await this.remove(directory, noteName(node.id));
+      if (node.kind === 'link') await removePageCopy(this.root, node.id, this.disk);
       if (change.assets.length) {
         const assets = await checkedDirectory(this.root, 'assets');
         for (const name of change.assets) await this.remove(assets, name);

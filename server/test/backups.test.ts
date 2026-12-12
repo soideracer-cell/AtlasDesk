@@ -37,6 +37,43 @@ function capture(repository = repo) {
   return offlineCapture(source, () => repository.create(source, boardId, '0.5.0-dev', 'manual'));
 }
 
+it('restores offline text and screenshot together with their link in a clean data directory', async () => {
+  const id = randomUUID(),
+    url = 'https://example.com/',
+    savedAt = new Date().toISOString();
+  const store = await BoardStore.open(source.board);
+  const article = { url, savedAt, text: '纯文本留存' };
+  const screenshot = { url, savedAt, data: fixturePng.toString('base64'), ext: 'png' as const };
+  try {
+    await store.createLink({ id, url, expectedRevision: 0, x: 0, y: 0 });
+    const first = await store.updatePageCopy(
+      id,
+      { action: 'capture', version: null, expectedRevision: 1 },
+      url,
+      { article },
+    );
+    await store.updatePageCopy(
+      id,
+      { action: 'upload', data: screenshot.data, version: first.version, expectedRevision: 1 },
+      url,
+      { screenshot },
+    );
+  } finally {
+    await store.close();
+  }
+  const point = await capture();
+  const { data } = await repo.restore(point.id, join(folder.root, 'restored'), source);
+  const path = join('page-copies', id + '.json');
+  const board = join(data, 'Board');
+  expect(await hash(join(board, path))).toBe(await hash(join(source.board, path)));
+  const restored = await BoardStore.open(board);
+  try {
+    expect(await restored.pageCopy(id)).toMatchObject({ article, screenshot, source: url });
+  } finally {
+    await restored.close();
+  }
+});
+
 async function hash(path: string) {
   return createHash('sha256')
     .update(await readFile(path))

@@ -2,7 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { LinkCheck } from '@atlasdesk/shared';
 import { Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip } from 'node:zlib';
-import { MAX_LINK_TITLE_LENGTH } from '@atlasdesk/shared';
+import { articleText } from './article.js';
+import { MAX_LINK_TITLE_LENGTH, MAX_PAGE_BYTES } from '@atlasdesk/shared';
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { MAX_ICON_BYTES, type Raster, type RasterSlots } from './raster.js';
 import { normalizeSiteIcon } from './site-icon.js';
@@ -248,6 +249,21 @@ export class LinkPreview {
     }
   }
 
+  async captureArticle(raw: string, cancel: AbortSignal) {
+    if (this.active >= 2) throw new Error('Preview busy');
+    this.active++;
+    const signal = AbortSignal.any([cancel, AbortSignal.timeout(this.options.deadlineMs ?? 16000)]);
+    try {
+      const page = await completeBeforeDeadline(
+        this.download(new URL(raw), signal, { redirects: 2, addresses: new Map() }, 'article'),
+        signal,
+      );
+      return { url: page.url.href, text: articleText(page.bytes) };
+    } finally {
+      this.active--;
+    }
+  }
+
   private async destination(url: URL, signal: AbortSignal, budget: PreviewBudget) {
     previewHostname(url);
     const proxy = await this.options.proxyFor?.(url, signal);
@@ -316,19 +332,19 @@ export class LinkPreview {
     url: URL,
     signal: AbortSignal,
     budget: PreviewBudget,
-    type: 'html' | 'icon',
+    type: 'html' | 'icon' | 'article',
     sameOrigin?: string,
   ) {
     const transport = this.options.transport ?? requestPinned;
-    const maxBytes = type === 'html' ? 256 * 1024 : MAX_ICON_BYTES;
-    const types = type === 'html' ? htmlType : iconTypes;
+    const maxBytes = type === 'icon' ? MAX_ICON_BYTES : MAX_PAGE_BYTES;
+    const types = type === 'icon' ? iconTypes : htmlType;
     for (;;) {
       signal.throwIfAborted();
       if (sameOrigin && url.origin !== sameOrigin) throw new Error('Icon origin changed');
       const { target, proxy } = await this.destination(url, signal, budget);
       const response = await transport(
         target,
-        type === 'html'
+        type !== 'icon'
           ? 'text/html'
           : 'image/png,image/x-icon,image/svg+xml,image/webp,image/jpeg',
         signal,
@@ -347,11 +363,12 @@ export class LinkPreview {
         const encoding = response.headers['content-encoding']?.trim().toLowerCase();
         const length = response.headers['content-length'];
         if (
+          (type === 'article' && response.status !== 200) ||
           response.status < 200 ||
           response.status >= 300 ||
           !types.has(mime) ||
           (length !== undefined &&
-            (!/^\d+$/.test(length) || (type === 'icon' && Number(length) > maxBytes)))
+            (!/^\d+$/.test(length) || (type !== 'html' && Number(length) > maxBytes)))
         ) {
           throw new Error('Preview response rejected');
         }
@@ -360,7 +377,7 @@ export class LinkPreview {
         let markupTail = '';
         for await (const chunk of previewBody(response.body, encoding, signal)) {
           signal.throwIfAborted();
-          if (type === 'icon' && bytes + chunk.length > maxBytes)
+          if (type !== 'html' && bytes + chunk.length > maxBytes)
             throw new Error('Preview body exceeded byte limit');
           const accepted = chunk.subarray(0, maxBytes - bytes);
           if (accepted.length > 0) chunks.push(accepted);
@@ -374,6 +391,13 @@ export class LinkPreview {
           }
         }
         signal.throwIfAborted();
+        if (
+          type === 'article' &&
+          length !== undefined &&
+          (!encoding || encoding === 'identity') &&
+          Number(length) !== bytes
+        )
+          throw new Error('Incomplete article');
         return { bytes: Buffer.concat(chunks, bytes), url };
       } finally {
         response.close();

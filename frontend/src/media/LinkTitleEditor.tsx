@@ -1,3 +1,4 @@
+import { PageCopies } from './PageCopies.js';
 import type { LinkTimes } from '../canvas/bookmarks.js';
 import {
   MAX_PERSONAL_DESCRIPTION,
@@ -14,6 +15,7 @@ export function LinkTitleEditor({
   latest,
   revision,
   save,
+  pageCopy,
   close,
 }: {
   initial: LinkNode;
@@ -21,9 +23,11 @@ export function LinkTitleEditor({
   latest: LinkNode | undefined;
   revision: number;
   save: BoardActions['updateLinkTitle'];
+  pageCopy: BoardActions['pageCopy'];
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [copies, showCopies] = useState(false);
   const [draft, setDraft] = useState(initial.title ?? '');
   const [description, setDescription] = useState(initial.personalDescription ?? '');
   const [openingRevision] = useState(revision);
@@ -148,6 +152,12 @@ export function LinkTitleEditor({
         <dt>网页摘要</dt>
         <dd>{node.description ?? '暂无摘要。'}</dd>
       </dl>
+      {latest && (
+        <details onToggle={(e) => showCopies(e.currentTarget.open)}>
+          <summary>网页留存 · 正文与截图</summary>
+          {copies && <PageCopies node={latest} revision={revision} request={pageCopy} />}
+        </details>
+      )}
     </dialog>
   );
 }

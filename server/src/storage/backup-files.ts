@@ -23,6 +23,7 @@ const boardFiles = new Set([
   'agent-legacy.json',
 ]);
 const boardFolders = new Set([
+  'page-copies',
   'assets',
   'files',
   'notes',

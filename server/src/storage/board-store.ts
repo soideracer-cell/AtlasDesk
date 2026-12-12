@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { applyTags, forgetTags } from './board-tags.js';
+import { tagPatch } from './history-patch.js';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, readFile, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
@@ -38,6 +40,7 @@ import {
   referencedAssets,
   supportsExternalEdit,
   zoneLayout,
+  type TagRequest,
   type ApplyHistoryRequest,
   type AttachmentRef,
   type AttachmentMeta,
@@ -1238,6 +1241,43 @@ export class BoardStore {
     );
   }
 
+  // Bind suggestions to the immutable revision. Any commit or restart expires them.
+  private readonly proposedTags = new WeakMap<BoardState, Map<string, string[]>>();
+
+  suggestTags(nodeId: string, expectedRevision: number, names: string[]) {
+    const board = this.read();
+    assertVisibleNode(board, nodeId);
+    selectedCards(board, { expectedRevision, nodeIds: [nodeId] });
+    const items = this.proposedTags.get(board) ?? new Map<string, string[]>();
+    if (items.size >= 100 && !items.has(nodeId))
+      throw new BoardError('BOARD_LIMIT_EXCEEDED', 'Too many pending suggestions');
+    items.set(nodeId, names);
+    this.proposedTags.set(board, items);
+    return { revision: board.revision, proposed: names.length, changed: false };
+  }
+  tagSuggestions() {
+    const board = this.read();
+    return {
+      revision: board.revision,
+      items: Array.from(this.proposedTags.get(board) ?? [], ([nodeId, names]) => ({
+        nodeId,
+        names,
+      })),
+    };
+  }
+  updateTags(request: TagRequest) {
+    return this.mutate(
+      request.expectedRevision,
+      (board) => {
+        if (!this.history.available)
+          throw new BoardError('STORAGE_UNAVAILABLE', 'Operation history is unavailable');
+        if ('nodeIds' in request) selectedCards(board, request);
+        return { candidate: applyTags(board, request), fields: {} };
+      },
+      tagPatch,
+    );
+  }
+
   mutateSelection(request: SelectionMutation): Promise<MutationResult> {
     return this.withRecovery(async (board) => {
       const cards = selectedCards(board, request);
@@ -1903,7 +1943,11 @@ export class BoardStore {
           : referencedAssets(removed)
               .filter((asset) => !retainedAssets.some(({ id }) => id === asset.id))
               .map(({ id, ext }) => `${id}.${ext}`);
-        return this.commit(board, board, undefined, undefined, { kind: 'purge', record, assets });
+        return this.commit(board, forgetTags(board, id), undefined, undefined, {
+          kind: 'purge',
+          record,
+          assets,
+        });
       }
       assertNewNode(board, id);
       const node = { ...record.node };
@@ -2890,7 +2934,8 @@ export class BoardStore {
     const finishingMove = candidate.moveReceipts !== board.moveReceipts;
     const undoing = candidate.undoReceipts !== board.undoReceipts;
     const activity = regionActivity(board, candidate, new Date().toISOString());
-    if (schemaVersion === 11 || activity) schemaVersion = 11;
+    if (schemaVersion === 12 || candidate.labeling) schemaVersion = 12;
+    else if (schemaVersion === 11 || activity) schemaVersion = 11;
     else if (schemaVersion === 10 || candidate.zones.some(({ color }) => color !== undefined))
       schemaVersion = 10;
     else if (candidate.nodes.some(isManagedFile)) schemaVersion = 9;

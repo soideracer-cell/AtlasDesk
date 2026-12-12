@@ -1,4 +1,7 @@
 import {
+  TAGS_PATH,
+  TagSuggestions,
+  type TagRequest,
   ARRANGE_PATH,
   ZONE_GROUPS_PATH,
   SELECTION_PATH,
@@ -72,6 +75,8 @@ export interface NoteActions {
 }
 
 export interface BoardActions extends NoteActions {
+  updateTags: (request: TagRequest) => Promise<SaveResult>;
+  tagSuggestions: (signal: AbortSignal) => Promise<TagSuggestions>;
   loadHistory: (signal: AbortSignal) => Promise<OperationHistoryResponse>;
   applyHistory: (request: ApplyHistoryRequest) => Promise<SaveResult>;
   loadTrash: (offset: number, signal: AbortSignal) => Promise<TrashResponse>;
@@ -368,6 +373,11 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
             kind: 'failed',
             message: '分区已没有安全空位。请先收紧卡片或手动调整分区边界。',
           };
+        if (response.status === 422 && path === TAGS_PATH)
+          return {
+            kind: 'failed',
+            message: '请检查名称、筛选条件和容量，标签或筛选名称不能重复。',
+          };
         if (response.status === 422 && path.startsWith(`${TRASH_PATH}/`))
           return { kind: 'failed', message: '请使用有效的文件名并保留原扩展名。' };
         if (response.status === 413)
@@ -458,6 +468,17 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
   const actions: BoardActions = {
     loadHistory,
     applyHistory: (request) => mutate(OPERATION_HISTORY_PATH, 'POST', request),
+    updateTags: (request) => mutate(TAGS_PATH, 'POST', request),
+    tagSuggestions: async (signal) => {
+      const response = await fetch(TAGS_PATH, {
+        signal,
+        headers: localHeaders(token, selectedBoardId),
+        cache: 'no-store',
+      });
+      if (response.status === 401) onExpired();
+      if (!response.ok) throw new Error('Tag suggestions unavailable');
+      return TagSuggestions.parse(await response.json());
+    },
     mutateSelection: (request) => mutate(SELECTION_PATH, 'POST', request),
     exportSelection: (request) => selectionOutput('export', request),
     openSelection: (request) => selectionOutput('open', request),

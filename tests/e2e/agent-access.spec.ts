@@ -180,6 +180,17 @@ test('two live MCP clients see only authorized objects and cannot reuse cursors 
     const discovery = (await low.client.listTools()).tools.map(({ name }) => name);
     expect(discovery).toContain('get');
     expect(discovery).not.toContain('delete_node');
+    expect(discovery).not.toContain('update_node');
+    const recommendation = { expectedRevision: 6, suggestTags: ['待核对'] };
+    expect(
+      await tool(low, 'update_node', { ...recommendation, nodeId: sharedNote }),
+    ).toHaveProperty('error');
+    expect(
+      await tool(high, 'update_node', { ...recommendation, nodeId: privateNote }),
+    ).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(
+      await tool(high, 'update_node', { ...recommendation, nodeId: sharedNote }),
+    ).toMatchObject({ data: { revision: 6, proposed: 1, changed: false } });
     expect(discovery).not.toContain('write_markdown');
     expect(discovery).not.toContain('read_markdown');
     expect(discovery).not.toContain('list_import_files');

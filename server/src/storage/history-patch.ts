@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import {
+  BoardTag,
+  SavedFilter,
+  Labeling,
   applyArrangement,
   BoardState,
   effectiveLinkTitle,
@@ -55,6 +58,12 @@ export const HistoryPatch = z.discriminatedUnion('kind', [
     before: Context,
     after: Context,
   }),
+  z.strictObject({
+    kind: z.literal('tags'),
+    count: z.int().nonnegative(),
+    tags: z.array(z.strictObject(pair(indexed(BoardTag).nullable()))).max(8),
+    filters: z.array(z.strictObject(pair(indexed(SavedFilter).nullable()))).max(64),
+  }),
   z.strictObject({ kind: z.literal('link-title'), ...pair(Title) }),
   z.strictObject({ kind: z.literal('markdown'), ...pair(Note) }),
   z.strictObject({ kind: z.literal('file-name'), ...pair(FileLabel) }),
@@ -88,6 +97,23 @@ function diff<T extends { id: string }>(before: T[], after: T[]) {
     const b = next.get(id) ?? null;
     return isDeepStrictEqual(a?.value, b?.value) ? [] : [{ id, before: a, after: b }];
   });
+}
+
+export function tagPatch(before: BoardState, after: BoardState): HistoryPatch {
+  const tags = diff(before.labeling?.tags ?? [], after.labeling?.tags ?? []);
+  const affected = new Set<string>();
+  for (const tag of tags) {
+    const a = new Set(tag.before?.value.nodeIds),
+      b = new Set(tag.after?.value.nodeIds);
+    for (const id of a) if (!b.has(id)) affected.add(id);
+    for (const id of b) if (!a.has(id)) affected.add(id);
+  }
+  return {
+    kind: 'tags',
+    tags,
+    count: affected.size,
+    filters: diff(before.labeling?.filters ?? [], after.labeling?.filters ?? []),
+  };
 }
 
 export function layoutPatch(before: BoardState, after: BoardState): HistoryPatch {
@@ -192,11 +218,17 @@ function applyIndexed<T extends { id: string }>(
 
 export function restorePatch(
   board: BoardState,
-  patch: Extract<HistoryPatch, { kind: 'layout' | 'link-title' }>,
+  patch: Extract<HistoryPatch, { kind: 'layout' | 'link-title' | 'tags' }>,
   action: HistoryAction,
 ) {
   const from = action === 'undo' ? 'after' : 'before';
   const to = action === 'undo' ? 'before' : 'after';
+  if (patch.kind === 'tags') {
+    const tags = applyIndexed(board.labeling?.tags ?? [], patch.tags, from, to);
+    const filters = applyIndexed(board.labeling?.filters ?? [], patch.filters, from, to);
+    const data = Labeling.safeParse({ tags, filters });
+    return data.success ? { ...board, labeling: data.data } : undefined;
+  }
   if (patch.kind === 'link-title') {
     const current = board.nodes.find(({ id }) => id === patch.id);
     if (current?.kind !== 'link' || !isDeepStrictEqual(userTitle(current), patch[from]))

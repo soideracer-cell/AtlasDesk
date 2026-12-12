@@ -1,0 +1,104 @@
+.desktop .tags-entry {
+  color: var(--accent);
+  background: var(--surface-raised);
+}
+.desktop .tag-dialog {
+  width: min(34rem, calc(100% - 2rem));
+  max-height: 85dvh;
+  padding: 1.1rem;
+  margin: auto;
+  overflow: auto;
+  color: #e8f0f8;
+  background: var(--surface);
+  box-shadow: var(--panel-shadow);
+}
+.tag-dialog header,
+.tag-dialog nav,
+.tag-row,
+.tag-options,
+.tag-options > div {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.tag-dialog header,
+.tag-row {
+  justify-content: space-between;
+}
+.tag-dialog h2 {
+  font-size: 1.1rem;
+  font-weight: 650;
+}
+.tag-dialog nav,
+.tag-options {
+  flex-wrap: wrap;
+}
+.tag-dialog nav {
+  margin: 0.7rem 0 1rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.65rem;
+}
+.tag-dialog nav button[aria-pressed='true'] {
+  color: var(--accent);
+  background: #214447;
+}
+.tag-dialog fieldset {
+  display: grid;
+  gap: 0.8rem;
+  min-width: 0;
+}
+.tag-dialog p {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.tag-dialog p[role='alert'] {
+  margin-top: 0.8rem;
+  color: #ffc07a;
+}
+.tag-dialog :is(input:not([type='checkbox'], [type='color']), select) {
+  min-width: 0;
+  flex: 1;
+  padding: 0.45rem 0.55rem;
+  background: #101e2a;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+}
+.tag-dialog input[type='color'] {
+  height: 2.2rem;
+  width: 2.5rem;
+  cursor: pointer;
+}
+.tag-dialog input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+.tag-options > div {
+  padding-left: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+}
+.tag-row span,
+.tag-options button {
+  overflow-wrap: anywhere;
+}
+.tag-strip span {
+  margin-right: 0.6rem;
+}
+:is(.tag-strip, .tag-options, .card-tag-dots) i {
+  display: inline-block;
+  width: 0.62rem;
+  height: 0.62rem;
+  border-radius: 50%;
+  margin-right: 0.24rem;
+}
+.card-tag-dots {
+  display: flex;
+  position: absolute;
+  top: 0.2rem;
+  right: 0.65rem;
+  z-index: 1;
+}
+.card-tag-dots i {
+  height: 0.33rem;
+  width: 0.8rem;
+  border-radius: 0.15rem;
+}

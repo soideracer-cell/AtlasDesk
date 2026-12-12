@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
+  TAGS_PATH,
+  TagRequest,
   ApplyHistoryRequest,
   OPERATION_HISTORY_PATH,
   TRASH_PATH,
@@ -460,6 +462,16 @@ export function boardRoutes(
     const batch = BatchArrangeRequest.safeParse(request.body);
     if (!batch.success) throw new BoardError('VALIDATION_ERROR', 'Invalid arrangement batch');
     return reply.send(await (await selectBoard(request)).store.arrange(batch.data));
+  });
+
+  app.get(TAGS_PATH, { onRequest: requireToken }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return (await selectBoard(request)).store.tagSuggestions();
+  });
+  app.post(TAGS_PATH, { onRequest: requireToken }, async (request) => {
+    const input = TagRequest.safeParse(request.body);
+    if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid tag request');
+    return (await selectBoard(request)).store.updateTags(input.data);
   });
 
   app.post(SELECTION_PATH, { onRequest: requireToken }, async (request) => {

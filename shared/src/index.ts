@@ -69,6 +69,7 @@ export type HealthResponse = z.infer<typeof HealthResponse>;
 export * from './board.js';
 export * from './board-copy.js';
 export * from './board-selection.js';
+export * from './tags.js';
 export * from './operation-history.js';
 export * from './recovery.js';
 export * from './agent-access.js';

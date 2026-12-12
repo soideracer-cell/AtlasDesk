@@ -190,12 +190,58 @@ export const BoardSchemaVersion = z.union([
   z.literal(9),
   z.literal(10),
   z.literal(11),
+  z.literal(12),
 ]);
+
+export const tagKey = (name: string) => name.trim().normalize('NFKC').toLowerCase();
+export const TagName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(48)
+  .regex(/^[^,，\r\n]+$/);
+export const TagColor = z.string().regex(/^#[0-9a-f]{6}$/i);
+export const BoardTag = z.strictObject({
+  id: Id,
+  name: TagName,
+  color: TagColor,
+  nodeIds: z
+    .array(Id)
+    .max(MAX_NODES)
+    .refine((ids) => ids.length === new Set(ids).size),
+});
+export type BoardTag = z.infer<typeof BoardTag>;
+export const SavedFilter = z.strictObject({
+  id: Id,
+  name: z.string().trim().min(1).max(64),
+  scope: z.union([Id, z.enum(['all', 'recent', 'favorites', 'loose'])]),
+  kind: z.enum(['', 'markdown', 'image', 'link', 'file']),
+  query: z.string().max(256),
+  tagId: Id.optional(),
+});
+export type SavedFilter = z.infer<typeof SavedFilter>;
+export const Labeling = z
+  .strictObject({
+    tags: z.array(BoardTag).max(256),
+    filters: z.array(SavedFilter).max(64),
+  })
+  .refine(({ tags, filters }) => {
+    const unique = (items: { id: string; name: string }[]) =>
+      new Set(items.map((item) => item.id)).size === items.length &&
+      new Set(items.map((item) => tagKey(item.name))).size === items.length;
+    return (
+      unique(tags) &&
+      unique(filters) &&
+      filters.every((f) => !f.tagId || tags.some((t) => t.id === f.tagId))
+    );
+  }, 'Invalid tag or filter reference');
+export type Labeling = z.infer<typeof Labeling>;
 const OperationReceipt = z.strictObject({ operationId: Id, revision: Revision });
 const TransferDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const BoardState = z
   .strictObject({
     schemaVersion: BoardSchemaVersion,
+    labeling: Labeling.optional(),
     boardId: Id,
     revision: Revision,
     nodes: z.array(CanvasNode).max(MAX_NODES),
@@ -234,6 +280,12 @@ export const BoardState = z
       .optional(),
   })
   .superRefine((board, ctx) => {
+    if (board.labeling && board.schemaVersion < 12)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['schemaVersion'],
+        message: 'Tags require schema version 12',
+      });
     if (
       board.schemaVersion < 11 &&
       (board.regionActivity ||

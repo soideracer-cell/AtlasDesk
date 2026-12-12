@@ -50,6 +50,7 @@ export function ViewBar({ browser: b, change, busy }: Controls) {
             scopes[b.filter.scope] ?? b.zones.get(b.filter.scope) ?? '分区已移除',
             nodeLabels[b.filter.kind as CanvasNode['kind']],
             b.filter.query,
+            b.filter.tagId && (b.tags.find((t) => t.id === b.filter.tagId)?.name ?? '标签已移除'),
           ]
             .filter(Boolean)
             .join(' · ')}{' '}
@@ -66,8 +67,14 @@ export function Sidebar({
   busy,
   navigation,
   boardId,
+  manageTags,
   children,
-}: Controls & { navigation: Navigation; boardId: string; children: React.ReactNode }) {
+}: Controls & {
+  navigation: Navigation;
+  boardId: string;
+  manageTags: () => void;
+  children: React.ReactNode;
+}) {
   const f = b.filter;
   return (
     <aside className="card-sidebar" aria-label="画布导航">
@@ -113,7 +120,7 @@ export function Sidebar({
         <select
           aria-label="按类型筛选"
           value={f.kind}
-          onChange={(e) => change({ ...f, kind: e.target.value })}
+          onChange={(e) => change({ ...f, kind: e.target.value as Filter['kind'] })}
         >
           <option value="">全部类型</option>
           {Object.entries(nodeLabels).map(([kind, label]) => (
@@ -122,13 +129,54 @@ export function Sidebar({
             </option>
           ))}
         </select>
+        <select
+          aria-label="按标签筛选"
+          value={f.tagId ?? ''}
+          onChange={(e) => change({ ...f, tagId: e.target.value || undefined })}
+        >
+          <option value="">全部标签</option>
+          {b.tags.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
         <input
+          maxLength={256}
           type="search"
           aria-label="筛选卡片"
           placeholder="筛选标题或网址"
           value={f.query}
           onChange={(e) => change({ ...f, query: e.target.value })}
         />
+        <button type="button" className="tags-entry" onClick={manageTags}>
+          标签与保存筛选
+        </button>
+        {b.filters.length > 0 && (
+          <select
+            aria-label="常用筛选"
+            value=""
+            onChange={(e) => {
+              const saved = b.filters.find((item) => item.id === e.target.value);
+              if (saved)
+                change({
+                  scope: saved.scope,
+                  kind: saved.kind,
+                  query: saved.query,
+                  tagId: saved.tagId,
+                });
+            }}
+          >
+            <option value="" disabled>
+              常用筛选
+            </option>
+            {b.filters.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        )}
       </fieldset>
       {children}
     </aside>
@@ -190,6 +238,16 @@ export function CardResults({
               <small>
                 {nodeLabels[node.kind]} · {node.zoneId ? b.zones.get(node.zoneId) : '未整理'}
               </small>
+              {b.tagsByCard.has(node.id) && (
+                <small className="tag-strip">
+                  {b.tagsByCard.get(node.id)?.map((tag) => (
+                    <span key={tag.id}>
+                      <i style={{ backgroundColor: tag.color }} />
+                      {tag.name}
+                    </span>
+                  ))}
+                </small>
+              )}
             </button>
             <button
               type="button"

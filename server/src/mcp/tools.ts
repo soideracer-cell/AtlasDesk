@@ -1,4 +1,5 @@
 import {
+  TagNames,
   BoardMoveRequest,
   BoardMoveSelection,
   FileName,
@@ -232,27 +233,30 @@ export function createBoardMcp(
     'update_node',
     {
       description:
-        'Rename with original extension, or set link title (null clears). compact:true skips card details.',
+        'Rename (keep extension), set title (null clears), or suggestTags for user approval only. compact:true skips details.',
       inputSchema: nodeWrite
         .extend({
           compact: z.boolean().optional(),
           name: FileName.optional(),
           title: LinkTitle.nullable().optional(),
+          suggestTags: TagNames.optional(),
         })
         .refine(
-          ({ name, title }) => (name !== undefined) !== (title !== undefined),
-          'Provide either name or title',
+          ({ name, title, suggestTags }) =>
+            [name, title, suggestTags].filter((value) => value !== undefined).length === 1,
+          'Provide exactly one of name, title or suggestTags',
         ),
       annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
-    ({ nodeId, expectedRevision, name, title, compact }) =>
+    ({ nodeId, expectedRevision, name, title, compact, suggestTags }) =>
       result(async () => {
+        if (suggestTags) return store.suggestTags(nodeId, expectedRevision, suggestTags);
         if (title === undefined)
           return store.renameManagedFile(nodeId, expectedRevision, name!, 'agent');
         const updated = await store.updateLinkTitle(nodeId, { expectedRevision, title }, 'agent');
         if (compact) return { revision: updated.revision, changed: updated.changed };
         return { ...updated, node: agentNode(updated.node) };
-      }, compact),
+      }, !!suggestTags || compact),
   );
   registerTool(
     'import_items',

@@ -79,6 +79,9 @@ import { RegionControls, RegionDetails, RegionTitle, regionSummaries } from './R
 import { SelectionToolbar, type SelectionCommand } from './SelectionToolbar.js';
 import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
 
+const TagDialog = lazy(() =>
+  import('./TagDialog.js').then((module) => ({ default: module.TagDialog })),
+);
 const BoardArrangement = lazy(() => import('./BoardArrangement.js'));
 const FileNameEditor = lazy(() => import('../media/FileNameEditor.js'));
 const LinkTitleEditor = lazy(() =>
@@ -168,6 +171,7 @@ export function Canvas({
   navigation,
 }: CanvasProps) {
   const browser = useCardBrowser(board);
+  const [tagsOpen, setTagsOpen] = useState(false);
   const inCanvas = browser.view === 'canvas';
   const viewport = useRef<HTMLDivElement>(null);
   const views = useCameraViews(board.boardId);
@@ -1592,6 +1596,7 @@ export function Canvas({
                 <NodeCard
                   key={node.id}
                   node={node}
+                  tags={browser.tagsByCard.get(node.id)}
                   x={override?.x ?? node.x}
                   y={override?.y ?? node.y}
                   direct={!!override || !visible}
@@ -1949,6 +1954,21 @@ export function Canvas({
           )}
         </div>
       )}
+      {tagsOpen && (
+        <Suspense fallback={null}>
+          <TagDialog
+            board={board}
+            cards={selectedCards}
+            filter={browser.filter}
+            actions={actions}
+            close={() => setTagsOpen(false)}
+            merged={(from, to) => {
+              if (browser.filter.tagId === from)
+                browser.setFilter({ ...browser.filter, tagId: to });
+            }}
+          />
+        </Suspense>
+      )}
       {selectedCards.length > 0 && !layoutPreviewOpen && !drawingZone && !zoneDraft && (
         <SelectionToolbar
           cards={selectedCards}
@@ -1959,6 +1979,7 @@ export function Canvas({
           clear={clearSelection}
           execute={runSelection}
           align={alignSelection}
+          tag={() => setTagsOpen(true)}
         />
       )}
       {groupFormOpen ? (
@@ -2158,7 +2179,12 @@ export function Canvas({
         )}
         <div className="board-body">
           {browser.open && (
-            <Sidebar {...controls} navigation={navigation} boardId={board.boardId}>
+            <Sidebar
+              {...controls}
+              manageTags={() => setTagsOpen(true)}
+              navigation={navigation}
+              boardId={board.boardId}
+            >
               {inCanvas && results}
             </Sidebar>
           )}
@@ -2170,6 +2196,7 @@ export function Canvas({
 }
 
 const NodeCard = memo(function NodeCard({
+  tags,
   node,
   x,
   y,
@@ -2191,6 +2218,7 @@ const NodeCard = memo(function NodeCard({
   zoneHighlight,
   searchHighlight,
 }: {
+  tags?: ReturnType<typeof useCardBrowser>['tags'];
   node: CanvasNode;
   x: number;
   y: number;
@@ -2231,6 +2259,17 @@ const NodeCard = memo(function NodeCard({
         if (node.kind === 'markdown' && !element?.closest('a, button')) editMarkdown(node);
       }}
     >
+      {!simple && tags && (
+        <span
+          className="card-tag-dots"
+          aria-label={'标签 ' + tags.map((t) => t.name).join('、')}
+          title={tags.map((t) => t.name).join('、')}
+        >
+          {tags.slice(0, 6).map((t) => (
+            <i key={t.id} style={{ backgroundColor: t.color }} />
+          ))}
+        </span>
+      )}
       {node.kind === 'markdown' && !simple ? (
         <MarkdownCard
           node={node}

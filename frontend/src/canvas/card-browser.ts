@@ -1,4 +1,11 @@
-import { fileDisplayName, type CanvasNode, type BoardState, MAX_NODES } from '@atlasdesk/shared';
+import {
+  type SavedFilter,
+  type BoardTag,
+  fileDisplayName,
+  type CanvasNode,
+  type BoardState,
+  MAX_NODES,
+} from '@atlasdesk/shared';
 import { useMemo, useState } from 'react';
 
 export const nodeLabels = {
@@ -13,7 +20,7 @@ export function nodeLabel(node: CanvasNode): string {
   return node.title || nodeLabels.link;
 }
 export type View = 'canvas' | 'list' | 'grid';
-export type Filter = { scope: string; kind: string; query: string };
+export type Filter = Omit<SavedFilter, 'id' | 'name'>;
 export const allCards: Filter = { scope: 'all', kind: '', query: '' };
 export const scopes: Record<string, string> = {
   all: '全部卡片',
@@ -30,11 +37,14 @@ export function browseCards(
   order: Order,
   favorites: ReadonlySet<string>,
   recent: readonly string[],
+  tags: readonly BoardTag[] = [],
 ) {
+  const tagged = filter.tagId ? new Set(tags.find((t) => t.id === filter.tagId)?.nodeIds) : null;
   const ranks = new Map(recent.map((id, i) => [id, i]));
   const q = filter.query.trim().toLocaleLowerCase();
   const { scope, kind } = filter;
   const cards = nodes.filter((node) => {
+    if (tagged && !tagged.has(node.id)) return false;
     if (kind && node.kind !== kind) return false;
     if (scope === 'favorites' && !favorites.has(node.id)) return false;
     if (scope === 'recent' && !ranks.has(node.id)) return false;
@@ -88,9 +98,19 @@ export function useCardBrowser(board: BoardState) {
   const [recent, saveRecent] = useLocalIds('atlasdesk.recent.' + board.boardId);
   const favorites = useMemo(() => new Set(stars), [stars]);
   const zones = useMemo(() => new Map(board.zones.map((z) => [z.id, z.title])), [board.zones]);
+  const tagsByCard = useMemo(() => {
+    const index = new Map<string, BoardTag[]>();
+    for (const tag of board.labeling?.tags ?? [])
+      for (const id of tag.nodeIds) {
+        const group = index.get(id);
+        if (group) group.push(tag);
+        else index.set(id, [tag]);
+      }
+    return index;
+  }, [board.labeling]);
   const cards = useMemo(
-    () => browseCards(board.nodes, filter, order, favorites, recent),
-    [board.nodes, filter, order, favorites, recent],
+    () => browseCards(board.nodes, filter, order, favorites, recent, board.labeling?.tags),
+    [board.nodes, filter, order, favorites, recent, board.labeling],
   );
   const ids = useMemo(() => new Set(cards.map((card) => card.id)), [cards]);
   function star(id: string) {
@@ -114,7 +134,10 @@ export function useCardBrowser(board: BoardState) {
     zones,
     cards,
     ids,
-    filtered: filter.scope !== 'all' || !!filter.kind || !!filter.query,
+    tagsByCard,
+    tags: board.labeling?.tags ?? [],
+    filters: board.labeling?.filters ?? [],
+    filtered: filter.scope !== 'all' || !!filter.kind || !!filter.query || !!filter.tagId,
   };
 }
 export type BrowserState = ReturnType<typeof useCardBrowser>;

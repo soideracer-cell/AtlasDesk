@@ -75,7 +75,13 @@ export function appendHistory(
       lastRevision: revision,
       state: 'applied',
       nodes:
-        patch.kind === 'layout' ? patch.nodes.length : 'cards' in patch ? patch.cards.length : 1,
+        patch.kind === 'tags'
+          ? patch.count
+          : patch.kind === 'layout'
+            ? patch.nodes.length
+            : 'cards' in patch
+              ? patch.cards.length
+              : 1,
       zones: patch.kind === 'layout' ? patch.zones.length : 0,
       groups: patch.kind === 'layout' ? patch.groups.length : 0,
       patch,
@@ -169,6 +175,10 @@ export class OperationHistory {
     if (!this.available) throw new Error('Operation history is unavailable');
     const retained = this.entries.filter(({ patch }) => {
       if ('cards' in patch) return !patch.cards.some((card) => card.id === id);
+      if (patch.kind === 'tags')
+        return !patch.tags.some(
+          (t) => t.before?.value.nodeIds.includes(id) || t.after?.value.nodeIds.includes(id),
+        );
       return patch.kind === 'layout' || patch.id !== id;
     });
     if (retained.length === this.entries.length && !this.pending) return;

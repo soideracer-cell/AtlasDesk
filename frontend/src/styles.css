@@ -3,6 +3,7 @@
 @import './notes/themes/dark.css';
 @import './canvas/card-browser.css';
 @import './canvas/map-controls.css';
+@import './canvas/tags.css';
 
 :root {
   color-scheme: dark;

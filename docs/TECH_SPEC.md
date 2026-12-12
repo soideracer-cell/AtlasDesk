@@ -57,6 +57,12 @@ AtlasDesk-Portable/
 - `card-browser.ts` 从当前 BoardState 的节点引用派生结果，在副本上排序。分区、最近定位、收藏、未整理互斥，可叠加类型和标题或网址子串筛选。最近定位记录来自侧栏、列表、网格和原有搜索，按 ID 去重。最近定位和收藏只把卡片 ID 写入当前浏览器按 boardId 区分的 localStorage，存储不可用时保留会话内状态。
 - `Canvas` 保留相机、选区 ID 和连选锚点。列表和网格使用相同的结果顺序和批处理工具栏。改筛选时清空选区，框选和分区全选限定在匹配项内。折叠区域的结果可临时定位，保持持久折叠设置。视图切换、排序、筛选和定位不提交布局，不更新 revision。
 
+### 标签和常用筛选
+
+- 首次写入 `labeling` 后画布使用 schemaVersion 12。每板最多 256 个标签和 64 个常用筛选，各自按 NFKC 和小写化后的名称去重。标签用稳定 ID、名称、RGB 颜色和卡片 ID 集合表示。回收站保留关联，永久清除时移除。筛选保存范围、类型、关键词和可选标签 ID。
+- UI 令牌保护 `/api/v1/board/tags`。POST 按 expectedRevision 提交 add、remove、color、merge、save 或 forget。批量增删复用选区，每次最多 8 个标签。合并时对成员取并集并重定向筛选，整个操作写一条历史。GET 只返回本版本待确认的推荐，禁止缓存。
+- MCP `update_node.suggestTags` 与 name、title 互斥。要求编辑权限及卡片可见，回执只含 revision、proposed 和 changed=false。按当前画布对象在内存中保存至多 100 张卡片的建议，同卡覆盖。画布提交或重启后失效，接受时由 UI 提交普通 add。旧客户端快照保持原字段。
+
 ### 选区和批处理
 
 - `POST /api/v1/board/selection` 接收 `expectedRevision`、去重的卡片 ID 及操作参数。移动、归区和尺寸调整复用布局校验与历史。选区平移使用相同世界坐标增量，保留归属。归区按目标分区空位放置，任何卡片放不下都会拒绝整批。

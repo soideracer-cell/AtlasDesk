@@ -11,6 +11,7 @@ import {
   FileName,
   FileNode,
   LinkTitle,
+  PersonalDescription,
   linkTitles,
   MarkdownContent,
   MAX_MARKDOWN_BYTES,
@@ -32,7 +33,11 @@ const Placement = NodeMove.pick({ x: true, y: true }).extend({
   width: Zone.shape.width,
   height: Zone.shape.height,
 });
-const Title = z.strictObject({ custom: LinkTitle.optional(), legacy: LinkTitle.optional() });
+const Title = z.strictObject({
+  personalDescription: PersonalDescription.optional(),
+  custom: LinkTitle.optional(),
+  legacy: LinkTitle.optional(),
+});
 const Note = z.strictObject({
   markdown: MarkdownContent.shape.markdown.refine(
     (text) => Buffer.byteLength(text) <= MAX_MARKDOWN_BYTES,
@@ -86,7 +91,11 @@ function position({ x, y, width, height, zoneId }: CanvasNode) {
 
 function userTitle(node: LinkNode) {
   const { custom, legacy } = linkTitles(node);
-  return { ...(custom !== undefined && { custom }), ...(legacy !== undefined && { legacy }) };
+  return {
+    ...(node.personalDescription && { personalDescription: node.personalDescription }),
+    ...(custom !== undefined && { custom }),
+    ...(legacy !== undefined && { legacy }),
+  };
 }
 
 function diff<T extends { id: string }>(before: T[], after: T[]) {
@@ -234,8 +243,11 @@ export function restorePatch(
     if (current?.kind !== 'link' || !isDeepStrictEqual(userTitle(current), patch[from]))
       return undefined;
     const { page, original } = linkTitles(current);
-    const titles = { ...(page && { page }), ...(original && { original }), ...patch[to] };
+    const { personalDescription, ...user } = patch[to];
+    const titles = { ...(page && { page }), ...(original && { original }), ...user };
     const node = { ...current, titles, title: effectiveLinkTitle(titles) };
+    if (personalDescription) node.personalDescription = personalDescription;
+    else delete node.personalDescription;
     return { ...board, nodes: board.nodes.map((entry) => (entry === current ? node : entry)) };
   }
 

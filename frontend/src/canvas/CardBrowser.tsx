@@ -1,3 +1,4 @@
+import { exportBookmarks } from './bookmarks.js';
 import type { BoardSummary, CanvasNode } from '@atlasdesk/shared';
 import {
   allCards,
@@ -50,6 +51,7 @@ export function ViewBar({ browser: b, change, busy }: Controls) {
             scopes[b.filter.scope] ?? b.zones.get(b.filter.scope) ?? '分区已移除',
             nodeLabels[b.filter.kind as CanvasNode['kind']],
             b.filter.query,
+            b.filter.domain,
             b.filter.tagId && (b.tags.find((t) => t.id === b.filter.tagId)?.name ?? '标签已移除'),
           ]
             .filter(Boolean)
@@ -76,6 +78,7 @@ export function Sidebar({
   children: React.ReactNode;
 }) {
   const f = b.filter;
+  const links = b.cards.filter((n) => n.kind === 'link');
   return (
     <aside className="card-sidebar" aria-label="画布导航">
       <fieldset disabled={busy}>
@@ -120,7 +123,13 @@ export function Sidebar({
         <select
           aria-label="按类型筛选"
           value={f.kind}
-          onChange={(e) => change({ ...f, kind: e.target.value as Filter['kind'] })}
+          onChange={(e) =>
+            change({
+              ...f,
+              kind: e.target.value as Filter['kind'],
+              domain: e.target.value === 'link' ? f.domain : undefined,
+            })
+          }
         >
           <option value="">全部类型</option>
           {Object.entries(nodeLabels).map(([kind, label]) => (
@@ -129,6 +138,26 @@ export function Sidebar({
             </option>
           ))}
         </select>
+        {!!b.domains.length && (
+          <select
+            aria-label="按域名筛选"
+            value={f.domain ?? ''}
+            onChange={(e) =>
+              change({
+                ...f,
+                domain: e.target.value || undefined,
+                kind: e.target.value ? 'link' : f.kind,
+              })
+            }
+          >
+            <option value="">全部域名</option>
+            {b.domains.map(([host, links]) => (
+              <option key={host} value={host}>
+                {host}（{links.length}）
+              </option>
+            ))}
+          </select>
+        )}
         <select
           aria-label="按标签筛选"
           value={f.tagId ?? ''}
@@ -152,6 +181,11 @@ export function Sidebar({
         <button type="button" className="tags-entry" onClick={manageTags}>
           标签与保存筛选
         </button>
+        {!!links.length && (
+          <button type="button" onClick={() => exportBookmarks(links)}>
+            导出 HTML 书签（{links.length}）
+          </button>
+        )}
         {b.filters.length > 0 && (
           <select
             aria-label="常用筛选"
@@ -164,6 +198,7 @@ export function Sidebar({
                   kind: saved.kind,
                   query: saved.query,
                   tagId: saved.tagId,
+                  domain: saved.domain,
                 });
             }}
           >

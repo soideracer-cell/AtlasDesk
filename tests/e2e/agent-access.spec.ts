@@ -120,9 +120,10 @@ test('two live MCP clients see only authorized objects and cannot reuse cursors 
       name: '私密文件名.md',
       markdown: '未授权的私密正文',
     });
+    const sharedLink = randomUUID();
     await call(CREATE_LINK_PATH, {
       expectedRevision: 3,
-      id: randomUUID(),
+      id: sharedLink,
       zoneId: visible.id,
       x: 150,
       y: 420,
@@ -342,8 +343,24 @@ test('two live MCP clients see only authorized objects and cannot reuse cursors 
     expect(
       await tool(importer, 'import_items', { ...batch, expectedRevision: 9, duplicates: 'keep' }),
     ).toMatchObject({ data: { revision: 10, added: 5, skipped: 0, failed: 1 } });
+    const note = '个人收藏理由';
+    const responseNote = await request.put(origin + NODES_PATH + '/' + sharedLink + '/link-title', {
+      headers,
+      data: { expectedRevision: 10, personalDescription: note },
+    });
+    expect(responseNote.ok()).toBe(true);
+    const limited = await tool(organizer, 'get', { nodeId: sharedLink });
+    expect(limited).toMatchObject({ data: { id: sharedLink } });
+    expect(JSON.stringify(limited)).not.toContain(note);
     const old = await connectMcp(folder.root);
     peers.push(old);
+    expect(await tool(old, 'get', { nodeId: sharedLink })).toMatchObject({
+      data: { personalDescription: note },
+    });
+    expect(await tool(old, 'search', { fullText: true, query: note })).toMatchObject({
+      data: { total: 1, items: [{ id: sharedLink }] },
+    });
+    expect(JSON.stringify(await tool(old, 'snapshot', {}))).not.toContain(note);
     expect((await old.client.listTools()).tools).toHaveLength(18);
     const legacy = panel.getByRole('checkbox', { name: '允许旧版连接' });
     await legacy.click();

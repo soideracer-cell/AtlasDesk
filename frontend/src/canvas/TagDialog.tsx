@@ -288,7 +288,7 @@ export function TagDialog({
         {section === 'filters' && (
           <>
             <p>
-              保存当前侧栏条件，包含分区或范围、类型、关键词和标签
+              保存当前侧栏条件，包含分区或范围、类型、域名、关键词和标签
               {filterTag ? '「' + filterTag.name + '」' : ''}。最近和收藏按当前浏览器记录匹配。
             </p>
             <form

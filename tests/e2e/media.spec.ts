@@ -340,6 +340,7 @@ test('keeps imported, manually named, and old link titles through refreshes and 
     await expect(imported.getByText('网页摘要 1。')).toBeVisible();
     await imported.getByRole('button', { name: '网址标题与摘要' }).click();
     await expect(titleInput).toHaveValue('导入收藏标题');
+    await expect(dialog.getByText('未知', { exact: true })).toHaveCount(2);
     await expect(dialog.getByText('网页原始 1', { exact: true })).toBeVisible();
     await expect(dialog.getByText('网页预览 1', { exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: '关闭', exact: true }).click();
@@ -368,18 +369,26 @@ test('keeps imported, manually named, and old link titles through refreshes and 
       titles: { legacy: '历史收藏标题', page: '网页预览 3' },
     });
 
+    await renamed.getByRole('button', { name: '网址标题与摘要' }).click();
+    await dialog.getByLabel('个人描述').fill('个人笔记：待查证');
+    await dialog.getByRole('button', { name: '保存更改' }).click();
+    await expect(dialog).toBeHidden();
+    generation = 5;
+    await renamed.getByRole('button', { name: '刷新网页预览' }).click();
+    await expect(renamed.getByText('网页摘要 5。')).toBeVisible();
     await app.close();
     app = undefined;
     reopened = await startBoard(folder.root, { offline: true });
     await page.goto(reopened.origin);
     await connect(page, reopened.token);
     await expect(legacy).toBeVisible();
-    await expect(renamed.getByText('网页摘要 4。')).toBeVisible();
+    await expect(renamed.getByText('网页摘要 5。')).toBeVisible();
     await renamed.getByRole('button', { name: '网址标题与摘要' }).click();
-    await expect(dialog.getByText('网页原始 4', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('网页摘要 4。', { exact: true })).toBeVisible();
+    await expect(dialog.getByLabel('个人描述')).toHaveValue('个人笔记：待查证');
+    await expect(dialog.getByText('网页原始 5', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('网页摘要 5。', { exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: '使用网页标题' }).click();
-    await expect(page.getByRole('article', { name: '网页预览 4' })).toBeVisible();
+    await expect(page.getByRole('article', { name: '网页预览 5' })).toBeVisible();
     await legacy.getByRole('button', { name: '网址标题与摘要' }).click();
     await dialog.getByRole('button', { name: '使用网页标题' }).click();
     await expect(page.getByRole('article', { name: '网页预览 3' })).toBeVisible();

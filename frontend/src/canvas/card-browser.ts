@@ -6,6 +6,7 @@ import {
   type BoardState,
   MAX_NODES,
 } from '@atlasdesk/shared';
+import { groupDomains, useLinkTimes } from './bookmarks.js';
 import { useMemo, useState } from 'react';
 
 export const nodeLabels = {
@@ -44,6 +45,8 @@ export function browseCards(
   const q = filter.query.trim().toLocaleLowerCase();
   const { scope, kind } = filter;
   const cards = nodes.filter((node) => {
+    if (filter.domain && (node.kind !== 'link' || new URL(node.url).hostname !== filter.domain))
+      return false;
     if (tagged && !tagged.has(node.id)) return false;
     if (kind && node.kind !== kind) return false;
     if (scope === 'favorites' && !favorites.has(node.id)) return false;
@@ -94,6 +97,8 @@ export function useCardBrowser(board: BoardState) {
   const [view, setView] = useState<View>('canvas');
   const [filter, setFilter] = useState(allCards);
   const [order, setOrder] = useState<Order>('position');
+  const { times, record } = useLinkTimes(board.boardId);
+  const domains = useMemo(() => groupDomains(board.nodes), [board.nodes]);
   const [stars, saveStars] = useLocalIds('atlasdesk.favorites.' + board.boardId);
   const [recent, saveRecent] = useLocalIds('atlasdesk.recent.' + board.boardId);
   const favorites = useMemo(() => new Set(stars), [stars]);
@@ -114,6 +119,8 @@ export function useCardBrowser(board: BoardState) {
   );
   const ids = useMemo(() => new Set(cards.map((card) => card.id)), [cards]);
   function star(id: string) {
+    if (board.nodes.some((n) => n.id === id && n.kind === 'link'))
+      record(id, { starred: favorites.has(id) ? undefined : Date.now() });
     saveStars(favorites.has(id) ? stars.filter((item) => item !== id) : [id, ...stars]);
   }
   function visit(id: string) {
@@ -128,6 +135,9 @@ export function useCardBrowser(board: BoardState) {
     setFilter,
     order,
     setOrder,
+    domains,
+    times,
+    opened: (id: string) => record(id, { opened: Date.now() }),
     favorites,
     star,
     visit,
@@ -137,7 +147,12 @@ export function useCardBrowser(board: BoardState) {
     tagsByCard,
     tags: board.labeling?.tags ?? [],
     filters: board.labeling?.filters ?? [],
-    filtered: filter.scope !== 'all' || !!filter.kind || !!filter.query || !!filter.tagId,
+    filtered:
+      !!filter.domain ||
+      filter.scope !== 'all' ||
+      !!filter.kind ||
+      !!filter.query ||
+      !!filter.tagId,
   };
 }
 export type BrowserState = ReturnType<typeof useCardBrowser>;

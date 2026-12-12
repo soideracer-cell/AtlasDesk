@@ -9,7 +9,9 @@ import {
   ImageNode,
   LinkNode,
   LinkTitle,
+  PersonalDescription,
   MAX_ATTACHMENT_BYTES,
+  MAX_NODES,
 } from './board.js';
 import { MAX_MARKDOWN_BYTES, NODES_PATH, RevisionRequest } from './markdown.js';
 
@@ -134,7 +136,7 @@ export const CreateLinkRequest = ImageMeta.extend({
     .refine((url) => !!parseCardUrl(url), 'Invalid HTTP(S) URL'),
 });
 export type CreateLinkRequest = z.infer<typeof CreateLinkRequest>;
-export const MAX_LINK_BATCH = 200;
+export const MAX_LINK_BATCH = MAX_NODES;
 export const LinkBatch = RevisionRequest.extend({
   links: z
     .array(CreateLinkRequest.pick({ url: true, title: true }))
@@ -143,7 +145,10 @@ export const LinkBatch = RevisionRequest.extend({
 });
 export type LinkBatch = z.infer<typeof LinkBatch>;
 
-export const UpdateLinkTitleRequest = RevisionRequest.extend({ title: LinkTitle.nullable() });
+export const UpdateLinkTitleRequest = RevisionRequest.extend({
+  title: LinkTitle.nullable().optional(),
+  personalDescription: PersonalDescription.nullable().optional(),
+}).refine((v) => v.title !== undefined || v.personalDescription !== undefined);
 export type UpdateLinkTitleRequest = z.infer<typeof UpdateLinkTitleRequest>;
 export const UpdateFileDisplayNameRequest = RevisionRequest.extend({
   displayName: FileNode.shape.displayName.unwrap().nullable(),

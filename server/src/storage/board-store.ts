@@ -2759,7 +2759,7 @@ export class BoardStore {
 
   updateLinkTitle(
     id: string,
-    { expectedRevision, title }: UpdateLinkTitleRequest,
+    { expectedRevision, title, personalDescription }: UpdateLinkTitleRequest,
     source: HistorySource = 'ui',
   ) {
     return this.mutate(
@@ -2767,17 +2767,20 @@ export class BoardStore {
       (board) => {
         assertVisibleNode(board, id);
         const current = findLink(board, id);
+        const node = { ...current };
         const titles = { ...linkTitles(current) };
-        if (title === null) {
-          if (!titles.custom && !titles.legacy)
-            return { candidate: board, fields: { node: current } };
-          delete titles.custom;
-          delete titles.legacy;
-        } else {
-          if (titles.custom === title) return { candidate: board, fields: { node: current } };
-          titles.custom = title;
+        if (title !== undefined && (title !== null || titles.custom || titles.legacy)) {
+          if (title === null) {
+            delete titles.custom;
+            delete titles.legacy;
+          } else titles.custom = title;
+          node.titles = titles;
+          node.title = effectiveLinkTitle(titles);
         }
-        const node = { ...current, titles, title: effectiveLinkTitle(titles) };
+        if (personalDescription === null) delete node.personalDescription;
+        else if (personalDescription !== undefined) node.personalDescription = personalDescription;
+        if (isDeepStrictEqual(current, node))
+          return { candidate: board, fields: { node: current } };
         return {
           candidate: {
             ...board,
@@ -2979,7 +2982,9 @@ export class BoardStore {
     if (
       schemaVersion === 12 ||
       candidate.labeling ||
-      candidate.nodes.some((node) => node.kind === 'link' && node.originalUrl)
+      candidate.nodes.some(
+        (node) => node.kind === 'link' && (node.originalUrl || node.personalDescription),
+      )
     )
       schemaVersion = 12;
     else if (schemaVersion === 11 || activity) schemaVersion = 11;

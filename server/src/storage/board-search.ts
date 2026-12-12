@@ -116,6 +116,8 @@ export class BoardSearch {
       const names = labels.get(node.id) ?? [];
       if (tag && !names.some((n) => tagKey(n) === tagKey(tag))) continue;
       const [title, ...alternates] = searchableNames(node);
+      if (node.kind === 'link' && node.personalDescription)
+        alternates.push(node.personalDescription);
       if (node.kind === 'link' && node.description) alternates.push(node.description);
       alternates.push(...names);
       let snippet = snippetFor(title, pattern);

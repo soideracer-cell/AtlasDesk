@@ -105,6 +105,8 @@ export const ImageNode = NodeBase.extend({
 });
 export type ImageNode = z.infer<typeof ImageNode>;
 export const MAX_LINK_TITLE_LENGTH = 160;
+export const MAX_PERSONAL_DESCRIPTION = 1000;
+export const PersonalDescription = z.string().trim().min(1).max(MAX_PERSONAL_DESCRIPTION);
 export const LinkTitle = z.string().trim().min(1).max(MAX_LINK_TITLE_LENGTH);
 export const LinkTitles = z.strictObject({
   custom: LinkTitle.optional(),
@@ -118,6 +120,7 @@ export const LinkNode = NodeBase.extend({
   kind: z.literal('link'),
   url: HttpUrl,
   originalUrl: HttpUrl.optional(),
+  personalDescription: PersonalDescription.optional(),
   title: LinkTitle.nullable(),
   titles: LinkTitles.optional(),
   description: z.string().trim().min(1).max(240).optional(),
@@ -219,6 +222,7 @@ export const SavedFilter = z.strictObject({
   kind: z.enum(['', 'markdown', 'image', 'link', 'file']),
   query: z.string().max(256),
   tagId: Id.optional(),
+  domain: z.string().min(1).max(253).optional(),
 });
 export type SavedFilter = z.infer<typeof SavedFilter>;
 export const Labeling = z
@@ -281,11 +285,14 @@ export const BoardState = z
       .optional(),
   })
   .superRefine((board, ctx) => {
-    if (board.labeling && board.schemaVersion < 12)
+    if (
+      board.schemaVersion < 12 &&
+      (board.labeling || board.nodes.some((n) => n.kind === 'link' && n.personalDescription))
+    )
       ctx.addIssue({
         code: 'custom',
         path: ['schemaVersion'],
-        message: 'Tags require schema version 12',
+        message: 'Tags and personal descriptions require schema version 12',
       });
     if (
       board.schemaVersion < 11 &&

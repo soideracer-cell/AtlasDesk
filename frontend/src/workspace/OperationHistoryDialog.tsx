@@ -5,7 +5,7 @@ import type { BoardActions } from '../api/use-board.js';
 const labels = {
   layout: '画布布局',
   tags: '标签与筛选',
-  'link-title': '网页改名',
+  'link-title': '网页标题与个人描述',
   markdown: '编辑便签',
   'file-name': '文件改名',
   'copy-cards': '批量复制',

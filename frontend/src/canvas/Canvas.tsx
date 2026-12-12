@@ -69,7 +69,12 @@ import {
   type DragIntent,
 } from './arrangement.js';
 import { alignCards, alignments, snapCards, type Alignment, type Guide } from './alignment.js';
-import { LinkImportDialog, bookmarks, type PendingLinks } from './LinkImportDialog.js';
+import {
+  BookmarkReceipt,
+  LinkImportDialog,
+  bookmarks,
+  type PendingLinks,
+} from './LinkImportDialog.js';
 import { CanvasSearch } from './CanvasSearch.js';
 import { initialCamera, useCameraViews } from './camera-views.js';
 import { MapControls } from './MapControls.js';
@@ -208,7 +213,7 @@ export function Canvas({
   const [worldElement, setWorldElement] = useState<HTMLDivElement | null>(null);
   const mediaRunning = useRef(false);
   const [mediaBusy, setMediaBusy] = useState(false);
-  const [mediaMessage, setMediaMessage] = useState('');
+  const [mediaMessage, setMediaMessage] = useState<ReactNode>('');
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [zoneName, setZoneName] = useState<string | null>(null);
   const [drawingZone, setDrawingZone] = useState(false);
@@ -393,7 +398,7 @@ export function Canvas({
   }
 
   const runMedia = useCallback(
-    async (job: () => Promise<string>) => {
+    async (job: () => Promise<ReactNode>) => {
       if (waiting || editor || gesture.current || mediaRunning.current) return;
       mediaRunning.current = true;
       setMediaBusy(true);
@@ -1073,6 +1078,13 @@ export function Canvas({
     browser.setFilter(filter);
   }
 
+  function recordWebsiteOpen(target: EventTarget) {
+    if (!(target instanceof Element)) return;
+    const id = target.closest('a.web-card-title[href]')?.closest<HTMLElement>('[data-node-id]')
+      ?.dataset.nodeId;
+    if (id) browser.opened(id);
+  }
+
   function locateSearchHit(hit: Pick<SearchHit, 'id' | 'kind'>) {
     const items = hit.kind === 'zone' ? board.zones : board.nodes;
     const item = items.find(({ id }) => id === hit.id);
@@ -1450,6 +1462,12 @@ export function Canvas({
         role="region"
         tabIndex={0}
         ref={viewport}
+        onClick={(event) => {
+          if (event.button === 0) recordWebsiteOpen(event.target);
+        }}
+        onAuxClick={(event) => {
+          if (event.button === 1) recordWebsiteOpen(event.target);
+        }}
         onPaste={onPaste}
         onDragOver={(event) => {
           if (
@@ -2112,6 +2130,7 @@ export function Canvas({
         <Suspense fallback={null}>
           <LinkTitleEditor
             initial={linkTitleTarget}
+            times={browser.times.get(linkTitleTarget.id)}
             latest={currentLink?.kind === 'link' ? currentLink : undefined}
             revision={board.revision}
             save={actions.updateLinkTitle}
@@ -2144,8 +2163,13 @@ export function Canvas({
             const { position, revision } = pendingLinks;
             setPendingLinks(null);
             const summary = `新增 ${links.length} · 跳过 ${skipped} · 失败 ${failed}`;
+            const receipt = position ? (
+              summary
+            ) : (
+              <BookmarkReceipt links={pendingLinks.links} added={links} summary={summary} />
+            );
             if (!links.length) {
-              setMediaMessage(summary);
+              setMediaMessage(receipt);
               return;
             }
             if (position) {
@@ -2153,8 +2177,11 @@ export function Canvas({
               saveLink(url, position.point, title, position.zoneId);
             } else
               void runMedia(async () => {
-                const saved = await actions.importLinks({ expectedRevision: revision, links });
-                return saved.kind === 'saved' ? summary : mediaError(saved);
+                const saved = await actions.importLinks({
+                  expectedRevision: revision,
+                  links: links.map(({ url, title }) => ({ url, title })),
+                });
+                return saved.kind === 'saved' ? receipt : mediaError(saved);
               });
           }}
         />

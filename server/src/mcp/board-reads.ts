@@ -299,6 +299,7 @@ export function agentNode(node: CanvasNode) {
   const legacy = { ...node };
   delete legacy.titles;
   delete legacy.originalUrl;
+  delete legacy.personalDescription;
   return legacy;
 }
 
@@ -429,7 +430,11 @@ export async function agentGet(
 ) {
   const details = await store.readNodeDetails(nodeId, body);
   const { node } = details;
-  if (node.kind === 'link') return { ...node };
+  if (node.kind === 'link') {
+    const result = { ...node };
+    if (activeGrant()?.content === false) delete result.personalDescription;
+    return result;
+  }
   const name = fileName(node);
   return {
     ...agentNode(node),

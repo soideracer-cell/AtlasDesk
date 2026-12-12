@@ -1,7 +1,7 @@
-import { LinkTitle, MAX_LINK_BATCH, Revision } from '@atlasdesk/shared';
+import { LinkTitle, Revision } from '@atlasdesk/shared';
 import { z } from 'zod';
 
-export const MAX_IMPORT_ITEMS = MAX_LINK_BATCH;
+export const MAX_IMPORT_ITEMS = 200;
 export const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
 
 export const ImportRequest = z.strictObject({

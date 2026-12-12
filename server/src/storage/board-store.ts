@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, readFile, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import {
   applyArrangement,
   appendPositionInZone,
   compactZone,
+  changesLockedLayout,
+  lockedZoneIds,
   BoardState,
   FileName,
   FILE_NODE_SIZE,
@@ -34,11 +37,14 @@ import {
   parseCardUrl,
   referencedAssets,
   supportsExternalEdit,
+  zoneLayout,
   type ApplyHistoryRequest,
   type AttachmentRef,
   type AttachmentMeta,
   type AssetRef,
   type BatchArrangeRequest,
+  type CardSelection,
+  type SelectionMutation,
   type BoardCopyMapping,
   type BoardCopyPreview,
   type BoardCopyRequest,
@@ -75,6 +81,8 @@ import {
   type UpdateMarkdownRequest,
   type TrashActionRequest,
   type ZoneGroupRequest,
+  type RegionSettings,
+  type RegionSettingsRequest,
 } from '@atlasdesk/shared';
 import type { PreviewScan } from '../media/link-preview.js';
 import {
@@ -99,7 +107,7 @@ import {
   writeImmutableFile,
 } from './atomic-write.js';
 import { acquireLock, LOCK_NAME } from './directory-lock.js';
-import { exportFile, safeFileName } from './export-file.js';
+import { exportFile, exportSelection, safeFileName, type ExportSource } from './export-file.js';
 import {
   archiveLegacyNotes,
   legacyNotePath,
@@ -127,16 +135,19 @@ import {
 import type { ReadImportFile } from './import-directory.js';
 import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 import { ChangeLog } from './change-log.js';
+import { regionActivity } from './region-activity.js';
 import {
   layoutPatch,
   linkTitlePatch,
   restorePatch,
   type FileNameHistory,
+  type CardSetPatch,
   type HistoryPatch,
   type MarkdownHistory,
 } from './history-patch.js';
 import { appendHistory, OperationHistory, type HistoryChange } from './operation-history.js';
-import { BoardRecovery, type RecoveryChange } from './board-recovery.js';
+import { BoardRecovery, type RecoveryChange, type TrashRecord } from './board-recovery.js';
+import { copyOffset, selectionMoves } from './selection-layout.js';
 import { SnapshotReader } from './snapshot-reader.js';
 import { readBoardManifest } from './board-manifest.js';
 import type { BoardSearch } from './board-search.js';
@@ -164,6 +175,7 @@ type BoardErrorCode =
   | 'BOARD_LIMIT_EXCEEDED'
   | 'ZONE_NO_SPACE'
   | 'ZONE_GROUP_CONFLICT'
+  | 'REGION_LOCKED'
   | 'COPY_CONFLICT'
   | 'COPY_EDITS_PENDING'
   | 'MOVE_COMPACTION_BLOCKED'
@@ -187,6 +199,39 @@ export class BoardError extends Error {
   ) {
     super(message, options);
   }
+}
+
+function rejectLockedRegion(): never {
+  throw new BoardError('REGION_LOCKED', 'A locked region prevents this layout change');
+}
+
+function selectedCards(board: BoardState, { expectedRevision, nodeIds }: CardSelection) {
+  assertRevision(board, expectedRevision);
+  const byId = new Map(board.nodes.map((node) => [node.id, node]));
+  return nodeIds.map((id) => {
+    const card = byId.get(id);
+    if (!card) throw new BoardError('NOT_FOUND', 'A selected card no longer exists');
+    return card;
+  });
+}
+
+function assertUnlockedCards(board: BoardState, cards: readonly CanvasNode[]) {
+  const locked = lockedZoneIds(board);
+  if (cards.some(({ zoneId }) => zoneId !== null && locked.has(zoneId))) rejectLockedRegion();
+}
+
+function cardSetPatch(
+  board: BoardState,
+  ids: ReadonlySet<string>,
+  kind: CardSetPatch['kind'],
+): CardSetPatch {
+  return {
+    kind,
+    batchId: randomUUID(),
+    cards: board.nodes.flatMap((card, index) =>
+      ids.has(card.id) ? [{ id: card.id, index, digest: transferNodeDigest([card]) }] : [],
+    ),
+  };
 }
 
 type StoredAsset = { ref: AssetRef | AttachmentRef; bytes: Buffer };
@@ -241,6 +286,7 @@ function creationPosition(
 ): { position: Placement; stagedForZoneId?: string } {
   if (!zoneId) return { position: { x, y } };
   const zone = board.zones.find(({ id }) => id === zoneId);
+  if (lockedZoneIds(board).has(zoneId)) rejectLockedRegion();
   if (!zone) throw new BoardError('NOT_FOUND', 'Zone not found');
   const position = appendPositionInZone(zone, board.nodes, size);
   if (position) return { position: { ...position, zoneId } };
@@ -403,6 +449,7 @@ function prepareCopy(source: BoardState, target: BoardState, request: BoardCopyS
   const byId = new Map(source.nodes.map((node) => [node.id, node]));
   const zone = target.zones.find(({ id }) => id === request.targetZoneId) ?? null;
   if (request.targetZoneId && !zone) throw new BoardError('NOT_FOUND', 'Target zone not found');
+  if (zone && lockedZoneIds(target).has(zone.id)) rejectLockedRegion();
 
   const originals = request.nodeIds.map((id) => {
     const node = byId.get(id);
@@ -433,6 +480,8 @@ function prepareMoveSource(board: BoardState, request: BoardMoveSelection) {
   const removed = board.nodes.filter(({ id }) => selected.has(id));
   if (removed.length !== selected.size)
     throw new BoardError('MOVE_SOURCE_CHANGED', 'A source card no longer exists', board.revision);
+  const locked = lockedZoneIds(board);
+  if (removed.some(({ zoneId }) => zoneId !== null && locked.has(zoneId))) rejectLockedRegion();
   let nodes = board.nodes.filter(({ id }) => !selected.has(id));
   let compactedCards = 0;
   if (request.sourceLayout === 'compact') {
@@ -655,7 +704,7 @@ export class BoardStore {
     const { placements, zone } = prepareCopy(source.read(), board, request);
     return {
       targetRevision: board.revision,
-      targetZone: zone,
+      targetZone: zone ? zoneLayout(zone) : null,
       placements,
       pendingEdits: await this.pendingCopyEdits(source),
     };
@@ -905,6 +954,9 @@ export class BoardStore {
 
       const targetIds = new Set(mappings.map(({ targetNodeId }) => targetNodeId));
       const copies = destination.nodes.filter(({ id }) => targetIds.has(id));
+      const targetLocks = lockedZoneIds(destination);
+      if (copies.some(({ zoneId }) => zoneId !== null && targetLocks.has(zoneId)))
+        rejectLockedRegion();
       const baseline =
         copied.undoDigest ??
         (await target.legacyCopyDigest(destination, operationId, copied.revision, targetIds));
@@ -957,6 +1009,7 @@ export class BoardStore {
           const nodes = restoreMoveNodes(board, original);
           if (!nodes)
             throw new BoardError('UNDO_CONFLICT', 'A source position, zone or card has changed');
+          if (changesLockedLayout(board, { ...board, nodes })) rejectLockedRegion();
           const recreated: ManagedFileNode[] = [];
           try {
             for (const node of original.nodes) {
@@ -1138,6 +1191,12 @@ export class BoardStore {
         revision: board.revision + 1,
       } as const;
       const { patch } = entry;
+      if ('cards' in patch) {
+        const remove = (patch.kind === 'copy-cards') === (action === 'undo');
+        return remove
+          ? this.removeCardSet(board, patch, change)
+          : this.restoreCardSet(board, patch, change);
+      }
       if (patch.kind === 'markdown') {
         const current = board.nodes.find(({ id }) => id === patch.id);
         if (!current || current.kind !== 'markdown' || !isManagedFile(current))
@@ -1179,16 +1238,160 @@ export class BoardStore {
     );
   }
 
+  mutateSelection(request: SelectionMutation): Promise<MutationResult> {
+    return this.withRecovery(async (board) => {
+      const cards = selectedCards(board, request);
+      assertUnlockedCards(board, cards);
+      if (!this.history.available)
+        throw new BoardError('STORAGE_UNAVAILABLE', 'Operation history is unavailable');
+      if (request.action === 'delete') {
+        const patch = cardSetPatch(board, new Set(request.nodeIds), 'delete-cards');
+        return this.removeCardSet(board, patch, appendHistory(patch, 'ui', board.revision + 1));
+      }
+      if (request.action === 'copy') return this.copyCardSet(board, cards);
+      if (request.action === 'join' && request.zoneId && lockedZoneIds(board).has(request.zoneId))
+        rejectLockedRegion();
+      const result = applyArrangement(board, {
+        expectedRevision: board.revision,
+        zoneOps: [],
+        moves: selectionMoves(board, cards, request),
+      });
+      if ('code' in result) throw new BoardError(result.code, result.message);
+      if (result.candidate === board) return { revision: board.revision, changed: false };
+      return this.commit(
+        board,
+        result.candidate,
+        undefined,
+        appendHistory(layoutPatch(board, result.candidate), 'ui', board.revision + 1),
+      );
+    });
+  }
+
+  private async removeCardSet(board: BoardState, patch: CardSetPatch, history: HistoryChange) {
+    const byId = new Map(board.nodes.map((card) => [card.id, card]));
+    const records: TrashRecord[] = [];
+    const deletedAt = new Date().toISOString();
+    for (const { id, digest } of patch.cards) {
+      const node = byId.get(id);
+      if (!node || transferNodeDigest([node]) !== digest || (await this.recovery.reserved(id)))
+        throw new BoardError('UNDO_CONFLICT', 'A selected card has changed');
+      const hasManagedFile = isManagedFile(node) && (await this.managedFileExists(id, node.name));
+      if (isManagedFile(node) && hasManagedFile && !(await this.managedFilesCurrent([node])))
+        throw new BoardError('UNDO_CONFLICT', 'A selected file changed outside the canvas');
+      records.push({
+        node,
+        deletionId: patch.batchId,
+        deletedAt,
+        source: 'ui',
+        zoneTitle: board.zones.find(({ id: zoneId }) => zoneId === node.zoneId)?.title,
+        hasManagedFile,
+      });
+      byId.delete(id);
+    }
+    return this.commit(board, { ...board, nodes: [...byId.values()] }, undefined, history, {
+      kind: 'batch-delete',
+      records,
+    });
+  }
+
+  private async restoreCardSet(board: BoardState, patch: CardSetPatch, history: HistoryChange) {
+    if (board.nodes.length + patch.cards.length > MAX_NODES)
+      throw new BoardError('BOARD_LIMIT_EXCEEDED', 'The board does not have space for these cards');
+    const ids = new Set(board.nodes.map(({ id }) => id));
+    const zoneIds = new Set(board.zones.map(({ id }) => id));
+    const nodes = [...board.nodes];
+    const records: TrashRecord[] = [];
+    for (const { id, index, digest } of patch.cards) {
+      const record = await this.recovery.getTrash(id);
+      if (
+        !record ||
+        record.deletionId !== patch.batchId ||
+        ids.has(id) ||
+        transferNodeDigest([record.node]) !== digest ||
+        (record.node.zoneId !== null && !zoneIds.has(record.node.zoneId)) ||
+        !(await this.recovery.checkTrashFile(record))
+      )
+        throw new BoardError('UNDO_CONFLICT', 'A deleted card or its original zone has changed');
+      if (isManagedFile(record.node) && (await this.managedFileExists(id, record.node.name)))
+        throw new BoardError('TRASH_FILENAME_CONFLICT', 'The restored filename is already in use');
+      nodes.splice(index, 0, record.node);
+      records.push(record);
+    }
+    return this.commit(board, { ...board, nodes }, undefined, history, {
+      kind: 'batch-restore',
+      records,
+    });
+  }
+
+  private async copyCardSet(board: BoardState, cards: CanvasNode[]) {
+    if (board.nodes.length + cards.length > MAX_NODES)
+      throw new BoardError('BOARD_LIMIT_EXCEEDED', 'The board does not have space for the copies');
+    const delta = copyOffset(cards);
+    const files: Extract<RecoveryChange, { kind: 'batch-copy' }>['files'] = [];
+    const stagedPaths: string[] = [];
+    try {
+      const copies: CanvasNode[] = [];
+      for (const card of cards) {
+        const copy = {
+          ...card,
+          id: randomUUID(),
+          x: card.x + delta.x,
+          y: card.y + delta.y,
+          zoneId: null,
+        };
+        if (isManagedFile(card) || card.kind === 'markdown') {
+          if (copy.kind === 'link') throw new Error('Expected a file copy');
+          const name = safeFileName(this.fileName(card));
+          let source: Readable;
+          if (isManagedFile(card)) {
+            if (!(await this.managedFilesCurrent([card])))
+              throw new BoardError('UNDO_CONFLICT', 'A selected file changed outside the canvas');
+            source = createReadStream(await managedFilePath(this.root, card.id, card.name));
+          } else {
+            source = Readable.from(
+              await readMarkdownBytes(await legacyNotePath(this.root, card.contentId)),
+            );
+          }
+          const staged = await stageManagedFile(this.root, source, this.disk);
+          stagedPaths.push(staged);
+          if (isManagedFile(card) && !(await this.managedFilesCurrent([card])))
+            throw new BoardError('UNDO_CONFLICT', 'A selected file changed while copying');
+          const { stamp } = await fileStamp(staged);
+          copy.name = name;
+          copy.managed = { stamp };
+          if (copy.kind === 'markdown') copy.contentId = randomUUID();
+          else copy.asset = { ...copy.asset, id: randomUUID() };
+          files.push({ id: copy.id, name, staged: basename(staged), stamp });
+        }
+        copies.push(copy);
+      }
+      const candidate = { ...board, nodes: [...board.nodes, ...copies] };
+      const patch = cardSetPatch(candidate, new Set(copies.map(({ id }) => id)), 'copy-cards');
+      return await this.commit(
+        board,
+        candidate,
+        undefined,
+        appendHistory(patch, 'ui', board.revision + 1),
+        files.length ? { kind: 'batch-copy', files } : undefined,
+      );
+    } catch (error) {
+      if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN')) {
+        for (const path of stagedPaths) await unlink(path).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
   arrangeAtRevision(
     expectedRevision: number,
-    plan: (board: BoardState) => ReturnType<typeof applyArrangement>,
+    plan: (board: BoardState, locked: ReadonlySet<string>) => ReturnType<typeof applyArrangement>,
     source: HistorySource = 'ui',
   ): Promise<MutationResult> {
     return this.mutate(
       expectedRevision,
       (board) => {
         const view = visibleBoard(board);
-        const result = plan(view);
+        const result = plan(view, lockedZoneIds(board));
         if ('code' in result) throw new BoardError(result.code, result.message);
         return { candidate: mergeAgentLayout(board, view, result.candidate), fields: {} };
       },
@@ -1224,6 +1427,33 @@ export class BoardStore {
           },
           fields: {},
         };
+      },
+      layoutPatch,
+    );
+  }
+
+  updateRegionSettings({ expectedRevision, kind, id, settings }: RegionSettingsRequest) {
+    const normalized = Object.keys(settings).length ? settings : undefined;
+    return this.mutate(
+      expectedRevision,
+      (board) => {
+        function update<T extends { id: string; settings?: RegionSettings }>(items: T[]) {
+          const original = items.find((item) => item.id === id);
+          if (!original) throw new BoardError('NOT_FOUND', 'Region not found');
+          if (isDeepStrictEqual(original.settings, normalized)) return items;
+          const next = { ...original };
+          if (normalized) next.settings = normalized;
+          else delete next.settings;
+          return items.map((item) => (item === original ? next : item));
+        }
+        const groups = board.zoneGroups ?? [];
+        const zones = kind === 'zone' ? update(board.zones) : board.zones;
+        const zoneGroups = kind === 'group' ? update(groups) : groups;
+        const candidate =
+          zones === board.zones && zoneGroups === groups
+            ? board
+            : { ...board, zones, ...(board.zoneGroups && { zoneGroups }) };
+        return { candidate, fields: {} };
       },
       layoutPatch,
     );
@@ -2145,24 +2375,99 @@ export class BoardStore {
     )
       throw new BoardError('NOT_FOUND', 'Exportable canvas node not found');
     try {
-      if (node.kind === 'file' || node.kind === 'image')
-        return await exportFile(
-          this.root,
-          node.kind === 'file' ? node.name : imageFileName(node),
-          await this.readAssetBytes(
-            node.kind === 'image' ? (node.originalAsset ?? node.asset) : node.asset,
-          ),
-          this.disk,
-        );
-      const stem = markdownFileName(node).replace(/\.(?:md|markdown)$/i, '');
-      const filename = `${stem || 'Markdown 便签'}.md`;
-      const { markdown } = await this.readMarkdownVersion(node.contentId);
-      return await exportFile(this.root, filename, markdown, this.disk);
+      const { name, body } = await this.exportSource(node);
+      return await exportFile(
+        this.root,
+        name,
+        Buffer.isBuffer(body) || typeof body === 'string' ? body : await readFile(body.path),
+        this.disk,
+      );
     } catch (error) {
       throw new BoardError('STORAGE_UNAVAILABLE', 'Could not export canvas node', undefined, {
         cause: error,
       });
     }
+  }
+
+  private async exportSource(node: CanvasNode): Promise<ExportSource> {
+    if (node.kind === 'link')
+      return {
+        name: `${node.title || '网页链接'}.url`,
+        body: `[InternetShortcut]\r\nURL=${new URL(node.url).href}\r\n`,
+      };
+    if (isManagedFile(node))
+      return {
+        name: node.name,
+        body: { path: await managedFilePath(this.root, node.id, node.name) },
+      };
+    if (node.kind === 'file' || node.kind === 'image')
+      return {
+        name: node.kind === 'file' ? node.name : imageFileName(node),
+        body: await this.readAssetBytes(
+          node.kind === 'image' ? (node.originalAsset ?? node.asset) : node.asset,
+        ),
+      };
+    const stem = markdownFileName(node).replace(/\.(?:md|markdown)$/i, '');
+    return {
+      name: `${stem || 'Markdown 便签'}.md`,
+      body: (await this.readMarkdownVersion(node.contentId)).markdown,
+    };
+  }
+
+  exportCardSelection(request: CardSelection) {
+    return this.withRecovery((board) => {
+      const cards = selectedCards(board, request);
+      const source = this.exportSource.bind(this);
+      async function* sources() {
+        for (const card of cards) {
+          const file = await source(card);
+          if (typeof file.body === 'object' && !Buffer.isBuffer(file.body)) {
+            const path = file.body.path;
+            const before = await fileStamp(path);
+            yield file;
+            if ((await fileStamp(path)).stamp !== before.stamp)
+              throw new BoardError('UNDO_CONFLICT', 'A selected file changed while exporting');
+          } else yield file;
+        }
+      }
+      return exportSelection(this.root, sources(), this.disk);
+    });
+  }
+
+  openCardSelection(request: CardSelection) {
+    return this.withRecovery(async (board) => {
+      const cards = selectedCards(board, request);
+      const targets: {
+        id: string;
+        target?: string;
+        format?: ReturnType<typeof externalAttachmentFormat>;
+      }[] = [];
+      for (const card of cards) {
+        if (card.kind === 'link') {
+          targets.push({ id: card.id, target: parseCardUrl(card.url) });
+          continue;
+        }
+        const format = card.name ? externalAttachmentFormat(card.name) : undefined;
+        const extension = extname(card.name ?? '').toLowerCase();
+        if (
+          (!format && card.kind === 'file') ||
+          (extension && card.kind === 'markdown' && !['.md', '.markdown'].includes(extension)) ||
+          (extension &&
+            card.kind === 'image' &&
+            !['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'].includes(extension))
+        ) {
+          targets.push({ id: card.id });
+          continue;
+        }
+        const target = await (
+          isManagedFile(card)
+            ? managedFilePath(this.root, card.id, card.name)
+            : this.exportNode(card.id).then(({ path }) => path)
+        ).catch(() => undefined);
+        targets.push({ id: card.id, target, format });
+      }
+      return targets;
+    });
   }
 
   createExternalAttachmentCopy(id: string, request: ExternalAttachmentRequest) {
@@ -2565,10 +2870,15 @@ export class BoardStore {
     recoveryChange?: RecoveryChange,
   ): Promise<MutationResult> {
     assertAgentActive();
+    if (changesLockedLayout(board, candidate)) rejectLockedRegion();
     if (board.revision === Number.MAX_SAFE_INTEGER) {
       throw new BoardError('BOARD_LIMIT_EXCEEDED', 'Board revision limit has been reached');
     }
-    if (candidate.nodes.length > board.nodes.length && recoveryChange?.kind !== 'restore') {
+    if (
+      candidate.nodes.length > board.nodes.length &&
+      recoveryChange?.kind !== 'restore' &&
+      recoveryChange?.kind !== 'batch-restore'
+    ) {
       const currentIds = new Set(board.nodes.map(({ id }) => id));
       for (const { id } of candidate.nodes) {
         if (!currentIds.has(id) && (await this.recovery.reserved(id)))
@@ -2579,7 +2889,9 @@ export class BoardStore {
     const copying = candidate.copyReceipts !== board.copyReceipts;
     const finishingMove = candidate.moveReceipts !== board.moveReceipts;
     const undoing = candidate.undoReceipts !== board.undoReceipts;
-    if (schemaVersion === 10 || candidate.zones.some(({ color }) => color !== undefined))
+    const activity = regionActivity(board, candidate, new Date().toISOString());
+    if (schemaVersion === 11 || activity) schemaVersion = 11;
+    else if (schemaVersion === 10 || candidate.zones.some(({ color }) => color !== undefined))
       schemaVersion = 10;
     else if (candidate.nodes.some(isManagedFile)) schemaVersion = 9;
     else if (copying || undoing || (finishingMove && candidate.moveReceipts?.at(-1)?.undoDigest))
@@ -2598,6 +2910,8 @@ export class BoardStore {
     )
       schemaVersion = 2;
     const next = { ...candidate, schemaVersion, revision: board.revision + 1 } satisfies BoardState;
+    if (activity) next.regionActivity = activity;
+    else delete next.regionActivity;
     if (copying || finishingMove || undoing || recoveryChange?.kind === 'restore')
       BoardState.parse(next);
     const nextText = serialize(next);

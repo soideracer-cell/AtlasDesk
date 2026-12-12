@@ -68,10 +68,19 @@ function place(zone: Zone, card: CanvasNode, otherCards: CanvasNode[]) {
 export function planAgentArrangement(
   board: BoardState,
   args: AgentArrange,
+  locked: ReadonlySet<string>,
 ): ReturnType<typeof applyArrangement> {
   const { expectedRevision, zoneOps, moves, zoneId: gridZone } = args;
   const placements = moves.filter((move) => 'placeInZone' in move);
   const explicit = moves.filter((move) => 'x' in move);
+  if (
+    board.zones.some(
+      ({ id }) =>
+        locked.has(id) &&
+        (id === gridZone || placements.some(({ placeInZone }) => placeInZone === id)),
+    )
+  )
+    throw new BoardError('REGION_LOCKED', 'A locked region prevents this layout change');
   if (!placements.length && gridZone === undefined)
     return applyArrangement(board, { expectedRevision, zoneOps, moves: explicit });
 

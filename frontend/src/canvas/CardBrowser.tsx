@@ -1,0 +1,218 @@
+import type { BoardSummary, CanvasNode } from '@atlasdesk/shared';
+import {
+  allCards,
+  nodeLabel,
+  nodeLabels,
+  scopes,
+  type BrowserState,
+  type Filter,
+  type Order,
+} from './card-browser.js';
+
+export interface Navigation {
+  boards: readonly BoardSummary[];
+  selectBoard: (id: string) => void;
+  openTrash: () => void;
+}
+interface Controls {
+  browser: BrowserState;
+  change: (filter: Filter) => void;
+  busy: boolean;
+}
+
+export function ViewBar({ browser: b, change, busy }: Controls) {
+  return (
+    <fieldset className="view-bar" disabled={busy} aria-label="卡片视图">
+      {(['canvas', 'list', 'grid'] as const).map((key, i) => (
+        <button
+          type="button"
+          key={key}
+          aria-pressed={b.view === key}
+          onClick={() => b.setView(key)}
+        >
+          {['画布', '列表', '网格'][i]}
+        </button>
+      ))}
+      <select
+        aria-label="卡片排序"
+        value={b.order}
+        onChange={(e) => b.setOrder(e.target.value as Order)}
+      >
+        <option value="position">画布位置</option>
+        <option value="title">标题顺序</option>
+        <option value="type">类型顺序</option>
+        <option value="recent">最近定位优先</option>
+      </select>
+      <span aria-live="polite">{b.cards.length} 项</span>
+      {b.filtered && (
+        <button type="button" aria-label="清除筛选" onClick={() => change(allCards)}>
+          {[
+            scopes[b.filter.scope] ?? b.zones.get(b.filter.scope) ?? '分区已移除',
+            nodeLabels[b.filter.kind as CanvasNode['kind']],
+            b.filter.query,
+          ]
+            .filter(Boolean)
+            .join(' · ')}{' '}
+          ×
+        </button>
+      )}
+    </fieldset>
+  );
+}
+
+export function Sidebar({
+  browser: b,
+  change,
+  busy,
+  navigation,
+  boardId,
+  children,
+}: Controls & { navigation: Navigation; boardId: string; children: React.ReactNode }) {
+  const f = b.filter;
+  return (
+    <aside className="card-sidebar" aria-label="画布导航">
+      <fieldset disabled={busy}>
+        <select
+          aria-label="切换画布"
+          value={boardId}
+          onChange={(e) => navigation.selectBoard(e.target.value)}
+        >
+          {navigation.boards.map((board) => (
+            <option key={board.id} value={board.id}>
+              {board.title}
+            </option>
+          ))}
+        </select>
+        <div className="card-scopes">
+          {Object.entries(scopes).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={f.scope === key}
+              onClick={() => change({ ...f, scope: key })}
+            >
+              {label}
+            </button>
+          ))}
+          <button type="button" onClick={navigation.openTrash}>
+            回收站
+          </button>
+        </div>
+        <select
+          aria-label="按分区筛选"
+          value={b.zones.has(f.scope) ? f.scope : ''}
+          onChange={(e) => change({ ...f, scope: e.target.value || 'all' })}
+        >
+          <option value="">全部分区</option>
+          {Array.from(b.zones, ([id, title]) => (
+            <option key={id} value={id}>
+              {title}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="按类型筛选"
+          value={f.kind}
+          onChange={(e) => change({ ...f, kind: e.target.value })}
+        >
+          <option value="">全部类型</option>
+          {Object.entries(nodeLabels).map(([kind, label]) => (
+            <option key={kind} value={kind}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <input
+          type="search"
+          aria-label="筛选卡片"
+          placeholder="筛选标题或网址"
+          value={f.query}
+          onChange={(e) => change({ ...f, query: e.target.value })}
+        />
+      </fieldset>
+      {children}
+    </aside>
+  );
+}
+
+export function CardResults({
+  browser: b,
+  selected,
+  select,
+  locate,
+  busy,
+}: {
+  browser: BrowserState;
+  selected: ReadonlySet<string>;
+  select: (id: string, toggle: boolean, range: boolean) => void;
+  locate: (node: CanvasNode) => void;
+  busy: boolean;
+}) {
+  const compact = b.view === 'canvas';
+  return (
+    <div className="card-results" data-view={b.view} role="group" aria-label="卡片结果">
+      {!b.cards.length && <p>没有匹配的卡片</p>}
+      {b.cards.map((node) => {
+        const label = nodeLabel(node);
+        const starred = b.favorites.has(node.id);
+        return (
+          <div
+            key={node.id}
+            className="card-result"
+            data-result-id={node.id}
+            data-selected={selected.has(node.id)}
+          >
+            <button
+              type="button"
+              className="result-title"
+              title={label}
+              disabled={busy}
+              aria-pressed={selected.has(node.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  locate(node);
+                }
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  const row = e.currentTarget.parentElement;
+                  const sibling =
+                    e.key === 'ArrowDown' ? row?.nextElementSibling : row?.previousElementSibling;
+                  sibling?.querySelector('button')?.focus();
+                }
+              }}
+              onClick={(e) => {
+                if (compact && !e.ctrlKey && !e.metaKey && !e.shiftKey) locate(node);
+                else select(node.id, e.ctrlKey || e.metaKey, e.shiftKey);
+              }}
+            >
+              <strong>{label}</strong>
+              <small>
+                {nodeLabels[node.kind]} · {node.zoneId ? b.zones.get(node.zoneId) : '未整理'}
+              </small>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={'收藏 ' + label}
+              aria-pressed={starred}
+              onClick={() => b.star(node.id)}
+            >
+              {starred ? '★' : '☆'}
+            </button>
+            {!compact && (
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={'定位 ' + label}
+                onClick={() => locate(node)}
+              >
+                定位
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

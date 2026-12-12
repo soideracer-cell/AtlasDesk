@@ -130,6 +130,31 @@ it('keeps the source on destination write failure and resumes the same copy afte
     const exported = await target.exportNode(copiedFile.mappings[0]!.targetNodeId);
     expect(await readFile(exported.path)).toEqual(savedBytes);
     expect(await readFile(working.path, 'utf8')).toBe('private work in progress');
+
+    const zone = { id: randomUUID(), title: '资料区', x: 3000, y: 0, width: 800, height: 700 };
+    const added = await target.arrange({
+      expectedRevision: target.read().revision,
+      zoneOps: [{ op: 'upsert', zone }],
+      moves: [],
+    });
+    const settings = { collapsed: true, description: '分区说明' };
+    const configured = await target.updateRegionSettings({
+      expectedRevision: added.revision,
+      kind: 'zone',
+      id: zone.id,
+      settings,
+    });
+    const intoZone = { ...editing, targetZoneId: zone.id };
+    expect((await target.previewCopy(source, intoZone)).targetZone).toEqual(zone);
+    await target.updateRegionSettings({
+      expectedRevision: configured.revision,
+      kind: 'zone',
+      id: zone.id,
+      settings: { ...settings, locked: true },
+    });
+    await expect(target.previewCopy(source, intoZone)).rejects.toMatchObject({
+      code: 'REGION_LOCKED',
+    });
   } finally {
     await library?.close();
     await source?.close();

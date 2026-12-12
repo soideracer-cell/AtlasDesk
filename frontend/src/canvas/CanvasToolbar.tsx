@@ -6,6 +6,8 @@ export function CanvasToolbar({
   children,
   disabled,
   drawingZone,
+  selecting,
+  toggleSelection,
   snap,
   addFiles,
   addLink,
@@ -19,6 +21,8 @@ export function CanvasToolbar({
   children: ReactNode;
   disabled: boolean;
   drawingZone: boolean;
+  selecting: boolean;
+  toggleSelection: () => void;
   snap: boolean;
   addFiles: (files: File[]) => void;
   addLink: (url: string, title?: string) => void;
@@ -52,6 +56,9 @@ export function CanvasToolbar({
   return (
     <div className="workspace-toolbar" role="group" aria-label="画布工具栏">
       {children}
+      <button type="button" aria-pressed={selecting} onClick={toggleSelection} disabled={disabled}>
+        框选
+      </button>
       <div className="workspace-action" ref={importOpen ? anchor : undefined}>
         <button
           type="button"
@@ -168,6 +175,7 @@ export function CanvasToolbar({
             <button
               type="button"
               aria-pressed={snap}
+              title="邻卡边缘和中心优先于网格，拖动时按住 Alt 可暂停吸附"
               onClick={() => {
                 toggleSnap();
                 setMenu(null);

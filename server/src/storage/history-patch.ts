@@ -58,6 +58,14 @@ export const HistoryPatch = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('link-title'), ...pair(Title) }),
   z.strictObject({ kind: z.literal('markdown'), ...pair(Note) }),
   z.strictObject({ kind: z.literal('file-name'), ...pair(FileLabel) }),
+  z.strictObject({
+    kind: z.enum(['copy-cards', 'delete-cards']),
+    batchId: Id,
+    cards: z
+      .array(z.strictObject({ id: Id, index: z.int().nonnegative(), digest: Fingerprint }))
+      .min(1)
+      .max(MAX_NODES),
+  }),
 ]);
 export type HistoryPatch = z.infer<typeof HistoryPatch>;
 export type MarkdownHistory = Extract<HistoryPatch, { kind: 'markdown' }>;
@@ -105,6 +113,8 @@ export function layoutPatch(before: BoardState, after: BoardState): HistoryPatch
 
 const fingerprint = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+export type CardSetPatch = Extract<HistoryPatch, { kind: 'copy-cards' | 'delete-cards' }>;
 
 function overlaps(a: Rect, b: Rect) {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
@@ -215,10 +225,7 @@ export function restorePatch(
   const applied = applyArrangement(board, {
     expectedRevision: board.revision,
     zoneOps,
-    moves: patch.nodes.map((change) => {
-      const { x, y, zoneId } = change[to];
-      return { nodeId: change.id, x, y, zoneId };
-    }),
+    moves: patch.nodes.map((change) => ({ nodeId: change.id, ...change[to] })),
   });
   if ('code' in applied) return undefined;
   const candidate = {

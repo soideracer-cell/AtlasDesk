@@ -11,7 +11,7 @@ export type HistoryAction = z.infer<typeof HistoryAction>;
 export const OperationHistoryItem = z.strictObject({
   id: Id,
   source: HistorySource,
-  kind: z.enum(['layout', 'link-title', 'markdown', 'file-name']),
+  kind: z.enum(['layout', 'link-title', 'markdown', 'file-name', 'copy-cards', 'delete-cards']),
   createdAt: z.iso.datetime(),
   revision: Revision,
   lastRevision: Revision,

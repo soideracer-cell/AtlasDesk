@@ -11,6 +11,7 @@ export const BOARDS_PATH = '/api/v1/boards';
 export const BOARD_HEADER = 'x-atlasdesk-board';
 export const ARRANGE_PATH = '/api/v1/board/layout';
 export const ZONE_GROUPS_PATH = '/api/v1/board/zone-groups';
+export const REGION_SETTINGS_PATH = '/api/v1/board/region-settings';
 export const RETRY_ICONS_PATH = '/api/v1/board/retry-icons';
 export const AGENT_SETUP_PATH = '/api/v1/agent-setup';
 export const AGENT_DIAGNOSTICS_PATH = '/api/v1/agent-diagnostics';
@@ -67,6 +68,7 @@ export type HealthResponse = z.infer<typeof HealthResponse>;
 
 export * from './board.js';
 export * from './board-copy.js';
+export * from './board-selection.js';
 export * from './operation-history.js';
 export * from './recovery.js';
 export * from './agent-access.js';

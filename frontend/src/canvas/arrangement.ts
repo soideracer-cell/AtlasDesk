@@ -15,6 +15,7 @@ export type DragIntent =
   | { kind: 'node'; id: string; position: Point }
   | { kind: 'zone'; id: string; delta: Point }
   | { kind: 'zone-group'; id: string; zoneIds: readonly string[]; delta: Point }
+  | { kind: 'selection'; id: string; nodeIds: string[]; delta: Point }
   | { kind: 'resize-zone'; id: string; edge: ZoneEdge; delta: Point; snap: boolean };
 type ZoneTranslation = Extract<DragIntent, { kind: 'zone' | 'zone-group' }>;
 
@@ -102,8 +103,9 @@ export function plus(point: Point, delta: Point): Point {
 
 export function arrangementFor(
   board: BoardState,
-  intent: DragIntent,
+  intent: Exclude<DragIntent, { kind: 'selection' }>,
   expectedRevision: number,
+  dropZones: readonly Zone[] = board.zones,
 ): BatchArrangeRequest | undefined {
   if (intent.kind === 'zone' || intent.kind === 'zone-group') {
     const group = translateZones(board, intent);
@@ -135,7 +137,7 @@ export function arrangementFor(
       {
         nodeId: node.id,
         ...intent.position,
-        zoneId: findDropZone(board.zones, node, intent.position),
+        zoneId: findDropZone(dropZones, node, intent.position),
       },
     ],
   };

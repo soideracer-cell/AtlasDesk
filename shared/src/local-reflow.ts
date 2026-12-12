@@ -1,4 +1,5 @@
 import {
+  lockedZoneIds,
   MAX_BOX_SIZE,
   type BatchArrangeRequest,
   type BoardState,
@@ -54,6 +55,8 @@ export function planLocalReflow(board: BoardState, zoneId: string, cardId: strin
   const original = board.zones.find((zone) => zone.id === zoneId);
   const card = board.nodes.find((node) => node.id === cardId);
   if (!original || !card || card.zoneId !== null) return { kind: 'missing' };
+  const locked = lockedZoneIds(board);
+  if (locked.has(zoneId)) return { kind: 'blocked', blocker: original.title };
 
   const existing = board.nodes.filter((node) => node.id !== cardId);
   const loose = existing.filter((node) => node.zoneId === null);
@@ -96,7 +99,7 @@ export function planLocalReflow(board: BoardState, zoneId: string, cardId: strin
       continue;
     }
     const earlier = hitting.find((leader) => zone.y < leader.zone.y);
-    if (earlier) return { kind: 'blocked', blocker: zone.title };
+    if (earlier || locked.has(zone.id)) return { kind: 'blocked', blocker: zone.title };
 
     let y = Math.max(...hitting.map((leader) => bottom(leader.after) + clearance));
     const previous = changed.at(-1);

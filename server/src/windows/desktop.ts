@@ -63,6 +63,21 @@ export async function openWindowsDocument(path: string) {
     );
 }
 
+export async function openSystemTarget(target: string) {
+  const options = { windowsHide: true, timeout: 8000 };
+  if (process.platform !== 'win32') {
+    await run(process.platform === 'darwin' ? 'open' : 'xdg-open', [target], options);
+  } else if (/^https?:\/\//i.test(target)) {
+    await run(
+      powershell,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', openDocumentScript],
+      { ...options, env: { ...process.env, ATLASDESK_OPEN_COPY: target } },
+    );
+  } else {
+    await openWindowsDocument(target);
+  }
+}
+
 export async function revealWindowsFile(path: string) {
   if (process.platform !== 'win32') throw new Error('File Explorer is unavailable');
   const options = { windowsHide: true, timeout: 5000 };

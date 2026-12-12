@@ -19,7 +19,15 @@ const HttpUrl = z.url({ protocol: /^https?$/ }).max(2048);
 const Box = z.strictObject({ x: Axis, y: Axis, width: Size, height: Size });
 const NodeBase = Box.extend({ id: Id, zoneId: Id.nullable() });
 
-export const Zone = Box.extend({
+export const RegionSettings = z.strictObject({
+  collapsed: z.boolean().optional(),
+  locked: z.boolean().optional(),
+  icon: z.string().trim().min(1).max(16).optional(),
+  description: z.string().trim().min(1).max(500).optional(),
+});
+export type RegionSettings = z.infer<typeof RegionSettings>;
+
+export const ZoneLayout = Box.extend({
   id: Id,
   title: z.string().trim().min(1).max(80),
   color: z
@@ -27,7 +35,14 @@ export const Zone = Box.extend({
     .regex(/^#[0-9a-f]{6}$/i)
     .optional(),
 });
+export const Zone = ZoneLayout.extend({ settings: RegionSettings.optional() });
 export type Zone = z.infer<typeof Zone>;
+
+export function zoneLayout(zone: Zone): z.infer<typeof ZoneLayout> {
+  const result = { ...zone };
+  delete result.settings;
+  return result;
+}
 export const ZoneGroup = z.strictObject({
   id: Id,
   title: Zone.shape.title,
@@ -36,14 +51,27 @@ export const ZoneGroup = z.strictObject({
     .min(2)
     .max(MAX_ZONES)
     .refine((ids) => new Set(ids).size === ids.length, 'Duplicate group member'),
+  settings: RegionSettings.optional(),
 });
 export type ZoneGroup = z.infer<typeof ZoneGroup>;
 
 export const ZoneGroupRequest = z.discriminatedUnion('op', [
-  z.strictObject({ op: z.literal('create'), expectedRevision: Revision, group: ZoneGroup }),
+  z.strictObject({
+    op: z.literal('create'),
+    expectedRevision: Revision,
+    group: ZoneGroup.omit({ settings: true }),
+  }),
   z.strictObject({ op: z.literal('delete'), expectedRevision: Revision, groupId: Id }),
 ]);
 export type ZoneGroupRequest = z.infer<typeof ZoneGroupRequest>;
+
+export const RegionSettingsRequest = z.strictObject({
+  expectedRevision: Revision,
+  kind: z.enum(['zone', 'group']),
+  id: Id,
+  settings: RegionSettings,
+});
+export type RegionSettingsRequest = z.infer<typeof RegionSettingsRequest>;
 // eslint-disable-next-line no-control-regex -- File labels cannot contain filesystem separators or control characters.
 const validFileLabel = /^[^\\/:*?"<>|\u0000-\u001f]+$/;
 export const FileName = z.string().min(1).max(255).regex(validFileLabel);
@@ -161,6 +189,7 @@ export const BoardSchemaVersion = z.union([
   z.literal(8),
   z.literal(9),
   z.literal(10),
+  z.literal(11),
 ]);
 const OperationReceipt = z.strictObject({ operationId: Id, revision: Revision });
 const TransferDigest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -171,6 +200,12 @@ export const BoardState = z
     revision: Revision,
     nodes: z.array(CanvasNode).max(MAX_NODES),
     zones: z.array(Zone).max(MAX_ZONES),
+    regionActivity: z
+      .strictObject({
+        zones: z.record(Id, z.iso.datetime()),
+        groups: z.record(Id, z.iso.datetime()),
+      })
+      .optional(),
     copyReceipts: z
       .array(OperationReceipt.extend({ undoDigest: TransferDigest.optional() }))
       .min(1)
@@ -199,6 +234,18 @@ export const BoardState = z
       .optional(),
   })
   .superRefine((board, ctx) => {
+    if (
+      board.schemaVersion < 11 &&
+      (board.regionActivity ||
+        board.zones.some(({ settings }) => settings) ||
+        board.zoneGroups?.some(({ settings }) => settings))
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['schemaVersion'],
+        message: 'Region settings and activity require schema version 11',
+      });
+    }
     for (const [key, schemaVersion] of [
       ['copyReceipts', 6],
       ['moveReceipts', 7],
@@ -356,7 +403,7 @@ export const NodeMove = z.strictObject({
 export type NodeMove = z.infer<typeof NodeMove>;
 
 const ZoneOp = z.discriminatedUnion('op', [
-  z.strictObject({ op: z.literal('upsert'), zone: Zone }),
+  z.strictObject({ op: z.literal('upsert'), zone: ZoneLayout }),
   z.strictObject({ op: z.literal('delete'), zoneId: Id }),
 ]);
 
@@ -401,6 +448,56 @@ export const BoardSnapshot = z.strictObject({
 });
 export type BoardSnapshot = z.infer<typeof BoardSnapshot>;
 
+export function lockedZoneIds(board: BoardState): Set<string> {
+  const ids = new Set(board.zones.filter(({ settings }) => settings?.locked).map(({ id }) => id));
+  for (const group of board.zoneGroups ?? []) {
+    if (group.settings?.locked) for (const id of group.zoneIds) ids.add(id);
+  }
+  return ids;
+}
+
+function sameBounds(previous: BoxBounds, next: BoxBounds | undefined) {
+  return (
+    previous.x === next?.x &&
+    previous.y === next?.y &&
+    previous.width === next?.width &&
+    previous.height === next?.height
+  );
+}
+
+type BoxBounds = z.infer<typeof Box>;
+
+export function changesLockedLayout(before: BoardState, after: BoardState): boolean {
+  const locked = lockedZoneIds(before);
+  if (!locked.size) return false;
+  const nextZones = new Map(after.zones.map((zone) => [zone.id, zone]));
+  if (before.zones.some((zone) => locked.has(zone.id) && !sameBounds(zone, nextZones.get(zone.id))))
+    return true;
+  const nextGroups = new Map(after.zoneGroups?.map((group) => [group.id, group]));
+  if (
+    before.zoneGroups?.some(({ id, settings, zoneIds }) => {
+      if (!settings?.locked) return false;
+      const next = nextGroups.get(id);
+      return (
+        next?.zoneIds.length !== zoneIds.length ||
+        zoneIds.some((zone) => !next.zoneIds.includes(zone))
+      );
+    })
+  )
+    return true;
+  const members = (state: BoardState) =>
+    state.nodes.filter(({ zoneId }) => zoneId !== null && locked.has(zoneId));
+  const nextNodes = new Map(members(after).map((node) => [node.id, node]));
+  const original = members(before);
+  return (
+    original.length !== nextNodes.size ||
+    original.some((node) => {
+      const next = nextNodes.get(node.id);
+      return node.zoneId !== next?.zoneId || !sameBounds(node, next);
+    })
+  );
+}
+
 type Arrangement =
   | { candidate: BoardState }
   | { code: 'VALIDATION_ERROR' | 'BOARD_LIMIT_EXCEEDED' | 'ZONE_GROUP_CONFLICT'; message: string };
@@ -416,7 +513,10 @@ function sameZone(previous: Zone | undefined, next: Zone) {
   );
 }
 
-export function applyArrangement(board: BoardState, batch: BatchArrangeRequest): Arrangement {
+type LayoutMove = NodeMove & Partial<Pick<CanvasNode, 'width' | 'height'>>;
+type LayoutBatch = Omit<BatchArrangeRequest, 'moves'> & { moves: LayoutMove[] };
+
+export function applyArrangement(board: BoardState, batch: LayoutBatch): Arrangement {
   const originalZones = new Map(board.zones.map((zone) => [zone.id, zone]));
   const zones = new Map(originalZones);
   let changed = false;
@@ -426,7 +526,9 @@ export function applyArrangement(board: BoardState, batch: BatchArrangeRequest):
         return { code: 'VALIDATION_ERROR', message: 'Zone to delete does not exist' };
       changed = true;
     } else if (!sameZone(zones.get(operation.zone.id), operation.zone)) {
-      zones.set(operation.zone.id, operation.zone);
+      const { id } = operation.zone;
+      const settings = originalZones.get(id)?.settings;
+      zones.set(id, { ...zoneLayout(operation.zone), ...(settings && { settings }) });
       changed = true;
     }
   }
@@ -439,9 +541,11 @@ export function applyArrangement(board: BoardState, batch: BatchArrangeRequest):
     if (!move) return node;
     pending.delete(node.id);
     const zoneId = move.zoneId === undefined ? node.zoneId : move.zoneId;
-    if (node.x === move.x && node.y === move.y && node.zoneId === zoneId) return node;
+    const width = move.width ?? node.width;
+    const height = move.height ?? node.height;
+    if (sameBounds(node, { ...move, width, height }) && node.zoneId === zoneId) return node;
     changed = true;
-    return { ...node, x: move.x, y: move.y, zoneId };
+    return { ...node, x: move.x, y: move.y, zoneId, width, height };
   });
   if (pending.size > 0)
     return { code: 'VALIDATION_ERROR', message: 'Move references an unknown node' };

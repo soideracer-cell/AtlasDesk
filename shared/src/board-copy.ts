@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Axis, Id, Revision, Zone } from './board.js';
+import { Axis, Id, Revision, ZoneLayout } from './board.js';
 
 export const BOARD_COPY_PATH = '/api/v1/board/copy';
 export const BOARD_MOVE_PATH = '/api/v1/board/move';
@@ -29,12 +29,12 @@ const CopyPlacement = z.strictObject({
   sourceNodeId: Id,
   x: Axis,
   y: Axis,
-  width: Zone.shape.width,
-  height: Zone.shape.height,
+  width: ZoneLayout.shape.width,
+  height: ZoneLayout.shape.height,
 });
 export const BoardCopyPreview = z.strictObject({
   targetRevision: Revision,
-  targetZone: Zone.nullable(),
+  targetZone: ZoneLayout.nullable(),
   placements: z.array(CopyPlacement),
   pendingEdits: z.boolean(),
 });

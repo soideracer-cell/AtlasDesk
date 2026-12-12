@@ -16,6 +16,8 @@ import {
   ARRANGE_PATH,
   ZONE_GROUPS_PATH,
   ZoneGroupRequest,
+  REGION_SETTINGS_PATH,
+  RegionSettingsRequest,
   RETRY_ICONS_PATH,
   ASSETS_PATH,
   AssetParams,
@@ -54,6 +56,9 @@ import {
   NODES_PATH,
   CreateMarkdownRequest,
   BatchArrangeRequest,
+  CardSelection,
+  SelectionMutation,
+  SELECTION_PATH,
   Id,
   NodeParams,
   RefreshLinkRequest,
@@ -77,7 +82,7 @@ import { summarizeMarkdownCard } from '../media/markdown-summary.js';
 import type { BoardLibrary } from '../storage/board-library.js';
 import type { AgentRegistry } from '../mcp/agent-registry.js';
 import { readFileUpload } from './file-upload.js';
-import { openWindowsDocument } from '../windows/desktop.js';
+import { openSystemTarget, openWindowsDocument } from '../windows/desktop.js';
 
 function nodeId(params: unknown) {
   const parsed = NodeParams.safeParse(params);
@@ -457,6 +462,39 @@ export function boardRoutes(
     return reply.send(await (await selectBoard(request)).store.arrange(batch.data));
   });
 
+  app.post(SELECTION_PATH, { onRequest: requireToken }, async (request) => {
+    const input = SelectionMutation.safeParse(request.body);
+    if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid selection operation');
+    return (await selectBoard(request)).store.mutateSelection(input.data);
+  });
+
+  app.post(`${SELECTION_PATH}/export`, { onRequest: requireToken }, async (request) => {
+    const input = CardSelection.safeParse(request.body);
+    if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid selection');
+    return (await selectBoard(request)).store.exportCardSelection(input.data);
+  });
+
+  app.post(`${SELECTION_PATH}/open`, { onRequest: requireToken }, async (request) => {
+    const input = CardSelection.safeParse(request.body);
+    if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid selection');
+    const targets = await (await selectBoard(request)).store.openCardSelection(input.data);
+    const failed: string[] = [];
+    for (const { id, target, format } of targets) {
+      if (!target) {
+        failed.push(id);
+        continue;
+      }
+      try {
+        await (format && openAttachment
+          ? openAttachment(target, format)
+          : openSystemTarget(target));
+      } catch {
+        failed.push(id);
+      }
+    }
+    return { opened: targets.length - failed.length, failed };
+  });
+
   app.get(OPERATION_HISTORY_PATH, { onRequest: requireToken }, async (request) => {
     const { store } = await selectBoard(request);
     return { revision: store.read().revision, items: store.operationHistory() };
@@ -484,6 +522,12 @@ export function boardRoutes(
     const change = ZoneGroupRequest.safeParse(request.body);
     if (!change.success) throw new BoardError('VALIDATION_ERROR', 'Invalid zone group change');
     return (await selectBoard(request)).store.updateZoneGroups(change.data);
+  });
+
+  app.post(REGION_SETTINGS_PATH, { onRequest: requireToken, bodyLimit: 4096 }, async (request) => {
+    const change = RegionSettingsRequest.safeParse(request.body);
+    if (!change.success) throw new BoardError('VALIDATION_ERROR', 'Invalid region settings');
+    return (await selectBoard(request)).store.updateRegionSettings(change.data);
   });
 
   app.post(RETRY_ICONS_PATH, { onRequest: requireToken }, async (request, reply) => {

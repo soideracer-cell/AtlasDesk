@@ -63,7 +63,11 @@ export async function migrateLegacyNotes(root: string, board: BoardState, disk: 
   if (!backup) {
     await atomicWrite(join(root, originalManifest), JSON.stringify(board), disk);
   }
-  return BoardState.parse({ ...board, schemaVersion: board.schemaVersion === 10 ? 10 : 9, nodes });
+  return BoardState.parse({
+    ...board,
+    schemaVersion: board.schemaVersion < 9 ? 9 : board.schemaVersion,
+    nodes,
+  });
 }
 
 export async function archiveLegacyNotes(root: string, disk: DiskOperations) {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, link, mkdir, mkdtemp, open, rm, unlink } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { type DiskOperations, writeImmutableFile } from './atomic-write.js';
 import { checkedDirectory, hasCode } from './paths.js';
@@ -69,5 +70,48 @@ export async function exportFile(
     throw new Error('No available export filename');
   } finally {
     await unlink(staged).catch(() => undefined);
+  }
+}
+
+export type ExportSource = { name: string; body: string | Buffer | { path: string } };
+
+export async function exportSelection(
+  root: string,
+  sources: AsyncIterable<ExportSource>,
+  disk: DiskOperations,
+) {
+  await mkdir(join(root, 'exports'), { mode: 0o700, recursive: true });
+  const directory = await checkedDirectory(root, 'exports');
+  await mkdir(join(root, 'incoming'), { mode: 0o700, recursive: true });
+  const incoming = await checkedDirectory(root, 'incoming');
+  const staged = await mkdtemp(join(incoming, 'selection-'));
+  const name = `选区-${randomUUID()}`;
+  const names = new Set<string>();
+  try {
+    for await (const file of sources) {
+      const { stem, ext } = safeFileNameParts(file.name);
+      let label = `${stem}${ext}`;
+      for (let suffix = 2; names.has(label.toLowerCase()); suffix++)
+        label = `${stem} (${suffix})${ext}`;
+      names.add(label.toLowerCase());
+      const path = join(staged, label);
+      if (typeof file.body === 'string' || Buffer.isBuffer(file.body)) {
+        await writeImmutableFile(path, file.body, disk);
+      } else {
+        await copyFile(file.body.path, path, constants.COPYFILE_EXCL);
+        const handle = await open(path, 'r+');
+        try {
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+      }
+    }
+    await disk.syncDirectory(staged);
+    await disk.rename(staged, join(directory, name));
+    await disk.syncDirectory(directory);
+    return { directory: `exports/${name}`, count: names.size };
+  } finally {
+    await rm(staged, { recursive: true, force: true });
   }
 }

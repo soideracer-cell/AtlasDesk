@@ -305,6 +305,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       onDisconnect={onDisconnect}
       boardId={active.id}
       boardTitle={active.title}
+      boards={library.boards}
       copyTargets={library.boards.filter(({ id }) => id !== active.id)}
       selectBoard={select}
       boardControls={(
@@ -516,12 +517,14 @@ function BoardSession({
   onDisconnect,
   boardId,
   boardTitle,
+  boards,
   copyTargets,
   selectBoard,
   boardControls,
 }: SessionProps & {
   boardId: string;
   boardTitle: string;
+  boards: readonly BoardSummary[];
   copyTargets: readonly BoardSummary[];
   selectBoard: (id: string) => void;
   boardControls: (
@@ -609,6 +612,7 @@ function BoardSession({
         <Canvas
           board={board}
           actions={actions}
+          navigation={{ boards, selectBoard, openTrash: () => setShowTrash(true) }}
           boardControls={controls}
           sessionControls={sessionControls}
         />

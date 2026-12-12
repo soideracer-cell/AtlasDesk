@@ -442,14 +442,19 @@ test('a stdio MCP client groups and moves nodes, the browser animates, and the l
     const persisted = BoardState.parse(
       JSON.parse(await readFile(join(root, 'board.json'), 'utf8')),
     );
-    expect(persisted.schemaVersion).toBe(9);
+    expect(persisted.schemaVersion).toBe(11);
+    const { regionActivity, ...legacyBoard } = persisted;
+    expect(regionActivity).toEqual({
+      zones: { [zone.id]: expect.any(String), [secondZone.id]: expect.any(String) },
+      groups: {},
+    });
     const agentNodes = persisted.nodes.map((node) => {
       if (node.kind !== 'markdown' || !node.managed) throw new Error('Expected managed Markdown');
       const agentNode = { ...node };
       delete agentNode.managed;
       return agentNode;
     });
-    expect(saved.board).toEqual({ ...persisted, schemaVersion: 1, nodes: agentNodes });
+    expect(saved.board).toEqual({ ...legacyBoard, schemaVersion: 1, nodes: agentNodes });
 
     await page.reload();
     await connect(page, app.token);

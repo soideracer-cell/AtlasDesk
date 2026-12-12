@@ -6,6 +6,7 @@ import {
   BoardState,
   CanvasNode,
   MAX_ATTACHMENT_BYTES,
+  REGION_SETTINGS_PATH,
   type BatchArrangeRequest,
 } from '@atlasdesk/shared';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -211,6 +212,88 @@ it('moves a group only on explicit request and locks all of its members together
     total: 5,
     items: expect.arrayContaining([{ revision: 2, type: 'group', id: group.id, op: 'added' }]),
   });
+});
+
+it('enforces persistent region locks across Agent layouts and legacy upserts', async () => {
+  await arrange(batch);
+  const group = { id: randomUUID(), title: '锁定编组', zoneIds: [zone.id, anotherZone.id] };
+  await store.updateZoneGroups({ op: 'create', expectedRevision: 1, group });
+  const settings = { locked: true, collapsed: true, icon: '📚', description: '研究资料' };
+  const update = (expectedRevision: number) =>
+    app.inject({
+      method: 'POST',
+      url: REGION_SETTINGS_PATH,
+      headers: ui,
+      payload: { expectedRevision, kind: 'group', id: group.id, settings },
+    });
+  expect((await update(1)).statusCode).toBe(409);
+  expect((await update(2)).json()).toEqual({ revision: 3, changed: true });
+  expect((await update(3)).json()).toEqual({ revision: 3, changed: false });
+  const pinned = store.read();
+  const move = { nodeId: demoNodeId, x: 250, y: 280, zoneId: anotherZone.id };
+  const uiMove = await app.inject({
+    method: 'POST',
+    url: arrangeUrl,
+    headers: ui,
+    payload: {
+      expectedRevision: 3,
+      zoneOps: [],
+      moves: [move, { nodeId: otherNode, x: 810, y: 320 }],
+    },
+  });
+  expect(uiMove.statusCode).toBe(409);
+  expect(uiMove.json().error.code).toBe('REGION_LOCKED');
+  for (const [tool, parameters] of [
+    ['batch_arrange', { moves: [move] }],
+    ['batch_arrange', { moves: [{ nodeId: demoNodeId, placeInZone: anotherZone.id }] }],
+    ['batch_arrange', { layout: 'grid', zoneId: anotherZone.id }],
+    ['move_zone', { zoneId: zone.id, wholeGroup: true, by: { dx: 10, dy: 10 } }],
+  ] as const) {
+    expect((await callMcp(client, tool, { ...parameters, expectedRevision: 3 })).error?.code).toBe(
+      'REGION_LOCKED',
+    );
+  }
+  expect(store.read()).toBe(pinned);
+  expect(
+    await singleJson(client, 'arrange_board', { expectedRevision: 3, dryRun: true }),
+  ).toMatchObject({ changed: false, zoneCount: 0, nodeCount: 0 });
+  expect(await singleJson(client, 'arrange_board', { expectedRevision: 3 })).toMatchObject({
+    changed: false,
+    zoneCount: 0,
+    nodeCount: 0,
+  });
+  expect((await snapshot()).board.zoneGroups).toEqual([group]);
+  expect(await singleJson(client, 'revision', { zones: true })).toMatchObject({
+    zones: [
+      { id: zone.id, locked: true },
+      { id: anotherZone.id, locked: true },
+    ],
+  });
+  const entry = store.operationHistory().find(({ revision }) => revision === 3);
+  expect(entry).toBeDefined();
+  await store.applyHistory({ action: 'undo', id: entry!.id, expectedRevision: 3 });
+  expect(store.read().zoneGroups).toEqual([group]);
+  await store.applyHistory({ action: 'redo', id: entry!.id, expectedRevision: 4 });
+  expect(store.read().zoneGroups).toEqual([{ ...group, settings }]);
+
+  const zoneSettings = { collapsed: true, icon: '📌' };
+  await store.updateRegionSettings({
+    expectedRevision: 5,
+    kind: 'zone',
+    id: zone.id,
+    settings: zoneSettings,
+  });
+  expect(
+    (
+      await arrange({
+        expectedRevision: 6,
+        zoneOps: [{ op: 'upsert', zone: { ...zone, title: '新标题' } }],
+        moves: [],
+      })
+    ).data,
+  ).toMatchObject({ changed: true, revision: 7 });
+  expect(store.read().zones[0]).toMatchObject({ title: '新标题', settings: zoneSettings });
+  expect((await snapshot()).board.zones[0]).toEqual({ ...zone, title: '新标题' });
 });
 
 it('scopes overlap pairs, ignores touching and membership, and invalidates stale pages', async () => {

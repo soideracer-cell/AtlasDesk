@@ -1,4 +1,11 @@
-import type { BoardState, CanvasNode, NodeMove, Zone, ZoneGroup } from './board.js';
+import {
+  lockedZoneIds,
+  type BoardState,
+  type CanvasNode,
+  type NodeMove,
+  type Zone,
+  type ZoneGroup,
+} from './board.js';
 import { enclosingRect, GRID_SIZE, MAX_AXIS, type Rect } from './geometry.js';
 import { type LayoutPlan, type ZoneChange } from './layout-plan.js';
 
@@ -10,7 +17,7 @@ type Unit =
   | { kind: 'card'; card: CanvasNode; bounds: Rect };
 
 export interface BoardArrangementPlan extends LayoutPlan {
-  locked: { id: string; title: string; bounds: Rect }[];
+  locked: { id: string; title: string; bounds: Rect; persistent?: true }[];
   groups: { group: ZoneGroup; before: Rect; after: Rect }[];
   loose: { id: string; before: Rect; after: Rect }[];
 }
@@ -71,7 +78,8 @@ function pack(
 export function planBoardArrangement(
   board: BoardState,
   mode: BoardLayoutMode,
-  lockedZoneIds: ReadonlySet<string>,
+  temporaryLocks: ReadonlySet<string>,
+  persistentLocks: ReadonlySet<string> = lockedZoneIds(board),
 ): Result {
   const locked: BoardArrangementPlan['locked'] = [];
   const units: Unit[] = [];
@@ -82,9 +90,10 @@ export function planBoardArrangement(
     const ids = new Set(zones.map(({ id }) => id));
     const cards = board.nodes.filter(({ zoneId }) => zoneId !== null && ids.has(zoneId));
     const bounds = enclosingRect(first, [...rest, ...cards]);
-    if (zones.some(({ id }) => lockedZoneIds.has(id))) {
+    const persistent = zones.some(({ id }) => persistentLocks.has(id));
+    if (persistent || zones.some(({ id }) => temporaryLocks.has(id))) {
       const { id, title } = group ?? first;
-      locked.push({ id, title, bounds });
+      locked.push({ id, title, bounds, ...(persistent && { persistent: true }) });
     } else units.push({ kind: 'zones', zones, cards, bounds, ...(group && { group }) });
   }
   for (const group of board.zoneGroups ?? []) {

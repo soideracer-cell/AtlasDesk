@@ -1,7 +1,9 @@
 import {
   dragPosition,
-  fileDisplayName,
   compactZone,
+  constrainCardTranslation,
+  enclosingRect,
+  lockedZoneIds,
   GRID_SIZE,
   FILE_NODE_SIZE,
   IMAGE_NODE_SIZE,
@@ -27,6 +29,7 @@ import {
   type MarkdownNode,
   type Point,
   type Rect,
+  type RegionSettings,
   type SearchHit,
 } from '@atlasdesk/shared';
 import {
@@ -35,6 +38,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -63,9 +67,16 @@ import {
   zoneRemoval,
   type DragIntent,
 } from './arrangement.js';
+import { alignCards, alignments, snapCards, type Alignment, type Guide } from './alignment.js';
 import { CanvasSearch } from './CanvasSearch.js';
+import { initialCamera, useCameraViews } from './camera-views.js';
+import { MapControls } from './MapControls.js';
+import { CardResults, Sidebar, ViewBar, type Navigation } from './CardBrowser.js';
+import { allCards, nodeLabel, nodeLabels, useCardBrowser, type Filter } from './card-browser.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
 import { groupFrames, ZoneGroupFrames } from './ZoneGroups.js';
+import { RegionControls, RegionDetails, RegionTitle, regionSummaries } from './RegionControls.js';
+import { SelectionToolbar, type SelectionCommand } from './SelectionToolbar.js';
 import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
 
 const BoardArrangement = lazy(() => import('./BoardArrangement.js'));
@@ -88,6 +99,7 @@ const LocalReflowPreview = lazy(() =>
 type Gesture =
   | { kind: 'pan'; pointerId: number; anchor: Point }
   | { kind: 'draw-zone'; pointerId: number; anchor: Point; start: Point }
+  | { kind: 'select-box'; pointerId: number; anchor: Point; add: boolean }
   | {
       kind: 'resize-zone';
       pointerId: number;
@@ -104,15 +116,23 @@ type Gesture =
       start: Point;
       item: Exclude<DragIntent, { kind: 'resize-zone' }>;
       origin: Point;
+      snapping?: { bounds: Rect; neighbors: readonly Rect[] };
       revision: number;
     };
 
+type DragPreview = DragIntent & { guides?: Guide[] };
 type PendingMove = { move: DragIntent; result: SaveResult | null };
 type StagedCard = { nodeId: string; zoneId: string; revision: number };
 type LayoutUndo = { revision: number } & (
   { kind: 'local'; cardId: string; zoneId: string } | { kind: 'board' }
 );
 type RemovableMedia = CanvasNode['kind'];
+type FocusView = {
+  kind: 'zone' | 'group';
+  id: string;
+  previousCamera: Camera;
+  isolated: boolean;
+};
 const snapPreference = 'atlasdesk.grid-snap';
 const importSizes = { markdown: MARKDOWN_NODE_SIZE, image: IMAGE_NODE_SIZE, file: FILE_NODE_SIZE };
 const fileLimitLabels = { markdown: '128 KiB', image: '10 MiB', file: '25 MiB' };
@@ -120,17 +140,9 @@ const fileLimitLabels = { markdown: '128 KiB', image: '10 MiB', file: '25 MiB' }
 interface CanvasProps {
   board: BoardState;
   actions: BoardActions;
+  navigation: Navigation;
   boardControls: ReactNode;
   sessionControls: ReactNode;
-}
-
-const initialCamera: Camera = { offset: { x: 0, y: 0 }, zoom: 1 };
-const nodeLabels = { markdown: 'Markdown 便签', image: '图片', link: '网站卡片', file: '文件附件' };
-
-function nodeLabel(node: CanvasNode): string {
-  if (node.kind === 'file' || node.kind === 'image') return fileDisplayName(node);
-  if (node.kind === 'markdown') return node.name ?? nodeLabels.markdown;
-  return node.title || nodeLabels.link;
 }
 
 function localPoint(
@@ -148,18 +160,28 @@ function displayedPosition(element: HTMLElement, node: Point): Point {
   return { x: matrix.m41, y: matrix.m42 };
 }
 
-export function Canvas({ board, actions, boardControls, sessionControls }: CanvasProps) {
+export function Canvas({
+  board,
+  actions,
+  boardControls,
+  sessionControls,
+  navigation,
+}: CanvasProps) {
+  const browser = useCardBrowser(board);
+  const inCanvas = browser.view === 'canvas';
   const viewport = useRef<HTMLDivElement>(null);
-  const workingCamera = useRef(initialCamera);
-  const dragPoint = useRef<DragIntent | null>(null);
+  const views = useCameraViews(board.boardId);
+  const { camera, setCamera, remember } = views;
+  const workingCamera = useRef(camera);
+  const dragPoint = useRef<DragPreview | null>(null);
   const draftBox = useRef<Rect | null>(null);
   const zoneNameInput = useRef<HTMLInputElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef<number | null>(null);
-  const [camera, setCamera] = useState(initialCamera);
+
   const [settledOverview, setSettledOverview] = useState(false);
   const [located, setLocated] = useState<Pick<SearchHit, 'id' | 'kind'> | null>(null);
-  const [drag, setDrag] = useState<DragIntent | null>(null);
+  const [drag, setDrag] = useState<DragPreview | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [pending, setPending] = useState<PendingMove | null>(null);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
@@ -184,9 +206,14 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
   const [zoneName, setZoneName] = useState<string | null>(null);
   const [drawingZone, setDrawingZone] = useState(false);
   const [dragBox, setDragBox] = useState<Rect | null>(null);
+  const [selectionBox, setSelectionBox] = useState<Rect | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [cardSelection, setCardSelection] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
   const [zoneDraft, setZoneDraft] = useState<Rect | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [focusView, setFocusView] = useState<FocusView | null>(null);
   const [groupFormOpen, setGroupFormOpen] = useState(false);
   const [confirmZoneRemoval, setConfirmZoneRemoval] = useState(false);
   const [snap, setSnap] = useState(() => {
@@ -208,6 +235,58 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       : undefined;
   const selectedZone = board.zones.find(({ id }) => id === selectedZoneId);
   const selectedGroup = board.zoneGroups?.find(({ id }) => id === selectedGroupId);
+  const summaries = useMemo(() => regionSummaries(board), [board]);
+  const locked = useMemo(() => lockedZoneIds(board), [board]);
+  const foldedGroupZones = useMemo(
+    () =>
+      new Set(
+        board.zoneGroups
+          ?.filter(({ settings }) => settings?.collapsed)
+          .flatMap(({ zoneIds }) => zoneIds),
+      ),
+    [board.zoneGroups],
+  );
+  const focusedRegion =
+    focusView?.kind === 'zone'
+      ? board.zones.find(({ id }) => id === focusView.id)
+      : board.zoneGroups?.find(({ id }) => id === focusView?.id);
+  const isolatedZones =
+    focusView?.isolated && focusedRegion
+      ? new Set('zoneIds' in focusedRegion ? focusedRegion.zoneIds : [focusedRegion.id])
+      : undefined;
+  const locatedZoneId =
+    located?.kind === 'zone'
+      ? located.id
+      : located && board.nodes.find(({ id }) => id === located.id)?.zoneId;
+  const selectedZoneLocked = !!selectedZone && locked.has(selectedZone.id);
+  function outsideFocus(zoneId: string | null) {
+    return !!isolatedZones && (zoneId === null || !isolatedZones.has(zoneId));
+  }
+  function insideFoldedGroup(zoneId: string) {
+    return foldedGroupZones.has(zoneId) && !(focusView?.kind === 'zone' && focusView.id === zoneId);
+  }
+  const foldedZones = new Set(
+    board.zones.filter(({ settings }) => settings?.collapsed).map(({ id }) => id),
+  );
+  const dropZones = board.zones.filter(
+    ({ id }) => !outsideFocus(id) && !insideFoldedGroup(id) && !foldedZones.has(id),
+  );
+  const selectedCards = useMemo(
+    () => browser.cards.filter(({ id }) => cardSelection.has(id)),
+    [browser.cards, cardSelection],
+  );
+  const selectionLocked = selectedCards.some(({ zoneId }) => zoneId !== null && locked.has(zoneId));
+  const translatingSelection = preview?.kind === 'selection' ? preview : undefined;
+  const translatingIds = new Set(translatingSelection?.nodeIds);
+  const translatingCards = translatingSelection
+    ? board.nodes.filter(({ id }) => translatingIds.has(id))
+    : [];
+  const selectionDelta =
+    translatingSelection && translatingCards.length
+      ? constrainCardTranslation(translatingCards, translatingSelection.delta)
+      : undefined;
+  const selectedZoneExpanded = !!selectedZone && dropZones.includes(selectedZone);
+  const insertionZone = selectedZoneExpanded && !selectedZoneLocked ? selectedZone : undefined;
   const resizePreview =
     preview?.kind === 'resize-zone' ? board.zones.find(({ id }) => id === preview.id) : undefined;
   const resizedBounds =
@@ -222,6 +301,9 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         : zone,
   );
   const frames = groupFrames(board.zoneGroups ?? [], displayedZones);
+  const visibleFrames = isolatedZones
+    ? frames.filter(({ group }) => focusView?.kind === 'group' && group.id === focusView.id)
+    : frames;
   const drawnBounds = dragBox ?? zoneDraft;
   const editedBounds = drawnBounds ?? resizedBounds;
   const prospectiveMembers = editedBounds
@@ -234,13 +316,12 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
   const movingNode =
     drag?.kind === 'node' ? board.nodes.find((node) => node.id === drag.id) : undefined;
   const candidateZone =
-    movingNode && drag?.kind === 'node'
-      ? findDropZone(board.zones, movingNode, drag.position)
-      : null;
+    movingNode && drag?.kind === 'node' ? findDropZone(dropZones, movingNode, drag.position) : null;
   const candidateTitle = board.zones.find(({ id }) => id === candidateZone)?.title;
   const previousTitle = board.zones.find(({ id }) => id === movingNode?.zoneId)?.title;
-  const selectedMembers =
-    selectedZone && board.nodes.filter((node) => node.zoneId === selectedZone.id).length;
+  const selectedSummary = selectedZone && summaries.zones.get(selectedZone.id);
+  const selectedMembers = selectedSummary?.total;
+  const selectedGroupSummary = selectedGroup && summaries.groups.get(selectedGroup.id);
   const nameVisible = zoneDraft !== null;
   useEffect(() => {
     if (nameVisible) zoneNameInput.current?.focus();
@@ -251,11 +332,45 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       if (!waiting && !mediaRunning.current)
         setEditor({ kind: 'edit', node, revision: board.revision });
     },
-    [board.revision, waiting],
+    [board.revision, setEditor, waiting],
   );
 
   function viewportCenter() {
     return { x: size.width / 2, y: size.height / 2 };
+  }
+
+  function cardIsShown(node: CanvasNode) {
+    return (
+      browser.ids.has(node.id) &&
+      !outsideFocus(node.zoneId) &&
+      (node.zoneId === null ||
+        located?.id === node.id ||
+        (!insideFoldedGroup(node.zoneId) && !foldedZones.has(node.zoneId)))
+    );
+  }
+
+  function clearSelection() {
+    setCardSelection(new Set());
+    setSelectionAnchor(null);
+  }
+
+  function selectCard(id: string, toggle: boolean, range: boolean, fromResults = false) {
+    const ids = new Set(toggle ? selectedCards.map((card) => card.id) : []);
+    if (range && selectionAnchor) {
+      const order = fromResults ? browser.cards : browser.cards.filter(cardIsShown);
+      const start = order.findIndex((card) => card.id === selectionAnchor);
+      const end = order.findIndex((card) => card.id === id);
+      if (start >= 0 && end >= 0) {
+        for (const card of order.slice(Math.min(start, end), Math.max(start, end) + 1))
+          ids.add(card.id);
+        setCardSelection(ids);
+        return;
+      }
+    }
+    if (toggle && ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    setCardSelection(ids);
+    setSelectionAnchor(id);
   }
 
   function newMarkdown() {
@@ -266,7 +381,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       id: crypto.randomUUID(),
       position,
       revision: board.revision,
-      zone: selectedZone,
+      zone: insertionZone,
     });
   }
 
@@ -283,8 +398,56 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         setMediaBusy(false);
       }
     },
-    [editor, waiting],
+    [editor, setMediaMessage, waiting],
   );
+
+  function alignSelection(mode: Alignment) {
+    if (selectionLocked) return;
+    void runMedia(async () => {
+      const moves = alignCards(selectedCards, mode);
+      if (!moves)
+        return mode === 'spaceX' || mode === 'spaceY'
+          ? '首尾之间空间不足，请先拉开距离。'
+          : '对齐位置超出画布范围。';
+      const result = await actions.saveArrangement({
+        expectedRevision: board.revision,
+        zoneOps: [],
+        moves,
+      });
+      if (result.kind === 'conflict') return '画布有变化，请重新核对选区。';
+      return result.kind === 'saved' ? '已应用' + alignments[mode] + '。' : result.message;
+    });
+  }
+
+  function runSelection(command: SelectionCommand) {
+    void runMedia(async () => {
+      try {
+        if (command.action === 'export') {
+          const result = await actions.exportSelection(command);
+          return `已导出 ${result.count} 项到 ${result.directory}。`;
+        }
+        if (command.action === 'open') {
+          const { opened, failed } = await actions.openSelection(command);
+          const missing = selectedCards.filter(({ id }) => failed.includes(id)).map(nodeLabel);
+          return failed.length
+            ? `已打开 ${opened} 项，无法打开 ${failed.length} 项${missing.length ? `（${missing.join('、')}）` : ''}。`
+            : `已打开 ${opened} 项。`;
+        }
+        const result = await actions.mutateSelection(command);
+        if (result.kind === 'conflict') return '画布有变化，请重新核对选区。';
+        if (result.kind === 'failed') return result.message;
+        if (command.action === 'delete') clearSelection();
+        return {
+          copy: '已复制选区。',
+          delete: '已将选区移到回收站。',
+          join: '已更新选区归属。',
+          resize: '已调整选区尺寸。',
+        }[command.action];
+      } catch (error) {
+        return error instanceof Error ? error.message : '选区操作失败。';
+      }
+    });
+  }
 
   function placement(point: Point, size: { width: number; height: number }) {
     const position = dragPosition(point, workingCamera.current, {
@@ -414,8 +577,8 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     if (!file && !url) return;
     event.preventDefault();
     const center = viewportCenter();
-    if (file) addFiles([file], center, selectedZone?.id);
-    else if (url) addLink(url, center, undefined, selectedZone?.id);
+    if (file) addFiles([file], center, insertionZone?.id);
+    else if (url) addLink(url, center, undefined, insertionZone?.id);
   }
 
   function onDrop(event: ReactDragEvent<HTMLDivElement>) {
@@ -426,7 +589,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     const point = localPoint(event, event.currentTarget);
     const zoneId =
       findDropZone(
-        board.zones,
+        dropZones,
         { width: 0, height: 0, zoneId: null },
         screenToWorld(point, workingCamera.current),
       ) ?? undefined;
@@ -482,12 +645,15 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       frame.current = null;
       setCamera(workingCamera.current);
       setDrag(dragPoint.current);
-      setDragBox(draftBox.current);
+      const boxSelecting = gesture.current?.kind === 'select-box';
+      setDragBox(boxSelecting ? null : draftBox.current);
+      setSelectionBox(boxSelecting ? draftBox.current : null);
     });
-  }, []);
+  }, [setCamera]);
 
   useEffect(() => {
     const element = viewport.current;
+    let lastWheel = -Infinity;
     if (!element) return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
@@ -496,8 +662,20 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
 
     function wheel(event: WheelEvent) {
       if (!element) return;
+      if (
+        !gesture.current &&
+        event.target instanceof Element &&
+        event.target.closest('.note-card-body') &&
+        event.shiftKey
+      ) {
+        event.preventDefault();
+        event.target.closest('.note-card-body')?.scrollBy(0, event.deltaY || event.deltaX);
+        return;
+      }
       event.preventDefault();
-      if (gesture.current) return;
+      if (gesture.current && gesture.current.kind !== 'drag') return;
+      if (event.timeStamp - lastWheel > 350) remember(workingCamera.current);
+      lastWheel = event.timeStamp;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1;
       const current = workingCamera.current;
       workingCamera.current = zoomAt(
@@ -514,12 +692,12 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       if (frame.current !== null) cancelAnimationFrame(frame.current);
       frame.current = null;
     };
-  }, [paint]);
+  }, [paint, remember]);
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!event.isPrimary || (event.button !== 0 && event.button !== 1) || gesture.current) return;
-    if (located) setLocated(null);
     const element = event.target instanceof Element ? event.target : null;
+    if (located && !element?.closest('[data-node-id], [data-zone-region]')) setLocated(null);
     const point = localPoint(event, event.currentTarget);
     const current = workingCamera.current;
     const worldPoint = screenToWorld(point, current);
@@ -540,7 +718,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       paint();
       return;
     }
-    if (event.button === 0 && resizeEdge && selectedZone) {
+    if (event.button === 0 && resizeEdge && selectedZone && !selectedZoneLocked) {
       if (waiting || mediaRunning.current) return;
       event.currentTarget.focus({ preventScroll: true });
       gesture.current = {
@@ -571,6 +749,25 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       event.button === 0 && groupHandle
         ? frames.find(({ group }) => group.id === groupHandle.dataset.zoneGroupHandle)
         : undefined;
+    const toggle = event.ctrlKey || event.metaKey;
+    if (node && (toggle || event.shiftKey)) {
+      if (waiting || mediaRunning.current) return;
+      selectCard(node.id, toggle, event.shiftKey);
+      event.preventDefault();
+      return;
+    }
+    if (event.button === 0 && !zone && !group && !node && (selecting || event.shiftKey)) {
+      if (waiting || mediaRunning.current) return;
+      gesture.current = {
+        kind: 'select-box',
+        pointerId: event.pointerId,
+        anchor: worldPoint,
+        add: toggle || event.shiftKey,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
     if (event.button === 0 && !zoneDraft) {
       const areaId = element?.closest<HTMLElement>('[data-zone-region]')?.dataset.zoneRegion;
       setSelectedGroupId(group?.group.id ?? null);
@@ -581,29 +778,67 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     const capture = (node ? target : group ? groupHandle : zoneHandle) ?? event.currentTarget;
     if (original) {
       if (waiting || mediaRunning.current) return;
+      const alreadySelected = node && cardSelection.has(node.id) && browser.ids.has(node.id);
+      const dragSelection = node && (alreadySelected || selecting);
+      if (node && selecting && !alreadySelected) selectCard(node.id, false, false);
+      else if (node && !alreadySelected && selectedCards.length) clearSelection();
+      if (alreadySelected && selectionLocked) {
+        setMediaMessage('选区包含已锁定的卡片，请解锁后移动整批。');
+        return;
+      }
+      if (
+        (node?.zoneId && locked.has(node.zoneId)) ||
+        (zone && locked.has(zone.id)) ||
+        group?.group.zoneIds.some((id) => locked.has(id))
+      )
+        return;
       const position = node ? displayedPosition(capture, node) : original;
-      const item = node
-        ? { kind: 'node' as const, id: node.id, position }
-        : group
-          ? {
-              kind: 'zone-group' as const,
-              id: group.group.id,
-              zoneIds: group.group.zoneIds,
-              delta: { x: 0, y: 0 },
-            }
-          : { kind: 'zone' as const, id: zone!.id, delta: { x: 0, y: 0 } };
+      const item = dragSelection
+        ? {
+            kind: 'selection' as const,
+            id: node.id,
+            nodeIds: alreadySelected ? selectedCards.map(({ id }) => id) : [node.id],
+            delta: { x: 0, y: 0 },
+          }
+        : node
+          ? { kind: 'node' as const, id: node.id, position }
+          : group
+            ? {
+                kind: 'zone-group' as const,
+                id: group.group.id,
+                zoneIds: group.group.zoneIds,
+                delta: { x: 0, y: 0 },
+              }
+            : { kind: 'zone' as const, id: zone!.id, delta: { x: 0, y: 0 } };
+      const moving = alreadySelected ? selectedCards : node ? [node] : [];
+      const snapping = node
+        ? {
+            bounds: enclosingRect(moving[0]!, moving.slice(1)),
+            neighbors: browser.cards.filter(
+              (card) =>
+                card.id !== node.id &&
+                (!alreadySelected || !cardSelection.has(card.id)) &&
+                cardIsShown(card) &&
+                intersects(card, world),
+            ),
+          }
+        : undefined;
+      const origin = item.kind === 'selection' && snapping ? snapping.bounds : position;
       gesture.current = {
         kind: 'drag',
+        snapping,
         pointerId: event.pointerId,
         item,
-        origin: position,
+        origin,
         revision: board.revision,
         start: point,
-        anchor: { x: worldPoint.x - position.x, y: worldPoint.y - position.y },
+        anchor: { x: worldPoint.x - origin.x, y: worldPoint.y - origin.y },
       };
       dragPoint.current = item;
       paint();
     } else {
+      if (event.button === 0 && selectedCards.length) clearSelection();
+      remember(current);
       gesture.current = {
         kind: 'pan',
         pointerId: event.pointerId,
@@ -622,7 +857,19 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         offset: { x: point.x - active.anchor.x, y: point.y - active.anchor.y },
       };
     } else if (active.kind === 'draw-zone') {
-      draftBox.current = drawZone(active.anchor, screenToWorld(point, workingCamera.current), snap);
+      draftBox.current = drawZone(
+        active.anchor,
+        screenToWorld(point, workingCamera.current),
+        snap && !event.altKey,
+      );
+    } else if (active.kind === 'select-box') {
+      const end = screenToWorld(point, workingCamera.current);
+      draftBox.current = {
+        x: Math.min(active.anchor.x, end.x),
+        y: Math.min(active.anchor.y, end.y),
+        width: Math.abs(active.anchor.x - end.x),
+        height: Math.abs(active.anchor.y - end.y),
+      };
     } else if (active.kind === 'resize-zone') {
       const worldPoint = screenToWorld(point, workingCamera.current);
       dragPoint.current = {
@@ -630,16 +877,29 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         id: active.id,
         edge: active.edge,
         delta: { x: worldPoint.x - active.anchor.x, y: worldPoint.y - active.anchor.y },
-        snap,
+        snap: snap && !event.altKey,
       };
     } else {
       const raw = dragPosition(point, workingCamera.current, active.anchor);
-      const position = snap ? snapToGrid(raw) : raw;
+      let position = snap && !event.altKey ? snapToGrid(raw) : raw;
+      let guides: Guide[] = [];
+      if (active.snapping && !event.altKey) {
+        const { bounds, neighbors } = active.snapping;
+        const result = snapCards(
+          { ...bounds, ...raw },
+          neighbors,
+          workingCamera.current.zoom,
+          snap,
+        );
+        guides = result.guides;
+        position = result.position;
+      }
       dragPoint.current =
         active.item.kind === 'node'
-          ? { ...active.item, position }
+          ? { ...active.item, position, guides }
           : {
               ...active.item,
+              guides,
               delta: { x: position.x - active.origin.x, y: position.y - active.origin.y },
             };
     }
@@ -652,9 +912,31 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
   }
 
   async function commit(move: DragIntent, revision: number) {
-    const request = arrangementFor(board, move, revision);
+    if (move.kind === 'selection') {
+      setPending({ move, result: null });
+      const result = await actions.mutateSelection({
+        action: 'move',
+        expectedRevision: revision,
+        nodeIds: move.nodeIds,
+        dx: move.delta.x,
+        dy: move.delta.y,
+      });
+      setPending({ move, result });
+      return;
+    }
+    const request = arrangementFor(board, move, revision, dropZones);
     if (!request) {
       if (move.kind === 'zone-group') setMediaMessage('编组已变更，请重新选择后移动。');
+      return;
+    }
+    if (
+      request.moves.some(({ zoneId }) => zoneId && locked.has(zoneId)) ||
+      (move.kind === 'node' &&
+        board.nodes.some(
+          ({ id, zoneId }) => id === move.id && zoneId !== null && locked.has(zoneId),
+        ))
+    ) {
+      setMediaMessage('分区或编组已持久锁定，请解锁后重试。');
       return;
     }
     setPending({ move, result: null });
@@ -669,7 +951,14 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     const move = dragPoint.current;
     const box = draftBox.current;
     clearGesture();
-    if (active.kind === 'draw-zone' && box) {
+    if (active.kind === 'select-box' && box) {
+      const ids = new Set(active.add ? selectedCards.map(({ id }) => id) : []);
+      if (box.width * workingCamera.current.zoom > 2 && box.height * workingCamera.current.zoom > 2)
+        for (const card of board.nodes)
+          if (cardIsShown(card) && intersects(card, box)) ids.add(card.id);
+      setCardSelection(ids);
+      setSelectionAnchor([...ids].at(-1) ?? null);
+    } else if (active.kind === 'draw-zone' && box) {
       const end = localPoint(event, event.currentTarget);
       if (
         Math.abs(end.x - active.start.x) < 8 ||
@@ -694,15 +983,24 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     draftBox.current = null;
     setDrag(null);
     setDragBox(null);
+    setSelectionBox(null);
   }
 
   function onPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
     if (gesture.current?.pointerId === event.pointerId) clearGesture();
   }
 
+  function jumpCamera(next: Camera) {
+    if (gesture.current) return;
+    remember(workingCamera.current);
+    workingCamera.current = next;
+    paint();
+  }
+
   function setZoom(factor: number) {
     if (gesture.current) return;
     const current = workingCamera.current;
+    remember(current);
     workingCamera.current = zoomAt(
       current,
       { x: size.width / 2, y: size.height / 2 },
@@ -715,6 +1013,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     const element = viewport.current;
     if (!element) return;
 
+    remember(workingCamera.current);
     const { clientWidth, clientHeight } = element;
     const zoom = Math.max(
       0.1,
@@ -730,26 +1029,86 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     paint();
   }
 
-  function locateSearchHit(hit: SearchHit) {
+  function changeFilter(filter: Filter) {
+    clearSelection();
+    setLocated(null);
+    setSelectedZoneId(null);
+    setSelectedGroupId(null);
+    if (focusView?.isolated) setFocusView({ ...focusView, isolated: false });
+    if (filter.scope !== browser.filter.scope) {
+      if (filter.scope === 'recent') browser.setOrder('recent');
+      const zone = board.zones.find((z) => z.id === filter.scope);
+      if (zone) frameRect(zone, 1);
+    }
+    browser.setFilter(filter);
+  }
+
+  function locateSearchHit(hit: Pick<SearchHit, 'id' | 'kind'>) {
     const items = hit.kind === 'zone' ? board.zones : board.nodes;
     const item = items.find(({ id }) => id === hit.id);
     if (!item) return;
+    browser.setView('canvas');
+    if (hit.kind !== 'zone') browser.visit(hit.id);
+    if (window.matchMedia('(max-width: 700px)').matches) browser.setOpen(false);
+    if (focusView?.isolated && outsideFocus('zoneId' in item ? item.zoneId : item.id))
+      setFocusView({ ...focusView, isolated: false });
     frameRect(item, Math.max(workingCamera.current.zoom, hit.kind === 'zone' ? 0.1 : 0.65));
     setLocated({ id: hit.id, kind: hit.kind });
+    requestAnimationFrame(() => viewport.current?.focus({ preventScroll: true }));
+  }
+
+  function focusRegion(kind: FocusView['kind'], id: string) {
+    if (gesture.current) return;
+    const zone = kind === 'zone' ? board.zones.find((item) => item.id === id) : undefined;
+    const frame = kind === 'group' ? frames.find(({ group }) => group.id === id) : undefined;
+    const bounds = zone ?? frame?.bounds;
+    if (!bounds) return;
+    const collapsed = zone?.settings?.collapsed ?? frame?.group.settings?.collapsed;
+    const ids = new Set(frame?.group.zoneIds ?? [id]);
+    const previousCamera = focusView?.previousCamera ?? workingCamera.current;
+    setFocusView({ kind, id, previousCamera, isolated: focusView?.isolated ?? false });
+    setLocated(null);
+    if (kind === 'group') selectGroup(id);
+    else selectZone(id);
+    if (collapsed) frameRect({ x: bounds.x, y: bounds.y, width: 250, height: 105 }, 1);
+    else
+      frameRect(
+        enclosingRect(
+          bounds,
+          board.nodes.filter(({ zoneId }) => zoneId && ids.has(zoneId)),
+        ),
+        1,
+      );
     viewport.current?.focus({ preventScroll: true });
   }
 
+  function exitFocus() {
+    if (!focusView) return;
+    const active = gesture.current;
+    if (active) clearGesture();
+    workingCamera.current = focusView.previousCamera;
+    setFocusView(null);
+    setLocated(null);
+    paint();
+  }
+
   const world = visibleWorld(camera, size);
-  const gridSize = GRID_SIZE * (camera.zoom < 0.35 ? 4 : 1) * camera.zoom;
+  // Keep the grid legible even when fitting a very wide board below the manual zoom range.
+  const gridSize =
+    GRID_SIZE *
+    4 ** Math.max(0, Math.ceil(Math.log(0.35 / camera.zoom) / Math.log(4))) *
+    camera.zoom;
   const conflict = waiting?.result?.kind === 'conflict' ? waiting.result : null;
   const failure = waiting?.result?.kind === 'failed' ? waiting.result : null;
   const canRetry =
     waiting &&
     (waiting.move.kind === 'zone-group'
       ? !!translateZones(board, waiting.move)
-      : (waiting.move.kind === 'node' ? board.nodes : board.zones).some(
-          ({ id }) => id === waiting.move.id,
-        ));
+      : waiting.move.kind === 'selection'
+        ? waiting.move.nodeIds.every((id) => board.nodes.some((node) => node.id === id))
+        : (waiting.move.kind === 'node' ? board.nodes : board.zones).some(
+            ({ id }) => id === waiting.move.id,
+          ));
 
   function createZone(name: string) {
     const title = name.trim();
@@ -850,6 +1209,32 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     setSelectedGroupId(id);
     setSelectedZoneId(null);
     setConfirmZoneRemoval(false);
+  }
+
+  function selectZone(id: string) {
+    setSelectedZoneId(id);
+    setSelectedGroupId(null);
+    setConfirmZoneRemoval(false);
+  }
+
+  function saveRegion(
+    kind: FocusView['kind'],
+    id: string,
+    settings: RegionSettings,
+    onSaved?: () => void,
+  ) {
+    void runMedia(async () => {
+      const result = await actions.updateRegionSettings({
+        expectedRevision: board.revision,
+        kind,
+        id,
+        settings,
+      });
+      if (result.kind === 'conflict') return '画布已有更新，请核对当前分区设置后重试。';
+      if (result.kind === 'failed') return result.message;
+      onSaved?.();
+      return '';
+    });
   }
 
   function createGroup(title: string, zoneIds: string[]) {
@@ -965,7 +1350,12 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         ? { ...selectedZone, ...plus(selectedZone, translation.delta) }
         : selectedZone));
   const resizeOverlay =
-    selectedBounds && !drawingZone && !zoneDraft && !layoutPreviewOpen
+    selectedBounds &&
+    !selectedZoneLocked &&
+    selectedZoneExpanded &&
+    !drawingZone &&
+    !zoneDraft &&
+    !layoutPreviewOpen
       ? worldToScreen(selectedBounds, camera)
       : undefined;
   const missingIcons = board.nodes.some((node) => node.kind === 'link' && !node.favicon);
@@ -973,13 +1363,15 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
   const currentFile = fileNameTarget && board.nodes.find(({ id }) => id === fileNameTarget.id);
   const zoneHint = drawingZone
     ? '拖框划定分区 · Esc 取消'
-    : movingNode && candidateTitle
-      ? movingNode.zoneId === candidateZone
-        ? `留在「${candidateTitle}」`
-        : `松手加入「${candidateTitle}」`
-      : movingNode && previousTitle
-        ? `松手移出「${previousTitle}」`
-        : '';
+    : movingNode && candidateZone && locked.has(candidateZone)
+      ? '目标分区已持久锁定'
+      : movingNode && candidateTitle
+        ? movingNode.zoneId === candidateZone
+          ? `留在「${candidateTitle}」`
+          : `松手加入「${candidateTitle}」`
+        : movingNode && previousTitle
+          ? `松手移出「${previousTitle}」`
+          : '';
 
   const staged = stagedCards.find(
     ({ nodeId, revision }) =>
@@ -999,12 +1391,30 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
     return () => window.clearTimeout(timer);
   }, [distantScale, overviewScale]);
   const overview = overviewScale && (distantScale || settledOverview);
+  const navigationBusy =
+    reflowBusy || layoutPreviewOpen || drawingZone || !!zoneDraft || !!drag || !!selectionBox;
+  const controls = { browser, change: changeFilter, busy: navigationBusy };
+  const results =
+    browser.open || !inCanvas ? (
+      <CardResults
+        browser={browser}
+        selected={cardSelection}
+        select={(id, toggle, range) => selectCard(id, toggle, range, true)}
+        busy={navigationBusy}
+        locate={(node) => {
+          if (!cardSelection.has(node.id)) selectCard(node.id, false, false);
+          locateSearchHit(node);
+        }}
+      />
+    ) : null;
   const surface = (
-    <div className="canvas-frame">
+    <div className="canvas-frame" data-view={browser.view}>
+      {!inCanvas && results}
       <div
         className="canvas-viewport"
         data-snap={snap}
         data-overview={overview}
+        data-detail={overview ? 'overview' : camera.zoom < 0.75 ? 'preview' : 'detail'}
         data-zone-drawing={drawingZone}
         aria-label="画布"
         role="region"
@@ -1024,6 +1434,31 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         onPointerCancel={onPointerCancel}
         onLostPointerCapture={onPointerCancel}
         onKeyDown={(event) => {
+          if (
+            event.target === event.currentTarget &&
+            selectedCards.length > 0 &&
+            !waiting &&
+            !mediaRunning.current &&
+            !gesture.current &&
+            !layoutPreviewOpen
+          ) {
+            const delta = zoneMoveKeys[event.key];
+            if (delta) {
+              event.preventDefault();
+              if (selectionLocked) setMediaMessage('选区包含已锁定的卡片，请解锁后移动整批。');
+              else
+                void commit(
+                  {
+                    kind: 'selection',
+                    id: selectedCards[0]!.id,
+                    nodeIds: selectedCards.map(({ id }) => id),
+                    delta,
+                  },
+                  board.revision,
+                );
+              return;
+            }
+          }
           if (event.key !== 'Escape') return;
           if (layoutPreviewOpen && !mediaRunning.current) {
             setReflowPlan(null);
@@ -1033,7 +1468,15 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
           }
           if (located) setLocated(null);
           if (drawingZone || zoneDraft) cancelDraw();
-          else if (gesture.current?.kind === 'resize-zone') clearGesture();
+          else if (
+            gesture.current?.kind === 'resize-zone' ||
+            gesture.current?.kind === 'select-box'
+          )
+            clearGesture();
+          else if (selectedCards.length || selecting) {
+            clearSelection();
+            setSelecting(false);
+          } else if (focusView) exitFocus();
           else {
             setSelectedZoneId(null);
             setSelectedGroupId(null);
@@ -1058,9 +1501,11 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
           {displayedZones
             .filter(
               (zone) =>
-                (preview?.kind === 'zone' && zone.id === preview.id) ||
-                zone.id === resizePreview?.id ||
-                intersects(zone, world),
+                !outsideFocus(zone.id) &&
+                (!insideFoldedGroup(zone.id) || locatedZoneId === zone.id) &&
+                ((preview?.kind === 'zone' && zone.id === preview.id) ||
+                  zone.id === resizePreview?.id ||
+                  intersects(zone, world)),
             )
             .map((zone) => (
               <div
@@ -1069,6 +1514,8 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
                 role="group"
                 aria-label={zone.title}
                 data-zone-region={zone.id}
+                data-collapsed={!!zone.settings?.collapsed}
+                data-locked={locked.has(zone.id)}
                 data-search-highlight={located?.kind === 'zone' && located.id === zone.id}
                 data-selected-zone={!layoutPreviewOpen && selectedZoneId === zone.id}
                 data-drop-target={candidateZone === zone.id}
@@ -1076,8 +1523,8 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
                   {
                     left: zone.x,
                     top: zone.y,
-                    width: zone.width,
-                    height: zone.height,
+                    width: zone.settings?.collapsed ? 0 : zone.width,
+                    height: zone.settings?.collapsed ? 0 : zone.height,
                     '--zone-color': zone.color,
                     '--zone-background': zone.color
                       ? `color-mix(in srgb, ${zone.color} 25%, transparent)`
@@ -1090,73 +1537,106 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
                   type="button"
                   className="zone-handle"
                   data-zone-handle={zone.id}
-                  title={zone.title}
+                  title={zone.settings?.description ?? zone.title}
                   aria-label={`移动分区 ${zone.title}`}
-                  onClick={() => {
-                    setSelectedZoneId(zone.id);
-                    setSelectedGroupId(null);
-                    setConfirmZoneRemoval(false);
-                  }}
+                  onClick={() => selectZone(zone.id)}
+                  onDoubleClick={() => focusRegion('zone', zone.id)}
                   onKeyDown={(event) => {
                     const step = zoneMoveKeys[event.key];
-                    if (!step || waiting || mediaRunning.current || gesture.current) return;
+                    if (
+                      !step ||
+                      locked.has(zone.id) ||
+                      waiting ||
+                      mediaRunning.current ||
+                      gesture.current
+                    )
+                      return;
                     event.preventDefault();
                     void commit({ kind: 'zone', id: zone.id, delta: step }, board.revision);
                   }}
                 >
-                  {zone.title}
+                  <RegionTitle
+                    region={zone}
+                    summary={summaries.zones.get(zone.id)}
+                    locked={locked.has(zone.id)}
+                  />
+                  {overview && !zone.settings?.collapsed && (
+                    <span className="overview-count">
+                      {summaries.zones.get(zone.id)?.total ?? 0} 张
+                    </span>
+                  )}
                 </button>
               </div>
             ))}
-          {board.nodes.map((node) => {
-            const override =
-              preview?.kind === 'node' && preview.id === node.id
-                ? preview.position
-                : node.zoneId && translation?.ids.has(node.zoneId)
-                  ? plus(node, translation.delta)
-                  : undefined;
-            const editing = editor?.kind === 'edit' && editor.node.id === node.id;
-            const visible = intersects(node, world);
-            if (
-              !editing &&
-              !visible &&
-              !(override && intersects({ ...node, ...override }, world)) &&
-              !(preview?.kind === 'node' && preview.id === node.id)
-            )
-              return null;
-            return (
-              <NodeCard
-                key={node.id}
-                node={node}
-                x={override?.x ?? node.x}
-                y={override?.y ?? node.y}
-                direct={!!override || !visible}
-                simple={overview}
-                searchHighlight={located?.kind === node.kind && located.id === node.id}
-                zoneHighlight={
-                  prospectiveMembers?.has(node.id)
-                    ? 'prospective'
-                    : !layoutPreviewOpen &&
-                        selectedZoneId !== null &&
-                        node.zoneId === selectedZoneId &&
-                        !prospectiveMembers
-                      ? 'selected'
-                      : undefined
-                }
-                loadMarkdownPreview={actions.loadMarkdownPreview}
-                editMarkdown={editMarkdown}
-                loadAsset={actions.loadAsset}
-                loadAttachmentPreview={actions.loadAttachmentPreview}
-                revealFile={actions.revealFile}
-                deleteMedia={deleteMedia}
-                refreshLink={refreshLink}
-                editLinkTitle={setLinkTitleTarget}
-                editFileName={setFileNameTarget}
-                openAttachment={openManagedFile}
-                previewing={previewingId === node.id}
-              />
-            );
-          })}
+          {inCanvas &&
+            board.nodes.map((node) => {
+              if (!cardIsShown(node)) return null;
+              const override =
+                preview?.kind === 'node' && preview.id === node.id
+                  ? preview.position
+                  : selectionDelta && translatingIds.has(node.id)
+                    ? plus(node, selectionDelta)
+                    : node.zoneId && translation?.ids.has(node.zoneId)
+                      ? plus(node, translation.delta)
+                      : undefined;
+              const editing = editor?.kind === 'edit' && editor.node.id === node.id;
+              const visible = intersects(node, world);
+              if (
+                !editing &&
+                !visible &&
+                !(override && intersects({ ...node, ...override }, world)) &&
+                !(preview?.kind === 'node' && preview.id === node.id)
+              )
+                return null;
+              return (
+                <NodeCard
+                  key={node.id}
+                  node={node}
+                  x={override?.x ?? node.x}
+                  y={override?.y ?? node.y}
+                  direct={!!override || !visible}
+                  simple={overview}
+                  selected={
+                    cardSelection.has(node.id) || !!(selectionBox && intersects(node, selectionBox))
+                  }
+                  searchHighlight={located?.kind === node.kind && located.id === node.id}
+                  zoneHighlight={
+                    prospectiveMembers?.has(node.id)
+                      ? 'prospective'
+                      : !layoutPreviewOpen &&
+                          selectedZoneId !== null &&
+                          node.zoneId === selectedZoneId &&
+                          !prospectiveMembers
+                        ? 'selected'
+                        : undefined
+                  }
+                  loadMarkdownPreview={actions.loadMarkdownPreview}
+                  loadBody={camera.zoom >= 1.25 ? actions.loadMarkdown : undefined}
+                  editMarkdown={editMarkdown}
+                  loadAsset={actions.loadAsset}
+                  loadAttachmentPreview={actions.loadAttachmentPreview}
+                  revealFile={actions.revealFile}
+                  deleteMedia={deleteMedia}
+                  refreshLink={refreshLink}
+                  editLinkTitle={setLinkTitleTarget}
+                  editFileName={setFileNameTarget}
+                  openAttachment={openManagedFile}
+                  previewing={previewingId === node.id}
+                />
+              );
+            })}
+          {selectionBox && (
+            <div
+              className="selection-marquee"
+              aria-hidden="true"
+              style={{
+                left: selectionBox.x,
+                top: selectionBox.y,
+                width: selectionBox.width,
+                height: selectionBox.height,
+              }}
+            />
+          )}
           {drawnBounds && (
             <div
               className="zone-draft"
@@ -1171,10 +1651,13 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
             />
           )}
           <ZoneGroupFrames
-            frames={frames}
+            frames={visibleFrames}
             world={world}
             selectedId={layoutPreviewOpen ? undefined : selectedGroup?.id}
+            summaries={summaries.groups}
+            locked={locked}
             select={selectGroup}
+            focus={(id) => focusRegion('group', id)}
             move={(group, delta) => {
               if (!waiting && !mediaRunning.current && !gesture.current) {
                 void commit(
@@ -1184,6 +1667,19 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
               }
             }}
           />
+          {drag?.guides?.map(({ axis, value, from, to }) => (
+            <div
+              key={axis}
+              aria-hidden="true"
+              className="alignment-guide"
+              data-axis={axis}
+              style={
+                axis === 'x'
+                  ? { left: value, top: from, height: to - from, width: 1 / camera.zoom }
+                  : { top: value, left: from, width: to - from, height: 1 / camera.zoom }
+              }
+            />
+          ))}
           {reflowPlan && (
             <Suspense fallback={null}>
               <LocalReflowGhosts plan={reflowPlan} />
@@ -1220,6 +1716,15 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         )}
       </div>
 
+      {inCanvas && (
+        <MapControls
+          board={board}
+          state={views}
+          size={size}
+          disabled={navigationBusy}
+          jump={jumpCamera}
+        />
+      )}
       <div className="canvas-tools" aria-label="缩放控制">
         {overview && <span className="canvas-view-mode">总览</span>}
         <button
@@ -1230,7 +1735,9 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         >
           −
         </button>
-        <output aria-label="当前缩放">{Math.round(camera.zoom * 100)}%</output>
+        <output aria-label="当前缩放">
+          {camera.zoom < 0.005 ? '<1' : Math.round(camera.zoom * 100)}%
+        </output>
         <button
           type="button"
           aria-label="放大"
@@ -1239,18 +1746,48 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         >
           +
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (!gesture.current) {
-              workingCamera.current = initialCamera;
-              paint();
-            }
-          }}
-        >
+        <button type="button" onClick={() => jumpCamera(initialCamera)}>
           复位
         </button>
       </div>
+      {focusView && (
+        <div
+          className="focus-controls"
+          role="group"
+          aria-label="聚焦视图"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              exitFocus();
+              viewport.current?.focus({ preventScroll: true });
+            }
+          }}
+        >
+          {focusedRegion && <strong>{focusedRegion.title}</strong>}
+          {focusedRegion && (
+            <label>
+              <input
+                type="checkbox"
+                checked={focusView.isolated}
+                onChange={(event) => {
+                  setFocusView({ ...focusView, isolated: event.currentTarget.checked });
+                  if (focusView.kind === 'zone') selectZone(focusView.id);
+                  else selectGroup(focusView.id);
+                }}
+              />
+              隐藏其他区域
+            </label>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              exitFocus();
+              viewport.current?.focus({ preventScroll: true });
+            }}
+          >
+            退出聚焦
+          </button>
+        </div>
+      )}
       {zoneHint && (
         <output className="zone-hint" aria-live="polite">
           {zoneHint}
@@ -1261,7 +1798,19 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
         <div className="zone-selection" role="group" aria-label={`编组设置 ${selectedGroup.title}`}>
           <strong>{selectedGroup.title}</strong>
           <span>{selectedGroup.zoneIds.length} 个分区</span>
-          <button type="button" disabled={reflowBusy} onClick={dissolveGroup}>
+          {selectedGroupSummary && <RegionDetails summary={selectedGroupSummary} />}
+          <RegionControls
+            key={selectedGroup.id}
+            settings={selectedGroup.settings}
+            busy={reflowBusy}
+            focus={() => focusRegion('group', selectedGroup.id)}
+            save={(settings, done) => saveRegion('group', selectedGroup.id, settings, done)}
+          />
+          <button
+            type="button"
+            disabled={reflowBusy || !!selectedGroup.settings?.locked}
+            onClick={dissolveGroup}
+          >
             解组
           </button>
         </div>
@@ -1269,14 +1818,19 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       {selectedZone && !drawingZone && !zoneDraft && !layoutPreviewOpen && (
         <div className="zone-selection" role="group" aria-label={`分区设置 ${selectedZone.title}`}>
           <strong>{selectedZone.title}</strong>
-          <span>{resizedBounds ? prospectiveMembers?.size : selectedMembers} 张卡片</span>
+          {selectedSummary && (
+            <RegionDetails
+              summary={selectedSummary}
+              count={resizedBounds ? prospectiveMembers?.size : selectedMembers}
+            />
+          )}
           {confirmZoneRemoval ? (
             <>
               <span>卡片会留在原位。</span>
               <button
                 type="button"
                 className="media-delete"
-                disabled={!!waiting || mediaBusy}
+                disabled={selectedZoneLocked || reflowBusy}
                 onClick={removeSelectedZone}
               >
                 确认删除分区
@@ -1287,10 +1841,32 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
             </>
           ) : (
             <>
-              <span>拖标题移动 · 拖边或角调大小</span>
               <button
                 type="button"
-                disabled={!selectedMembers || !!waiting || mediaBusy}
+                disabled={!selectedMembers || reflowBusy}
+                onClick={() => {
+                  const ids = browser.cards
+                    .filter(({ zoneId }) => zoneId === selectedZone.id)
+                    .map(({ id }) => id);
+                  setCardSelection(new Set(ids));
+                  setSelectionAnchor(ids[0] ?? null);
+                }}
+              >
+                {browser.filtered ? '全选分区内匹配卡片' : '全选分区卡片'}
+              </button>
+              <RegionControls
+                key={selectedZone.id}
+                settings={selectedZone.settings}
+                inheritedLock={selectedZoneLocked && !selectedZone.settings?.locked}
+                busy={reflowBusy}
+                focus={() => focusRegion('zone', selectedZone.id)}
+                save={(settings, done) => saveRegion('zone', selectedZone.id, settings, done)}
+              />
+              <button
+                type="button"
+                disabled={
+                  !selectedMembers || selectedZoneLocked || !selectedZoneExpanded || reflowBusy
+                }
                 onClick={compactSelectedZone}
               >
                 收紧分区
@@ -1298,7 +1874,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
               <button
                 type="button"
                 className="media-delete"
-                disabled={!!waiting || mediaBusy}
+                disabled={selectedZoneLocked || reflowBusy}
                 onClick={() => setConfirmZoneRemoval(true)}
               >
                 删除分区
@@ -1372,6 +1948,18 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
             </button>
           )}
         </div>
+      )}
+      {selectedCards.length > 0 && !layoutPreviewOpen && !drawingZone && !zoneDraft && (
+        <SelectionToolbar
+          cards={selectedCards}
+          locked={locked}
+          zones={board.zones}
+          revision={board.revision}
+          busy={!!waiting || mediaBusy || !!drag}
+          clear={clearSelection}
+          execute={runSelection}
+          align={alignSelection}
+        />
       )}
       {groupFormOpen ? (
         <Suspense fallback={null}>
@@ -1510,13 +2098,22 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
       <header className="desktop-header workspace-header">
         {boardControls}
         <CanvasToolbar
-          disabled={!!waiting || mediaBusy}
+          disabled={!!waiting || mediaBusy || !inCanvas}
           drawingZone={drawingZone}
+          selecting={selecting}
+          toggleSelection={() => {
+            cancelDraw();
+            setSelecting(!selecting);
+          }}
           snap={snap}
-          addFiles={(files) => addFiles(files, viewportCenter(), selectedZone?.id)}
-          addLink={(url, title) => addLink(url, viewportCenter(), title, selectedZone?.id)}
+          addFiles={(files) => addFiles(files, viewportCenter(), insertionZone?.id)}
+          addLink={(url, title) => addLink(url, viewportCenter(), title, insertionZone?.id)}
           newMarkdown={newMarkdown}
-          drawZone={startZoneDraft}
+          drawZone={() => {
+            setSelecting(false);
+            exitFocus();
+            startZoneDraft();
+          }}
           groupZones={() => {
             cancelDraw();
             setReflowPlan(null);
@@ -1524,6 +2121,7 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
             setGroupFormOpen(true);
           }}
           arrangeBoard={() => {
+            exitFocus();
             setReflowPlan(null);
             setGroupFormOpen(false);
             setBoardArrangementOpen(true);
@@ -1531,16 +2129,42 @@ export function Canvas({ board, actions, boardControls, sessionControls }: Canva
           toggleSnap={toggleSnap}
           retryIcons={missingIcons ? retryLinkIcons : undefined}
         >
+          <button
+            type="button"
+            className="sidebar-toggle"
+            aria-expanded={browser.open}
+            aria-label={browser.open ? '收起侧栏' : '展开侧栏'}
+            title="侧栏与视图"
+            onClick={() => browser.setOpen(!browser.open)}
+          >
+            ◧
+          </button>
           <CanvasSearch
             boardId={board.boardId}
             revision={board.revision}
             search={actions.searchBoard}
-            locate={locateSearchHit}
+            locate={(hit) => {
+              if (browser.filtered && (hit.kind === 'zone' || !browser.ids.has(hit.id)))
+                changeFilter(allCards);
+              locateSearchHit(hit);
+            }}
           />
         </CanvasToolbar>
         {sessionControls}
       </header>
-      {surface}
+      <div className="board-browser">
+        {(browser.open || !inCanvas || browser.filtered || browser.order !== 'position') && (
+          <ViewBar {...controls} />
+        )}
+        <div className="board-body">
+          {browser.open && (
+            <Sidebar {...controls} navigation={navigation} boardId={board.boardId}>
+              {inCanvas && results}
+            </Sidebar>
+          )}
+          {surface}
+        </div>
+      </div>
     </>
   );
 }
@@ -1551,7 +2175,9 @@ const NodeCard = memo(function NodeCard({
   y,
   direct,
   simple,
+  selected,
   loadMarkdownPreview,
+  loadBody,
   editMarkdown,
   loadAsset,
   loadAttachmentPreview,
@@ -1570,7 +2196,9 @@ const NodeCard = memo(function NodeCard({
   y: number;
   direct: boolean;
   simple: boolean;
+  selected: boolean;
   loadMarkdownPreview: BoardActions['loadMarkdownPreview'];
+  loadBody?: BoardActions['loadMarkdown'];
   editMarkdown: (node: MarkdownNode) => void;
   loadAsset: BoardActions['loadAsset'];
   loadAttachmentPreview: BoardActions['loadAttachmentPreview'];
@@ -1596,6 +2224,7 @@ const NodeCard = memo(function NodeCard({
       data-appearance={node.kind === 'markdown' ? (node.appearance ?? 'paper') : undefined}
       data-direct={direct}
       data-simple={simple}
+      data-selected-card={selected}
       style={{ width: node.width, height: node.height, transform: `translate(${x}px, ${y}px)` }}
       onDoubleClick={(event) => {
         const element = event.target instanceof Element ? event.target : null;
@@ -1606,6 +2235,7 @@ const NodeCard = memo(function NodeCard({
         <MarkdownCard
           node={node}
           load={loadMarkdownPreview}
+          loadBody={loadBody}
           edit={editMarkdown}
           reveal={revealFile}
           rename={editFileName}

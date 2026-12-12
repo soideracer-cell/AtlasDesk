@@ -1,5 +1,6 @@
 import {
   loadBoardArrangement,
+  lockedZoneIds,
   type BoardArrangementPlan,
   type BoardLayoutMode,
   type BoardState,
@@ -81,14 +82,16 @@ function BoardGhosts({
           </div>
         </div>
       ))}
-      {plan.locked.map(({ id, title, bounds }) => (
+      {plan.locked.map(({ id, title, bounds, persistent }) => (
         <div
           key={id}
           className="board-layout-locked"
           style={rectangleStyle(bounds)}
           data-board-layout-locked={id}
         >
-          <span>{title} · 已锁定</span>
+          <span>
+            {title} · {persistent ? '持久锁定' : '本次锁定'}
+          </span>
         </div>
       ))}
     </div>
@@ -122,6 +125,7 @@ export default function BoardArrangement({
   const [message, setMessage] = useState('');
   const stale = plan !== null && plan.base.revision !== board.revision;
   const groups = board.zoneGroups ?? [];
+  const persistent = lockedZoneIds(board);
   const grouped = new Set(groups.flatMap(({ zoneIds }) => zoneIds));
   const lockOptions = [
     ...groups.map(({ id, title, zoneIds }) => ({ id, title: `${title}（整组）`, zoneIds })),
@@ -185,11 +189,16 @@ export default function BoardArrangement({
               {layouts[mode]}布局将移动 {plan.zones.length} 个分区和 {plan.loose.length}{' '}
               张未分区卡片。
             </p>
-            {plan.locked.length > 0 && (
-              <p className="board-arrangement-locked-names">
-                已锁定 {plan.locked.map(({ title }) => title).join('、')}
-              </p>
-            )}
+            {([true, false] as const).map((lasting) => {
+              const names = plan.locked.filter(({ persistent }) => !!persistent === lasting);
+              return (
+                names.length > 0 && (
+                  <p className="board-arrangement-locked-names" key={String(lasting)}>
+                    {lasting ? '持久锁定' : '本次锁定'} {names.map(({ title }) => title).join('、')}
+                  </p>
+                )
+              );
+            })}
             <p>虚线表示原位置，蓝框表示目标位置，绿框表示锁定位置。</p>
             {stale && <p role="status">画布已更新，请重新预览后再应用。</p>}
             <div className="local-reflow-actions">
@@ -235,26 +244,33 @@ export default function BoardArrangement({
               <fieldset className="board-layout-locks" disabled={busy}>
                 <legend>锁定本次整理的分区</legend>
                 <div>
-                  {lockOptions.map(({ id, title, zoneIds }) => (
-                    <label key={id}>
-                      <input
-                        type="checkbox"
-                        checked={zoneIds.some((zoneId) => locked.has(zoneId))}
-                        onChange={(event) => {
-                          const checked = event.currentTarget.checked;
-                          setLocked((previous) => {
-                            const next = new Set(previous);
-                            for (const zoneId of zoneIds) {
-                              if (checked) next.add(zoneId);
-                              else next.delete(zoneId);
-                            }
-                            return next;
-                          });
-                        }}
-                      />
-                      <span>{title}</span>
-                    </label>
-                  ))}
+                  {lockOptions.map(({ id, title, zoneIds }) => {
+                    const lasting = zoneIds.some((zoneId) => persistent.has(zoneId));
+                    return (
+                      <label key={id}>
+                        <input
+                          type="checkbox"
+                          disabled={lasting}
+                          checked={lasting || zoneIds.some((zoneId) => locked.has(zoneId))}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setLocked((previous) => {
+                              const next = new Set(previous);
+                              for (const zoneId of zoneIds) {
+                                if (checked) next.add(zoneId);
+                                else next.delete(zoneId);
+                              }
+                              return next;
+                            });
+                          }}
+                        />
+                        <span>
+                          {title}
+                          {lasting && ' · 持久锁定'}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
               </fieldset>
             )}

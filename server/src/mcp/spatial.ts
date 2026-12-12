@@ -130,7 +130,7 @@ export async function moveZone(store: BoardStore, args: z.infer<typeof MoveInput
     movedNodes = 0;
   const receipt = await store.arrangeAtRevision(
     args.expectedRevision,
-    (board) => {
+    (board, locked) => {
       const source = board.zones.find((z) => z.id === args.zoneId);
       if (!source) throw new BoardError('NOT_FOUND', 'Zone not found');
       const group = board.zoneGroups?.find((g) => g.zoneIds.includes(source.id));
@@ -143,6 +143,8 @@ export async function moveZone(store: BoardStore, args: z.infer<typeof MoveInput
       const dx = args.by?.dx ?? args.to!.x - source.x;
       const dy = args.by?.dy ?? args.to!.y - source.y;
       if (dx === 0 && dy === 0) return { candidate: board };
+      if ([...ids].some((id) => locked.has(id)))
+        throw new BoardError('REGION_LOCKED', 'A locked region prevents this layout change');
       const zones = board.zones.filter((z) => ids.has(z.id));
       const cards = board.nodes.filter((n) => n.zoneId !== null && ids.has(n.zoneId));
       const outside: Rect[] = [
@@ -182,10 +184,10 @@ export async function arrangeBoard(store: BoardStore, args: z.infer<typeof Arran
   const { planBoardArrangement } = await loadBoardArrangement();
   let zoneCount = 0,
     nodeCount = 0;
-  const plan = (board: BoardState) => {
+  const plan = (board: BoardState, locked: ReadonlySet<string>) => {
     if (args.lockedZoneIds.some((id) => !board.zones.some((z) => z.id === id)))
       throw new BoardError('NOT_FOUND', 'Unknown locked zone');
-    const result = planBoardArrangement(board, args.mode, new Set(args.lockedZoneIds));
+    const result = planBoardArrangement(board, args.mode, new Set(args.lockedZoneIds), locked);
     if (result.kind === 'no-space')
       throw new BoardError('ZONE_NO_SPACE', 'Board layout exceeds world limits');
     if (result.kind !== 'ready') return { candidate: board };
@@ -196,8 +198,8 @@ export async function arrangeBoard(store: BoardStore, args: z.infer<typeof Arran
   };
   const receipt = await store.arrangeAtRevision(
     args.expectedRevision,
-    (board) => {
-      const planned = plan(board);
+    (board, locked) => {
+      const planned = plan(board, locked);
       return args.dryRun && !('code' in planned) ? { candidate: board } : planned;
     },
     'agent',

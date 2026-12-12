@@ -1,0 +1,92 @@
+.note-card-body {
+  height: calc(100% - 2.75rem);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.map-controls {
+  position: absolute;
+  right: 1rem;
+  top: 1rem;
+  display: grid;
+  justify-items: end;
+  gap: 0.35rem;
+  max-width: calc(100% - 2rem);
+  max-height: calc(100% - 6rem);
+  font-size: 0.8125rem;
+  z-index: 3;
+}
+.map-controls > button,
+.map-controls fieldset {
+  background: var(--surface);
+  border: 1px solid #466374;
+  border-radius: 0.6rem;
+}
+.map-controls > button[aria-expanded='true'] {
+  color: var(--accent);
+}
+.map-controls fieldset {
+  width: min(15rem, 100%);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.6rem;
+  box-shadow: var(--panel-shadow);
+}
+.map-controls svg {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.6;
+  background: #0e1823;
+  cursor: crosshair;
+}
+.map-controls form,
+.map-controls fieldset div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.3rem;
+  margin-top: 0.4rem;
+}
+.map-controls input {
+  background: #0e1823;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  padding: 0.25rem 0.5rem;
+  min-width: 0;
+  flex: 1;
+}
+.map-controls button {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.map-controls span {
+  color: var(--muted);
+}
+.canvas-viewport[data-detail='preview'] .canvas-node button {
+  display: none;
+}
+.canvas-viewport[data-detail='preview'] .note-card-preview p {
+  -webkit-line-clamp: 2;
+}
+.canvas-viewport[data-detail='preview'] .note-card-preview h2 {
+  font-size: 1.4rem;
+}
+.canvas-viewport[data-detail='preview'] .web-card-title {
+  font-size: 1.35rem;
+}
+.canvas-viewport[data-overview='true'] .canvas-zone:not([data-collapsed='true']) .zone-handle {
+  display: flex;
+  gap: 0.45rem;
+}
+.overview-count {
+  color: var(--accent);
+  flex: none;
+}
+.canvas-viewport .zone-handle:has(.overview-count) .region-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

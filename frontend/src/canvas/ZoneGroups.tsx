@@ -7,6 +7,7 @@ import {
   type ZoneGroup,
 } from '@atlasdesk/shared';
 import { zoneMoveKeys } from './arrangement.js';
+import { RegionTitle, type regionSummaries } from './RegionControls.js';
 
 export function groupFrames(groups: readonly ZoneGroup[], zones: readonly Zone[]) {
   if (groups.length === 0) return [];
@@ -22,41 +23,56 @@ export function ZoneGroupFrames({
   frames,
   world,
   selectedId,
+  summaries,
+  locked,
   select,
+  focus,
   move,
 }: {
   frames: ReturnType<typeof groupFrames>;
   world: Rect;
   selectedId?: string;
+  summaries: ReturnType<typeof regionSummaries>['groups'];
+  locked: ReadonlySet<string>;
   select: (id: string) => void;
+  focus: (id: string) => void;
   move: (group: ZoneGroup, delta: Point) => void;
 }) {
   return frames.map(({ group, bounds }) => {
     if (selectedId !== group.id && !intersects(bounds, world)) return null;
+    const isLocked = group.zoneIds.some((id) => locked.has(id));
     return (
       <div
         key={group.id}
         className="canvas-zone-group"
         data-zone-group={group.id}
         data-selected={selectedId === group.id}
-        style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
+        data-collapsed={!!group.settings?.collapsed}
+        data-locked={isLocked}
+        style={{
+          left: bounds.x,
+          top: bounds.y,
+          width: group.settings?.collapsed ? 0 : bounds.width,
+          height: group.settings?.collapsed ? 0 : bounds.height,
+        }}
       >
         <button
           type="button"
           className="zone-handle"
           data-zone-group-handle={group.id}
-          title={group.title}
+          title={group.settings?.description ?? group.title}
           aria-label={`移动编组 ${group.title}`}
           onClick={() => select(group.id)}
+          onDoubleClick={() => focus(group.id)}
           onKeyDown={(event) => {
             const delta = zoneMoveKeys[event.key];
-            if (!delta) return;
+            if (!delta || isLocked) return;
             event.preventDefault();
             select(group.id);
             move(group, delta);
           }}
         >
-          {group.title}
+          <RegionTitle region={group} summary={summaries.get(group.id)} locked={isLocked} />
         </button>
       </div>
     );

@@ -33,15 +33,17 @@ export async function startBoard(
     desktop = false,
     importRoot,
     toolsRoot,
+    port: requestedPort,
   }: {
     init?: boolean;
     offline?: boolean;
     desktop?: boolean;
     importRoot?: string;
     toolsRoot?: string;
+    port?: number;
   } = {},
 ) {
-  const port = await findPort();
+  const port = requestedPort ?? (await findPort());
   const origin = `http://${host}:${port}`;
   const child = spawn(
     process.execPath,

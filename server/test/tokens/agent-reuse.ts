@@ -111,7 +111,10 @@ async function checkSession(root: string, cwd: string) {
     const turns = [];
     let previousUsage: Record<string, number> = {};
     for (const [task, text] of [
-      ['T01', '刚连接到隔离的 AtlasDesk 画布，请报告当前版本号、卡片总数和分区总数。'],
+      [
+        'T01',
+        '请使用服务名为 atlasdesk 的本次隔离连接。刚连接到画布，请报告当前版本号、卡片总数和分区总数。',
+      ],
       [
         'T02',
         `请在这个画布中查到标题为「${matchTitle}」的网站，报告卡片 ID、所属分区 ID 和世界坐标。`,

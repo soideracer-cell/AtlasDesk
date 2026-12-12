@@ -126,7 +126,10 @@ export function mergeAgentLayout(board: BoardState, view: BoardState, candidate:
   );
   return BoardState.parse({
     ...board,
-    schemaVersion: zones.some(({ color }) => color !== undefined) ? 10 : board.schemaVersion,
+    schemaVersion:
+      board.schemaVersion < 10 && zones.some(({ color }) => color !== undefined)
+        ? 10
+        : board.schemaVersion,
     nodes,
     zones,
     ...(zoneGroups.length || board.zoneGroups ? { zoneGroups } : {}),

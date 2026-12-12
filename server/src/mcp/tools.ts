@@ -364,7 +364,7 @@ export function createBoardMcp(
     'batch_arrange',
     {
       description:
-        'Batch zone edits and moves. placeInZone appends and grows. layout:grid with zoneId needs no card list. Translate grouped zones and cards together.',
+        'Batch zone edits and moves. placeInZone appends and grows. layout:grid with zoneId needs no card list. Translate grouped zones and cards together. Respects persistent locks.',
       inputSchema: AgentArrangeInput,
       annotations: { idempotentHint: true, openWorldHint: false },
     },
@@ -372,7 +372,7 @@ export function createBoardMcp(
       result(() =>
         store.arrangeAtRevision(
           args.expectedRevision,
-          (board) => planAgentArrangement(board, args),
+          (board, locked) => planAgentArrangement(board, args, locked),
           'agent',
         ),
       ),
@@ -411,7 +411,7 @@ export function createBoardMcp(
     'arrange_board',
     {
       description:
-        'Pack zones, groups and loose cards. Locking one zone locks its group. dryRun:true previews counts only. Use batch_arrange grid inside one zone.',
+        'Pack zones, groups and loose cards. Respects persistent locks. Locking one zone for this run locks its group. dryRun:true previews counts only. Use batch_arrange grid inside one zone.',
       inputSchema: ArrangeInput,
       annotations: { openWorldHint: false },
     },

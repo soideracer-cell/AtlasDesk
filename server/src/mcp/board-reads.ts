@@ -6,9 +6,11 @@ import {
   Id,
   imageFileName,
   markdownFileName,
+  lockedZoneIds,
   MAX_NODES,
   MAX_SEARCH_QUERY_LENGTH,
   MAX_ZONES,
+  zoneLayout,
   type BoardState,
   type CanvasNode,
 } from '@atlasdesk/shared';
@@ -87,6 +89,7 @@ export function agentRevision(
   if (!overview && !zones) return { revision };
   const kinds = { link: 0, markdown: 0, file: 0, image: 0 };
   const counts = new Map<string | null, number>();
+  const locked = zones ? lockedZoneIds(board) : undefined;
   for (const { kind, zoneId } of board.nodes) {
     kinds[kind]++;
     counts.set(zoneId, (counts.get(zoneId) ?? 0) + 1);
@@ -98,10 +101,19 @@ export function agentRevision(
     kinds,
     unassigned: counts.get(null) ?? 0,
     ...(zones && {
-      ...(board.zoneGroups?.length && { zoneGroups: board.zoneGroups }),
-      zones: board.zones.map(({ id, title }) => ({ id, title, count: counts.get(id) ?? 0 })),
+      ...(board.zoneGroups?.length && { zoneGroups: board.zoneGroups.map(groupLayout) }),
+      zones: board.zones.map(({ id, title }) => ({
+        id,
+        title,
+        count: counts.get(id) ?? 0,
+        ...(locked?.has(id) && { locked: true }),
+      })),
     }),
   };
+}
+
+function groupLayout({ id, title, zoneIds }: NonNullable<BoardState['zoneGroups']>[number]) {
+  return { id, title, zoneIds };
 }
 
 export const MarkdownInput = z.strictObject({
@@ -326,13 +338,11 @@ export async function agentSnapshot(store: BoardStore, args: SnapshotOptions) {
         : zoneGroups?.length
           ? 3
           : 1;
-  const zones = legacy
-    ? board.zones.map((current) => {
-        const zone = { ...current };
-        delete zone.color;
-        return zone;
-      })
-    : board.zones;
+  const zones = board.zones.map((current) => {
+    const zone = zoneLayout(current);
+    if (legacy) delete zone.color;
+    return zone;
+  });
   const zoneIndices = new Map(zones.map(({ id }, index) => [id, index]));
   const nodes = layoutRows
     ? board.nodes.map(({ id, kind, zoneId }) => [
@@ -357,7 +367,7 @@ export async function agentSnapshot(store: BoardStore, args: SnapshotOptions) {
       nodes,
       ...(layoutRows && { nodeFields: ['id', 'kindIndex', 'zoneIndex'], nodeKinds: layoutKinds }),
       zones: includeCoordinates ? zones : zones.map(withoutCoordinates),
-      ...(zoneGroups?.length && { zoneGroups }),
+      ...(zoneGroups?.length && { zoneGroups: zoneGroups.map(groupLayout) }),
     },
     markdownSummaries,
     ...(!legacy && { nextCursor }),

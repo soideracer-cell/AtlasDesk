@@ -7,6 +7,8 @@ const labels = {
   'link-title': '网页改名',
   markdown: '编辑便签',
   'file-name': '文件改名',
+  'copy-cards': '批量复制',
+  'delete-cards': '批量删除',
 } satisfies Record<OperationHistoryItem['kind'], string>;
 
 export function OperationHistoryDialog({

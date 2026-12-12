@@ -107,9 +107,10 @@ test('groups the three 产品官网 categories, moves and organizes them, and un
     if (!group) throw new Error('Expected the group to be persisted');
     expect(grouped).toEqual({
       ...initial,
-      schemaVersion: 3,
+      schemaVersion: 11,
       revision: 1,
       zoneGroups: [{ id: group.id, title: '产品官网', zoneIds: categories.map(({ id }) => id) }],
+      regionActivity: { zones: {}, groups: { [group.id]: expect.any(String) } },
     });
     agent = await connectMcp(folder.root);
     expect((await agent.snapshot()).board.zoneGroups).toEqual(grouped.zoneGroups);
@@ -156,7 +157,9 @@ test('groups the three 产品官网 categories, moves and organizes them, and un
     await reorganize('整板整理');
     await layoutSettings.getByRole('checkbox', { name: '产品官网（整组）' }).check();
     await layoutSettings.getByRole('button', { name: '预览整板布局' }).click();
-    await expect(page.locator(`[data-board-layout-locked="${group.id}"]`)).toContainText('已锁定');
+    await expect(page.locator(`[data-board-layout-locked="${group.id}"]`)).toContainText(
+      '本次锁定',
+    );
     await preview.getByRole('button', { name: '取消预览' }).click();
     expect(await read()).toEqual(compacted);
     await reorganize('整板整理');
@@ -180,14 +183,34 @@ test('groups the three 产品官网 categories, moves and organizes them, and un
     expect(arranged.nodes).toEqual(compacted.nodes.map((card) => shift(card, delta.x, delta.y)));
     expect(arranged.zoneGroups).toEqual([group]);
 
+    const movedZoneIds = arranged.zones.flatMap(({ id, x, y }, index) => {
+      const before = compacted.zones[index];
+      return before?.x === x && before.y === y ? [] : [id];
+    });
+    const arrangedActivity = {
+      zones: {
+        ...compacted.regionActivity?.zones,
+        ...Object.fromEntries(movedZoneIds.map((id) => [id, expect.any(String)])),
+      },
+      groups: grouped.regionActivity?.groups,
+    };
     await undo.click();
     await expect(page.getByText('已撤销整板布局。')).toBeVisible();
-    expect(await waitForRevision(6)).toEqual({ ...compacted, revision: 6 });
+    expect(await waitForRevision(6)).toEqual({
+      ...compacted,
+      revision: 6,
+      regionActivity: arrangedActivity,
+    });
     await reorganize('整板整理');
     await layoutSettings.getByRole('button', { name: '预览整板布局' }).click();
     await preview.getByRole('button', { name: '应用整板布局' }).click();
     await expect(undo).toBeEnabled();
-    expect(await waitForRevision(7)).toEqual({ ...arranged, revision: 7 });
+    const redone = await waitForRevision(7);
+    expect(redone).toEqual({
+      ...arranged,
+      revision: 7,
+      regionActivity: arrangedActivity,
+    });
 
     await agent.close();
     agent = undefined;
@@ -199,7 +222,12 @@ test('groups the three 产品官网 categories, moves and organizes them, and un
     await groupSettings.getByRole('button', { name: '解组' }).click();
     await expect(groupHandle).toHaveCount(0);
     const ungrouped = await waitForRevision(8);
-    expect(ungrouped).toEqual({ ...arranged, revision: 8, zoneGroups: [] });
+    expect(ungrouped).toEqual({
+      ...arranged,
+      revision: 8,
+      zoneGroups: [],
+      regionActivity: { zones: redone.regionActivity?.zones, groups: {} },
+    });
   } finally {
     await agent?.close();
     await app?.stop();

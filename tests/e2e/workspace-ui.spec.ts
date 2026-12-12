@@ -130,6 +130,7 @@ test('keeps card contents readable up close and zone names readable in the overv
     await expect(canvas).toHaveAttribute('data-overview', 'true');
     await expect(page.getByText('总览', { exact: true })).toBeVisible();
     await expect(note).toHaveAttribute('data-simple', 'true');
+    await expect(makerLabel.locator('.overview-count')).toHaveText('3 张');
     await expect(note.getByText('先调平热床，再核对喷嘴温度。')).toHaveCount(0);
     for (const title of board.zones.map((zone) => zone.title)) {
       await expect(canvas.getByRole('button', { name: `移动分区 ${title}` })).toBeInViewport();

@@ -1,6 +1,9 @@
 import {
   ARRANGE_PATH,
   ZONE_GROUPS_PATH,
+  SELECTION_PATH,
+  REGION_SETTINGS_PATH,
+  zoneLayout,
   RETRY_ICONS_PATH,
   ASSETS_PATH,
   BOARD_PATH,
@@ -29,6 +32,8 @@ import {
   type ApplyHistoryRequest,
   type TrashActionRequest,
   type BatchArrangeRequest,
+  type CardSelection,
+  type SelectionMutation,
   type AttachmentMeta,
   type CreateMarkdownRequest,
   type CreateLinkRequest,
@@ -37,6 +42,7 @@ import {
   type UpdateMarkdownRequest,
   type PreviewOutcome,
   type ZoneGroupRequest,
+  type RegionSettingsRequest,
 } from '@atlasdesk/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localHeaders } from './local-headers.js';
@@ -71,7 +77,11 @@ export interface BoardActions extends NoteActions {
   loadTrash: (offset: number, signal: AbortSignal) => Promise<TrashResponse>;
   applyTrash: (id: string, request: TrashActionRequest) => Promise<SaveResult>;
   saveArrangement: (request: BatchArrangeRequest) => Promise<SaveResult>;
+  mutateSelection: (request: SelectionMutation) => Promise<SaveResult>;
+  exportSelection: (request: CardSelection) => Promise<{ directory: string; count: number }>;
+  openSelection: (request: CardSelection) => Promise<{ opened: number; failed: string[] }>;
   updateZoneGroups: (request: ZoneGroupRequest) => Promise<SaveResult>;
+  updateRegionSettings: (request: RegionSettingsRequest) => Promise<SaveResult>;
   searchBoard: (query: string, signal: AbortSignal) => Promise<BoardSearchResult>;
   loadAsset: (id: string, signal: AbortSignal) => Promise<Blob>;
   loadAttachmentPreview: (id: string, assetId: string, signal: AbortSignal) => Promise<Blob | null>;
@@ -318,6 +328,8 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
           return { kind: 'failed', message: '该节点 ID 已存在，请核对画布。' };
         if (body.error?.code === 'ZONE_GROUP_CONFLICT')
           return { kind: 'failed', message: '编组或区内卡片已有变化，请核对当前分区后重试。' };
+        if (body.error?.code === 'REGION_LOCKED')
+          return { kind: 'failed', message: '分区或编组已持久锁定，请解锁后重试。' };
         if (body.error?.code === 'UNDO_CONFLICT')
           return {
             kind: 'failed',
@@ -407,6 +419,26 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
       readBoardData(OPERATION_HISTORY_PATH, OperationHistoryResponse, signal),
     [readBoardData],
   );
+
+  async function selectionOutput<T>(action: 'export' | 'open', request: CardSelection) {
+    const headers = localHeaders(token, selectedBoardId);
+    headers.set('Content-Type', 'application/json');
+    const response = await fetch(`${SELECTION_PATH}/${action}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        expectedRevision: request.expectedRevision,
+        nodeIds: request.nodeIds,
+      }),
+    });
+    if (response.status === 401) onExpired();
+    if (response.status === 409) throw new Error('画布已更新或文件已变化，请重新核对选区。');
+    if (!response.ok)
+      throw new Error(
+        action === 'export' ? '无法导出选区，请检查文件是否仍能读取。' : '无法打开选区。',
+      );
+    return (await response.json()) as T;
+  }
   const loadTrash = useCallback(
     (offset: number, signal: AbortSignal) =>
       readBoardData(`${TRASH_PATH}?offset=${offset}`, TrashResponse, signal),
@@ -426,6 +458,9 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
   const actions: BoardActions = {
     loadHistory,
     applyHistory: (request) => mutate(OPERATION_HISTORY_PATH, 'POST', request),
+    mutateSelection: (request) => mutate(SELECTION_PATH, 'POST', request),
+    exportSelection: (request) => selectionOutput('export', request),
+    openSelection: (request) => selectionOutput('open', request),
     loadTrash,
     applyTrash: (id, request) => mutate(`${TRASH_PATH}/${id}`, 'POST', request),
     loadNoteVersions,
@@ -437,8 +472,15 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
         { expectedRevision },
         MarkdownMutationResult,
       ),
-    saveArrangement: (request) => mutate(ARRANGE_PATH, 'POST', request),
+    saveArrangement: (request) =>
+      mutate(ARRANGE_PATH, 'POST', {
+        ...request,
+        zoneOps: request.zoneOps.map((op) =>
+          op.op === 'upsert' ? { op: 'upsert', zone: zoneLayout(op.zone) } : op,
+        ),
+      }),
     updateZoneGroups: (request) => mutate(ZONE_GROUPS_PATH, 'POST', request),
+    updateRegionSettings: (request) => mutate(REGION_SETTINGS_PATH, 'POST', request),
     searchBoard,
     loadMarkdown,
     loadAsset,

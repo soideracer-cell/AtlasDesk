@@ -16,6 +16,7 @@ export const OperationHistoryItem = z.strictObject({
     'link-title',
     'markdown',
     'file-name',
+    'create-markdown',
     'copy-cards',
     'delete-cards',
     'tags',

@@ -3,8 +3,18 @@ import type { PageCopy, PageCopyRequest } from '@atlasdesk/shared';
 import { randomUUID } from 'node:crypto';
 import { applyTags, forgetTags } from './board-tags.js';
 import { tagPatch } from './history-patch.js';
-import { createReadStream } from 'node:fs';
-import { mkdir, open, readFile, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import {
+  copyFile,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rmdir,
+  stat,
+  unlink,
+} from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
@@ -28,6 +38,7 @@ import {
   MAX_IMAGE_BYTES,
   MAX_NODES,
   IMPORT_FILE_LIMITS,
+  fitsZoneContent,
   intersects,
   decodeMarkdown,
   effectiveLinkTitle,
@@ -61,7 +72,7 @@ import {
   type BoardMoveResult,
   type BoardMoveSelection,
   type BoardTransferUndoResult,
-  type CanvasNode,
+  CanvasNode,
   type CreateLinkRequest,
   type CreateMarkdownRequest,
   type ExternalAttachmentRequest,
@@ -95,6 +106,7 @@ import {
   activeGrant,
   agentContext,
   allowedZone,
+  roleAllows,
   assertAgentActive,
   assertVisibleNode,
   denyAgent,
@@ -143,6 +155,7 @@ import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 import { ChangeLog } from './change-log.js';
 import { regionActivity } from './region-activity.js';
 import {
+  fingerprint,
   layoutPatch,
   linkTitlePatch,
   restorePatch,
@@ -226,16 +239,32 @@ function assertUnlockedCards(board: BoardState, cards: readonly CanvasNode[]) {
   if (cards.some(({ zoneId }) => zoneId !== null && locked.has(zoneId))) rejectLockedRegion();
 }
 
+// Undoing a text edit restores the body but generates a new content ID and file stamp.
+function historyCardDigest(node: CanvasNode, kind: CardSetPatch['kind']) {
+  if (kind !== 'create-markdown') return transferNodeDigest([node]);
+  return fingerprint({ ...CanvasNode.parse(node), contentId: undefined, managed: undefined });
+}
+
 function cardSetPatch(
   board: BoardState,
   ids: ReadonlySet<string>,
   kind: CardSetPatch['kind'],
+  markdown?: string,
 ): CardSetPatch {
   return {
     kind,
     batchId: randomUUID(),
     cards: board.nodes.flatMap((card, index) =>
-      ids.has(card.id) ? [{ id: card.id, index, digest: transferNodeDigest([card]) }] : [],
+      ids.has(card.id)
+        ? [
+            {
+              id: card.id,
+              index,
+              digest: historyCardDigest(card, kind),
+              ...(markdown !== undefined && { bodyDigest: fingerprint(markdown) }),
+            },
+          ]
+        : [],
     ),
   };
 }
@@ -1210,7 +1239,7 @@ export class BoardStore {
       } as const;
       const { patch } = entry;
       if ('cards' in patch) {
-        const remove = (patch.kind === 'copy-cards') === (action === 'undo');
+        const remove = (patch.kind !== 'delete-cards') === (action === 'undo');
         return remove
           ? this.removeCardSet(board, patch, change)
           : this.restoreCardSet(board, patch, change);
@@ -1326,13 +1355,24 @@ export class BoardStore {
     const byId = new Map(board.nodes.map((card) => [card.id, card]));
     const records: TrashRecord[] = [];
     const deletedAt = new Date().toISOString();
-    for (const { id, digest } of patch.cards) {
+    for (const { id, digest, bodyDigest } of patch.cards) {
       const node = byId.get(id);
-      if (!node || transferNodeDigest([node]) !== digest || (await this.recovery.reserved(id)))
+      if (
+        !node ||
+        historyCardDigest(node, patch.kind) !== digest ||
+        (await this.recovery.reserved(id))
+      )
         throw new BoardError('UNDO_CONFLICT', 'A selected card has changed');
       const hasManagedFile = isManagedFile(node) && (await this.managedFileExists(id, node.name));
       if (isManagedFile(node) && hasManagedFile && !(await this.managedFilesCurrent([node])))
         throw new BoardError('UNDO_CONFLICT', 'A selected file changed outside the canvas');
+      if (
+        patch.kind === 'create-markdown' &&
+        (!hasManagedFile ||
+          node.kind !== 'markdown' ||
+          fingerprint((await this.readMarkdown(id)).markdown) !== bodyDigest)
+      )
+        throw new BoardError('UNDO_CONFLICT', 'The created note has changed');
       records.push({
         node,
         deletionId: patch.batchId,
@@ -1362,7 +1402,7 @@ export class BoardStore {
         !record ||
         record.deletionId !== patch.batchId ||
         ids.has(id) ||
-        transferNodeDigest([record.node]) !== digest ||
+        historyCardDigest(record.node, patch.kind) !== digest ||
         (record.node.zoneId !== null && !zoneIds.has(record.node.zoneId)) ||
         !(await this.recovery.checkTrashFile(record))
       )
@@ -1664,10 +1704,19 @@ export class BoardStore {
   }
 
   async importManagedFile(
-    request: AttachmentMeta,
+    request: AttachmentMeta & { markdown?: string },
     stream: Readable,
     appearance?: MarkdownNode['appearance'],
   ) {
+    const grant = activeGrant();
+    if (
+      grant &&
+      (!roleAllows(grant, 'edit') ||
+        !grant.content ||
+        !allowedZone(grant, request.zoneId ?? null) ||
+        request.markdown === undefined)
+    )
+      denyAgent();
     const incoming = await stageManagedFile(this.root, stream, this.disk).catch(
       (cause: unknown) => {
         throw new BoardError('STORAGE_UNAVAILABLE', 'Could not store imported file', undefined, {
@@ -1677,34 +1726,76 @@ export class BoardStore {
     );
     let published: ManagedFileNode | undefined;
     try {
-      return await this.mutate(request.expectedRevision, async (board) => {
-        assertNewNode(board, request.id);
-        const name = safeFileName(request.name);
-        const managed = await fileStamp(incoming);
-        const data = await managedNodeData(
-          name,
-          managed.size,
-          () => readFile(incoming),
-          normalizeRaster,
-          appearance,
-        );
-        const { position, stagedForZoneId } = creationPosition(board, request, data);
-        const destination = await managedFilePath(this.root, request.id, name, true);
-        await this.disk.rename(incoming, destination);
-        published = {
-          ...position,
-          ...data,
-          name,
-          id: request.id,
-          zoneId: position.zoneId ?? null,
-          managed: { stamp: (await fileStamp(destination)).stamp },
-        };
-        await this.disk.syncDirectory(dirname(destination));
-        return {
-          candidate: { ...board, nodes: [...board.nodes, published] },
-          fields: { node: published, ...(stagedForZoneId && { stagedForZoneId }) },
-        };
-      });
+      return await this.mutate(
+        request.expectedRevision,
+        async (board) => {
+          if (grant) {
+            if (board.boardId !== grant.boardId) denyAgent();
+            const zone = board.zones.find(({ id }) => id === request.zoneId);
+            const card = { x: request.x, y: request.y, ...MARKDOWN_NODE_SIZE };
+            if (request.zoneId && (!zone || !fitsZoneContent(zone, card))) denyAgent();
+            if (zone && lockedZoneIds(board).has(zone.id)) rejectLockedRegion();
+            if (board.zones.some((other) => other !== zone && intersects(other, card))) denyAgent();
+            if (!this.history.available)
+              throw new BoardError('STORAGE_UNAVAILABLE', 'Operation history is unavailable');
+            if (await this.recovery.reserved(request.id))
+              throw new BoardError('ID_EXISTS', 'Node ID is reserved');
+          }
+          assertNewNode(board, request.id);
+          const name = safeFileName(request.name);
+          const managed = await fileStamp(incoming);
+          const data = await managedNodeData(
+            name,
+            managed.size,
+            () => readFile(incoming),
+            normalizeRaster,
+            appearance,
+          );
+          const { position, stagedForZoneId } = grant
+            ? {
+                position: { x: request.x, y: request.y, zoneId: request.zoneId },
+                stagedForZoneId: undefined,
+              }
+            : creationPosition(board, request, data);
+          const destination = await managedFilePath(this.root, request.id, name, true);
+          if (grant) {
+            // Client-supplied IDs must not replace a file missing from the manifest.
+            await copyFile(incoming, destination, constants.COPYFILE_EXCL).catch(
+              (error: unknown) => {
+                if (hasCode(error, 'EEXIST'))
+                  throw new BoardError('ID_EXISTS', 'Note file already exists');
+                throw error;
+              },
+            );
+          } else await this.disk.rename(incoming, destination);
+          published = {
+            ...position,
+            ...data,
+            name,
+            id: request.id,
+            zoneId: position.zoneId ?? null,
+            managed: { stamp: (await fileStamp(destination)).stamp },
+          };
+          if (grant) {
+            const handle = await open(destination, 'r+');
+            try {
+              await handle.sync();
+            } finally {
+              await handle.close();
+            }
+          }
+          await this.disk.syncDirectory(dirname(destination));
+          return {
+            candidate: { ...board, nodes: [...board.nodes, published] },
+            fields: { node: published, ...(stagedForZoneId && { stagedForZoneId }) },
+          };
+        },
+        grant
+          ? (_, after) =>
+              cardSetPatch(after, new Set([request.id]), 'create-markdown', request.markdown)
+          : undefined,
+        grant ? 'agent' : 'ui',
+      );
     } catch (error) {
       if (published && !(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
         await discardManagedFile(this.root, published.id, published.name).catch(() => undefined);

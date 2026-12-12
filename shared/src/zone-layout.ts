@@ -40,6 +40,10 @@ function fits(bounds: Rect, card: Rect) {
   );
 }
 
+export function fitsZoneContent(zone: Zone, card: Rect) {
+  return fits(contentBounds(zone), card);
+}
+
 export function appendPositionInZone(
   zone: Zone,
   nodes: readonly CanvasNode[],

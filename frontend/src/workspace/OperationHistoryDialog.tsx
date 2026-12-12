@@ -8,6 +8,7 @@ const labels = {
   'link-title': '网页标题与个人描述',
   markdown: '编辑便签',
   'file-name': '文件改名',
+  'create-markdown': '创建便签',
   'copy-cards': '批量复制',
   'delete-cards': '批量删除',
 } satisfies Record<OperationHistoryItem['kind'], string>;

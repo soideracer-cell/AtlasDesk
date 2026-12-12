@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type APIRequestContext } from '@playwright/test';
@@ -68,6 +68,141 @@ async function grantClient(root: string, token: string) {
     args: [fileURLToPath(launcher), '--data-dir', root, '--grant-token', token],
   });
 }
+
+test('authorized Markdown creation survives restart and undoes separately from replacement', async ({
+  request,
+  page,
+}) => {
+  test.setTimeout(60000);
+  const folder = await temporaryBoard(false);
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  const peers: Peer[] = [];
+  try {
+    app = await startBoard(folder.root, { init: true });
+    const { origin, token } = app;
+    const headers = { Authorization: `Bearer ${token}` };
+    const zone = { id: randomUUID(), title: '总结区', x: 0, y: 0, width: 800, height: 600 };
+    expect(
+      (
+        await request.post(origin + ARRANGE_PATH, {
+          headers,
+          data: { expectedRevision: 0, moves: [], zoneOps: [{ op: 'upsert', zone }] },
+        })
+      ).ok(),
+    ).toBe(true);
+    const client = async (policy: Partial<CreateAgentGrant>) => {
+      const grant = await issue(request, origin, headers, { zoneIds: [zone.id], ...policy });
+      const peer = await grantClient(folder.root, grant.token);
+      peers.push(peer);
+      return peer;
+    };
+    const markdown = '# 中文总结 🌱\n\n```js\nconst 结果 = 42;\n```';
+    const args = {
+      expectedRevision: 1,
+      id: randomUUID(),
+      zoneId: zone.id,
+      x: 125,
+      y: 151,
+      markdown,
+    };
+    for (const peer of [await client({ content: true }), await client({ role: 'edit' })]) {
+      const reply = await tool(peer, 'create_markdown', args);
+      expect(reply).toHaveProperty('error');
+      expect(JSON.stringify(reply)).not.toContain('中文总结');
+    }
+    const edit = await client({ role: 'edit', content: true });
+    for (const override of [{ zoneId: null, x: -500 }, { zoneId: randomUUID() }, { x: 600 }]) {
+      expect(await tool(edit, 'create_markdown', { ...args, ...override })).toMatchObject({
+        error: { code: 'AGENT_ACCESS_DENIED' },
+      });
+    }
+    const created = await edit.client.callTool({ name: 'create_markdown', arguments: args });
+    expect(created.content).toEqual([
+      { type: 'text', text: JSON.stringify({ revision: 2, nodeId: args.id }) },
+    ]);
+    expect(created.structuredContent).toBeUndefined();
+    expect(await tool(edit, 'create_markdown', args)).toMatchObject({
+      error: { code: 'REVISION_CONFLICT' },
+    });
+    expect(await tool(edit, 'create_markdown', { ...args, expectedRevision: 2 })).toMatchObject({
+      error: { code: 'ID_EXISTS' },
+    });
+    const nodeId = args.id;
+    const body = { nodeId, body: true };
+    expect(await tool(edit, 'get', body)).toMatchObject({
+      data: { markdown, zoneId: zone.id, x: args.x, y: args.y },
+    });
+    const file = join(folder.root, 'files', nodeId, `便签-${nodeId.slice(0, 8)}.md`);
+    expect(await readFile(file, 'utf8')).toBe(markdown);
+    expect(
+      await tool(edit, 'write_markdown', { nodeId, expectedRevision: 2, markdown: '更新总结' }),
+    ).toEqual({ data: { revision: 3, changed: true } });
+    await Promise.all(peers.splice(0).map((peer) => peer.close()));
+    await app.stop();
+    app = await startBoard(folder.root);
+    await page.goto(app.origin);
+    await connect(page, app.token);
+    const note = page.locator('article.canvas-node-markdown');
+    await expect(note).toHaveCount(1);
+    await expect(note).toContainText('更新总结');
+    await page.keyboard.press('Control+z');
+    await expect(note).toContainText('中文总结');
+    expect(await readFile(file, 'utf8')).toBe(markdown);
+    const auth = { Authorization: `Bearer ${app.token}` };
+    const path = app.origin + NODES_PATH + '/' + nodeId + '/markdown';
+    expect(await (await request.get(path, { headers: auth })).json()).toMatchObject({ markdown });
+    await page.keyboard.press('Control+z');
+    await expect(note).toHaveCount(0);
+    await page.keyboard.press('Control+y');
+    await expect(note).toContainText('中文总结');
+    const access = await issue(request, app.origin, auth, {
+      role: 'edit',
+      content: true,
+      unassigned: true,
+      zoneIds: [zone.id],
+    });
+    const next = await grantClient(folder.root, access.token);
+    peers.push(next);
+    expect(
+      (
+        await request.put(path, {
+          headers: auth,
+          data: { expectedRevision: 6, markdown: '用户私有改动' },
+        })
+      ).ok(),
+    ).toBe(true);
+    const stale = await tool(next, 'write_markdown', {
+      nodeId,
+      expectedRevision: 6,
+      markdown: '过期覆盖',
+    });
+    expect(stale).toMatchObject({ error: { code: 'REVISION_CONFLICT' } });
+    expect(JSON.stringify(stale)).not.toContain('用户私有改动');
+    expect(await tool(next, 'get', body)).toMatchObject({ data: { markdown: '用户私有改动' } });
+    const existing = randomUUID();
+    const directory = join(folder.root, 'files', existing);
+    await mkdir(directory);
+    const original = join(directory, `便签-${existing.slice(0, 8)}.md`);
+    await writeFile(original, '保留原件');
+    const collision = await tool(next, 'create_markdown', {
+      ...args,
+      id: existing,
+      x: 460,
+      expectedRevision: 7,
+    });
+    expect(await readFile(original, 'utf8')).toBe('保留原件');
+    expect(collision).toMatchObject({ error: { code: 'ID_EXISTS' } });
+    const outside = { ...args, id: randomUUID(), zoneId: null, expectedRevision: 7 };
+    expect(await tool(next, 'create_markdown', outside)).toHaveProperty('error');
+    expect(await tool(next, 'create_markdown', { ...outside, x: -500 })).toEqual({
+      data: { revision: 8, nodeId: outside.id },
+    });
+  } finally {
+    await Promise.allSettled(peers.map((peer) => peer.close()));
+    await app?.stop();
+    await folder.dispose();
+  }
+});
 
 test('two live MCP clients see only authorized objects and cannot reuse cursors or revoked access', async ({
   request,

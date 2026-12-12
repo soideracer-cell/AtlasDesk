@@ -73,10 +73,17 @@ export const HistoryPatch = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('markdown'), ...pair(Note) }),
   z.strictObject({ kind: z.literal('file-name'), ...pair(FileLabel) }),
   z.strictObject({
-    kind: z.enum(['copy-cards', 'delete-cards']),
+    kind: z.enum(['create-markdown', 'copy-cards', 'delete-cards']),
     batchId: Id,
     cards: z
-      .array(z.strictObject({ id: Id, index: z.int().nonnegative(), digest: Fingerprint }))
+      .array(
+        z.strictObject({
+          id: Id,
+          index: z.int().nonnegative(),
+          digest: Fingerprint,
+          bodyDigest: Fingerprint.optional(),
+        }),
+      )
       .min(1)
       .max(MAX_NODES),
   }),
@@ -146,10 +153,13 @@ export function layoutPatch(before: BoardState, after: BoardState): HistoryPatch
   };
 }
 
-const fingerprint = (value: unknown) =>
+export const fingerprint = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export type CardSetPatch = Extract<HistoryPatch, { kind: 'copy-cards' | 'delete-cards' }>;
+export type CardSetPatch = Extract<
+  HistoryPatch,
+  { kind: 'create-markdown' | 'copy-cards' | 'delete-cards' }
+>;
 
 function overlaps(a: Rect, b: Rect) {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;

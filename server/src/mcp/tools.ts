@@ -6,6 +6,7 @@ import {
   Id,
   LinkTitle,
   Revision,
+  CreateMarkdownRequest,
   UpdateMarkdownRequest,
   type AgentGrant,
   type AgentRole,
@@ -92,6 +93,7 @@ const minimumRole: Readonly<Record<string, AgentRole>> = {
   move_zone: 'organize',
   arrange_board: 'organize',
   update_node: 'edit',
+  create_markdown: 'edit',
   write_markdown: 'edit',
   import_items: 'edit',
   list_import_files: 'edit',
@@ -106,7 +108,12 @@ function allows(grant: AgentGrant, name: string) {
   if (name === 'create_zone') return wholeBoard(grant);
   if (name === 'import_items') return grant.unassigned;
   if (name === 'list_import_files') return grant.files;
-  if (name === 'read_markdown' || name === 'read_image' || name === 'write_markdown')
+  if (
+    name === 'read_markdown' ||
+    name === 'read_image' ||
+    name === 'create_markdown' ||
+    name === 'write_markdown'
+  )
     return grant.content;
   if (name === 'preview_transfer' || name === 'transfer_cards') return grant.targets.length > 0;
   return true;
@@ -443,6 +450,25 @@ export function createBoardMcp(
     (args) => result(async () => changesSince(store, args), true),
   );
   if (grant) {
+    registerTool(
+      'create_markdown',
+      {
+        description:
+          'Create one 320×220 note at x,y (top left). Supply an authorized zoneId or null outside zones. Reuse the same UUID v4 id and revision on retry. Check get before retrying.',
+        inputSchema: CreateMarkdownRequest.omit({ stageIfFull: true, name: true }).extend({
+          zoneId: Id.nullable(),
+        }),
+        annotations: { destructiveHint: false, openWorldHint: false },
+      },
+      ({ zoneId, ...args }) =>
+        result(async () => {
+          const { revision, node } = await store.createManagedMarkdown({
+            ...args,
+            ...(zoneId && { zoneId }),
+          });
+          return { revision, nodeId: node.id };
+        }, true),
+    );
     registerTool(
       'write_markdown',
       {

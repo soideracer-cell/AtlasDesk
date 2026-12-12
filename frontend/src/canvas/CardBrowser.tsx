@@ -70,11 +70,13 @@ export function Sidebar({
   navigation,
   boardId,
   manageTags,
+  inspect,
   children,
 }: Controls & {
   navigation: Navigation;
   boardId: string;
   manageTags: () => void;
+  inspect: () => void;
   children: React.ReactNode;
 }) {
   const f = b.filter;
@@ -93,6 +95,9 @@ export function Sidebar({
             </option>
           ))}
         </select>
+        <button type="button" className="tags-entry" onClick={inspect}>
+          收件箱与资料健康
+        </button>
         <div className="card-scopes">
           {Object.entries(scopes).map(([key, label]) => (
             <button

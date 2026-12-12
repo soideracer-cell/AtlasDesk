@@ -42,6 +42,9 @@ import {
   ExternalEditApply,
   BOARDS_PATH,
   BoardSearchQuery,
+  MATERIAL_HEALTH_PATH,
+  LinkCheckRequest,
+  RevealInboxRequest,
   CreateBoardRequest,
   CREATE_ATTACHMENT_PATH,
   CREATE_MANAGED_FILE_PATH,
@@ -76,6 +79,7 @@ import {
   type MarkdownCardPreview,
 } from '@atlasdesk/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { inspectMaterials } from '../storage/material-health.js';
 import type { LinkPreview } from '../media/link-preview.js';
 import { diagnosticsFor } from '../mcp/diagnostics.js';
 import { rasterMime, type RasterSlots } from '../media/raster.js';
@@ -107,6 +111,7 @@ export function boardRoutes(
     agentSetup,
     agentRegistry,
     inspectData,
+    importDirectory,
     revealFile,
     openAttachment,
     hasSession,
@@ -117,6 +122,7 @@ export function boardRoutes(
     agentSetup?: AgentSetup;
     agentRegistry?: AgentRegistry;
     inspectData?: () => Promise<DataHealthReport>;
+    importDirectory?: import('../storage/import-directory.js').ImportDirectory;
     revealFile?: (path: string) => Promise<void>;
     openAttachment?: (path: string, format: ExternalAttachmentFormat) => Promise<void>;
     hasSession: (request: FastifyRequest) => boolean;
@@ -439,6 +445,49 @@ export function boardRoutes(
       return candidate === '*' || candidate === etag;
     });
     return match ? reply.code(304).send() : reply.send(board);
+  });
+
+  if (revealFile && importDirectory)
+    app.post(
+      `${MATERIAL_HEALTH_PATH}/reveal`,
+      { onRequest: requireToken },
+      async (request, reply) => {
+        const input = RevealInboxRequest.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid inbox path');
+        const path = await importDirectory.checkedPath(input.data.path);
+        await revealFile(path);
+        return reply.code(204).send();
+      },
+    );
+
+  app.route({
+    url: MATERIAL_HEALTH_PATH,
+    method: ['GET', 'POST'],
+    onRequest: requireToken,
+    handler: async (request, reply) => {
+      const { store: selected } = await selectBoard(request);
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      reply.raw.once('close', cancel);
+      try {
+        if (request.method === 'GET')
+          return await inspectMaterials(
+            selected,
+            importDirectory,
+            controller.signal,
+            !!revealFile && !!importDirectory,
+          );
+        const input = LinkCheckRequest.safeParse(request.body);
+        if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid link check');
+        const node = selected.linkAtRevision(input.data.nodeId, input.data.expectedRevision);
+        return await preview.check(node.url, controller.signal);
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        return reply;
+      } finally {
+        reply.raw.off('close', cancel);
+      }
+    },
   });
 
   app.get(BOARD_SEARCH_PATH, { onRequest: requireToken }, async (request, reply) => {

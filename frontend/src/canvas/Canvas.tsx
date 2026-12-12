@@ -86,6 +86,7 @@ import { RegionControls, RegionDetails, RegionTitle, regionSummaries } from './R
 import { SelectionToolbar, type SelectionCommand } from './SelectionToolbar.js';
 import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
 
+const MaterialHealthDialog = lazy(() => import('./MaterialHealthDialog.js'));
 const TagDialog = lazy(() =>
   import('./TagDialog.js').then((module) => ({ default: module.TagDialog })),
 );
@@ -178,6 +179,8 @@ export function Canvas({
   navigation,
 }: CanvasProps) {
   const browser = useCardBrowser(board);
+  const { opened: recordOpen } = browser;
+  const [healthOpen, setHealthOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
   const inCanvas = browser.view === 'canvas';
   const viewport = useRef<HTMLDivElement>(null);
@@ -341,10 +344,12 @@ export function Canvas({
 
   const editMarkdown = useCallback(
     (node: MarkdownNode) => {
-      if (!waiting && !mediaRunning.current)
+      if (!waiting && !mediaRunning.current) {
+        recordOpen(node.id);
         setEditor({ kind: 'edit', node, revision: board.revision });
+      }
     },
-    [board.revision, setEditor, waiting],
+    [board.revision, setEditor, waiting, recordOpen],
   );
 
   function viewportCenter() {
@@ -440,6 +445,7 @@ export function Canvas({
         }
         if (command.action === 'open') {
           const { opened, failed } = await actions.openSelection(command);
+          if (opened) recordOpen(command.nodeIds.filter((id) => !failed.includes(id)));
           const missing = selectedCards.filter(({ id }) => failed.includes(id)).map(nodeLabel);
           return failed.length
             ? `已打开 ${opened} 项，无法打开 ${failed.length} 项${missing.length ? `（${missing.join('、')}）` : ''}。`
@@ -579,13 +585,14 @@ export function Canvas({
       void runMedia(async () => {
         try {
           await actions.openManagedFile(id);
+          recordOpen(id);
           return '';
         } catch {
           return '无法打开托管文件。';
         }
       });
     },
-    [actions, runMedia],
+    [actions, runMedia, recordOpen],
   );
 
   function onPaste(event: ReactClipboardEvent<HTMLDivElement>) {
@@ -1082,7 +1089,7 @@ export function Canvas({
     if (!(target instanceof Element)) return;
     const id = target.closest('a.web-card-title[href]')?.closest<HTMLElement>('[data-node-id]')
       ?.dataset.nodeId;
-    if (id) browser.opened(id);
+    if (id) recordOpen(id);
   }
 
   function locateSearchHit(hit: Pick<SearchHit, 'id' | 'kind'>) {
@@ -2002,6 +2009,24 @@ export function Canvas({
           )}
         </div>
       )}
+      {healthOpen && (
+        <Suspense fallback={null}>
+          <MaterialHealthDialog
+            board={board}
+            times={browser.times}
+            reveal={actions.revealInbox}
+            inspect={actions.inspectMaterials}
+            check={actions.checkLink}
+            close={() => setHealthOpen(false)}
+            locate={(hit) => {
+              setHealthOpen(false);
+              if (browser.filtered && (hit.kind === 'zone' || !browser.ids.has(hit.id)))
+                changeFilter(allCards);
+              locateSearchHit(hit);
+            }}
+          />
+        </Suspense>
+      )}
       {tagsOpen && (
         <Suspense fallback={null}>
           <TagDialog
@@ -2277,6 +2302,7 @@ export function Canvas({
           {browser.open && (
             <Sidebar
               {...controls}
+              inspect={() => setHealthOpen(true)}
               manageTags={() => setTagsOpen(true)}
               navigation={navigation}
               boardId={board.boardId}

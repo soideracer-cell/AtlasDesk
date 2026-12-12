@@ -61,6 +61,7 @@ const contentSecurityPolicy = [
 ].join('; ');
 
 interface AppOptions {
+  importDirectory?: import('./storage/import-directory.js').ImportDirectory;
   allowedHosts: readonly string[];
   staticRoot?: string;
   store: BoardStore;
@@ -85,6 +86,7 @@ export function buildApp({
   agentSetup,
   agentRegistry,
   inspectData,
+  importDirectory,
   library,
   revealFile,
   openAttachment,
@@ -164,6 +166,7 @@ export function buildApp({
     agentSetup,
     agentRegistry,
     inspectData,
+    importDirectory,
     revealFile,
     openAttachment,
     hasSession,

@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import type { LinkCheck } from '@atlasdesk/shared';
 import { Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip } from 'node:zlib';
 import { MAX_LINK_TITLE_LENGTH } from '@atlasdesk/shared';
@@ -246,6 +248,70 @@ export class LinkPreview {
     }
   }
 
+  private async destination(url: URL, signal: AbortSignal, budget: PreviewBudget) {
+    previewHostname(url);
+    const proxy = await this.options.proxyFor?.(url, signal);
+    const resolve =
+      this.options.resolve ??
+      (proxy
+        ? async (hostname: string) => {
+            const key = `${proxy.origin}|${hostname}`;
+            const cached = budget.addresses.get(key);
+            if (cached) return cached;
+            const addresses = await resolveProxiedAddresses(proxy, hostname, signal);
+            budget.addresses.set(key, addresses);
+            return addresses;
+          }
+        : resolveAddresses);
+    const target = await pinPublicTarget(url, signal, resolve);
+    return { target, proxy };
+  }
+
+  private checking = false;
+  private nextCheck = 0;
+
+  async check(raw: string, cancel: AbortSignal): Promise<LinkCheck> {
+    if (this.checking) return { outcome: 'busy' };
+    this.checking = true;
+    const timeout = AbortSignal.timeout(this.options.deadlineMs ?? 12000);
+    const signal = AbortSignal.any([timeout, cancel]);
+    try {
+      return await completeBeforeDeadline(this.checkHeaders(new URL(raw), signal), signal);
+    } catch {
+      cancel.throwIfAborted();
+      return { outcome: timeout.aborted ? 'timeout' : 'unknown' };
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private async checkHeaders(url: URL, signal: AbortSignal): Promise<LinkCheck> {
+    const budget: PreviewBudget = { redirects: 2, addresses: new Map() };
+    for (;;) {
+      const wait = this.nextCheck - performance.now();
+      if (wait > 0) await delay(Math.ceil(wait), undefined, { signal });
+      const { target, proxy } = await this.destination(url, signal, budget);
+      signal.throwIfAborted();
+      const transport = this.options.transport ?? requestPinned;
+      this.nextCheck = performance.now() + 1000;
+      const response = await transport(target, '*/*', signal, proxy);
+      try {
+        signal.throwIfAborted();
+        const { status, headers } = response;
+        if (redirectStatuses.has(status) && headers.location && budget.redirects-- > 0) {
+          url = new URL(headers.location, url);
+          continue;
+        }
+        if (status === 404 || status === 410) return { outcome: 'broken', status };
+        if (status === 401) return { outcome: 'login', status };
+        if (status === 403) return { outcome: 'restricted', status };
+        return { outcome: status >= 200 && status < 300 ? 'ok' : 'unknown', status };
+      } finally {
+        response.close();
+      }
+    }
+  }
+
   private async download(
     url: URL,
     signal: AbortSignal,
@@ -259,21 +325,7 @@ export class LinkPreview {
     for (;;) {
       signal.throwIfAborted();
       if (sameOrigin && url.origin !== sameOrigin) throw new Error('Icon origin changed');
-      previewHostname(url);
-      const proxy = await this.options.proxyFor?.(url, signal);
-      const resolve =
-        this.options.resolve ??
-        (proxy
-          ? async (hostname: string) => {
-              const key = `${proxy.origin}|${hostname}`;
-              const cached = budget.addresses.get(key);
-              if (cached) return cached;
-              const addresses = await resolveProxiedAddresses(proxy, hostname, signal);
-              budget.addresses.set(key, addresses);
-              return addresses;
-            }
-          : resolveAddresses);
-      const target = await pinPublicTarget(url, signal, resolve);
+      const { target, proxy } = await this.destination(url, signal, budget);
       const response = await transport(
         target,
         type === 'html'

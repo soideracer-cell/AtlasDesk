@@ -1,5 +1,5 @@
 import { MAX_NODES, parseCardUrl, type CanvasNode, type LinkNode } from '@atlasdesk/shared';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 
 export type LinkTimes = { starred?: number; opened?: number };
 export function useLinkTimes(boardId: string) {
@@ -22,19 +22,28 @@ export function useLinkTimes(boardId: string) {
     }
     return result;
   });
-  function record(id: string, update: LinkTimes) {
-    const next = new Map(times);
-    next.delete(id);
-    next.set(id, { ...times.get(id), ...update });
-    if (next.size > MAX_NODES) next.delete(next.keys().next().value!);
-    setTimes(next);
-    try {
-      localStorage.setItem(key, JSON.stringify([...next]));
-    } catch {
-      /* Keep the session copy. */
-    }
-  }
-  return { times, record };
+  const record = useCallback(
+    (ids: string | string[], update: LinkTimes) => {
+      const next = new Map(times);
+      for (const id of typeof ids === 'string' ? [ids] : ids) {
+        next.delete(id);
+        next.set(id, { ...times.get(id), ...update });
+        if (next.size > MAX_NODES) next.delete(next.keys().next().value!);
+      }
+      setTimes(next);
+      try {
+        localStorage.setItem(key, JSON.stringify([...next]));
+      } catch {
+        /* Keep the session copy. */
+      }
+    },
+    [times, key],
+  );
+  const opened = useCallback(
+    (id: string | string[]) => record(id, { opened: Date.now() }),
+    [record],
+  );
+  return { times, record, opened };
 }
 
 export function groupDomains(nodes: readonly CanvasNode[]) {

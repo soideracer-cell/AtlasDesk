@@ -176,6 +176,7 @@ async function main() {
     },
   );
   const app = buildApp({
+    importDirectory,
     allowedHosts,
     staticRoot,
     store,

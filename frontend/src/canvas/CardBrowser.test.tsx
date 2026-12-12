@@ -41,10 +41,12 @@ test('restores stars and most recent distinct destinations only on the same boar
     );
   const first = mount('first');
   act(() => first.result.current.star('2'));
+  act(() => first.result.current.opened(['0', '2']));
   for (const id of ['0', '2', '0']) act(() => first.result.current.visit(id));
   first.unmount();
   const second = mount('second');
   expect(second.result.current.favorites.size).toBe(0);
+  expect(second.result.current.times.size).toBe(0);
   act(() => second.result.current.setFilter({ ...allCards, scope: 'recent' }));
   expect(second.result.current.cards).toHaveLength(0);
   second.unmount();
@@ -55,6 +57,11 @@ test('restores stars and most recent distinct destinations only on the same boar
   });
   expect(again.result.current.cards.map((node) => node.id)).toEqual(['0', '2']);
   expect(again.result.current.favorites.has('2')).toBe(true);
+  expect(again.result.current.times.get('0')?.opened).toBeGreaterThan(0);
+  expect(again.result.current.times.get('2')?.opened).toBe(
+    again.result.current.times.get('0')?.opened,
+  );
+  expect(again.result.current.times.has('1')).toBe(false);
   act(() => again.result.current.star('2'));
   expect(again.result.current.favorites.size).toBe(0);
   again.unmount();

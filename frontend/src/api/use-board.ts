@@ -1,5 +1,8 @@
 import {
   TAGS_PATH,
+  MaterialHealth,
+  MATERIAL_HEALTH_PATH,
+  LinkCheck,
   TagSuggestions,
   type TagRequest,
   type LinkBatch,
@@ -89,6 +92,9 @@ export interface BoardActions extends NoteActions {
   openSelection: (request: CardSelection) => Promise<{ opened: number; failed: string[] }>;
   updateZoneGroups: (request: ZoneGroupRequest) => Promise<SaveResult>;
   updateRegionSettings: (request: RegionSettingsRequest) => Promise<SaveResult>;
+  revealInbox: (path: string) => Promise<void>;
+  inspectMaterials: (signal: AbortSignal) => Promise<MaterialHealth>;
+  checkLink: (nodeId: string, expectedRevision: number, signal: AbortSignal) => Promise<LinkCheck>;
   searchBoard: (
     query: string,
     signal: AbortSignal,
@@ -277,6 +283,33 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
       return MarkdownCardPreview.parse(await response.json());
     },
     [token, onExpired, selectedBoardId],
+  );
+
+  const healthRequest = useCallback(
+    async (signal: AbortSignal, body?: { nodeId: string; expectedRevision: number }) => {
+      const headers = localHeaders(token, selectedBoardId);
+      if (body) headers.set('Content-Type', 'application/json');
+      const response = await fetch(MATERIAL_HEALTH_PATH, {
+        headers,
+        method: body ? 'POST' : 'GET',
+        body: body ? JSON.stringify(body) : undefined,
+        cache: 'no-store',
+        signal,
+      });
+      if (response.status === 401 && !signal.aborted) onExpired();
+      if (!response.ok) throw new Error('Unable to inspect materials');
+      return response.json() as Promise<unknown>;
+    },
+    [token, selectedBoardId, onExpired],
+  );
+  const inspectMaterials = useCallback(
+    async (signal: AbortSignal) => MaterialHealth.parse(await healthRequest(signal)),
+    [healthRequest],
+  );
+  const checkLink = useCallback(
+    async (nodeId: string, expectedRevision: number, signal: AbortSignal) =>
+      LinkCheck.parse(await healthRequest(signal, { nodeId, expectedRevision })),
+    [healthRequest],
   );
 
   const searchBoard = useCallback(
@@ -513,6 +546,20 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
       }),
     updateZoneGroups: (request) => mutate(ZONE_GROUPS_PATH, 'POST', request),
     updateRegionSettings: (request) => mutate(REGION_SETTINGS_PATH, 'POST', request),
+    revealInbox: async (path) => {
+      const headers = localHeaders(token, selectedBoardId);
+      headers.set('Content-Type', 'application/json');
+      const response = await fetch(`${MATERIAL_HEALTH_PATH}/reveal`, {
+        headers,
+        method: 'POST',
+        body: JSON.stringify({ path }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (response.status === 401) onExpired();
+      if (!response.ok) throw new Error('Could not reveal inbox file');
+    },
+    inspectMaterials,
+    checkLink,
     searchBoard,
     loadMarkdown,
     loadAsset,

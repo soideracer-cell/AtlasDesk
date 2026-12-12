@@ -97,7 +97,7 @@ export function useCardBrowser(board: BoardState) {
   const [view, setView] = useState<View>('canvas');
   const [filter, setFilter] = useState(allCards);
   const [order, setOrder] = useState<Order>('position');
-  const { times, record } = useLinkTimes(board.boardId);
+  const { times, record, opened } = useLinkTimes(board.boardId);
   const domains = useMemo(() => groupDomains(board.nodes), [board.nodes]);
   const [stars, saveStars] = useLocalIds('atlasdesk.favorites.' + board.boardId);
   const [recent, saveRecent] = useLocalIds('atlasdesk.recent.' + board.boardId);
@@ -137,7 +137,7 @@ export function useCardBrowser(board: BoardState) {
     setOrder,
     domains,
     times,
-    opened: (id: string) => record(id, { opened: Date.now() }),
+    opened,
     favorites,
     star,
     visit,

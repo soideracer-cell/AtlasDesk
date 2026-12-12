@@ -38,6 +38,7 @@ export type ReadImportFile = (
 
 export interface ImportDirectory {
   read: ReadImportFile;
+  checkedPath: (requested: string) => Promise<string>;
   runImport: <T>(operation: () => Promise<T>) => Promise<T>;
   list: (request: ListImportFilesRequest) => Promise<{
     importDirectory: string;
@@ -217,6 +218,13 @@ export async function allowFileImports(
   let imports = Promise.resolve();
   return {
     read,
+    async checkedPath(requested) {
+      try {
+        return (await inspect(allowedParts(requested))).physical;
+      } catch (error) {
+        throw importError(error, root);
+      }
+    },
     list,
     runImport(operation) {
       const result = imports.then(operation);

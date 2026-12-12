@@ -2256,6 +2256,26 @@ export class BoardStore {
     }
   }
 
+  async inspectOriginals(board: BoardState, signal: AbortSignal) {
+    const missing: string[] = [],
+      unreadable: string[] = [];
+    await checkInBatches(board.nodes, async (node) => {
+      signal.throwIfAborted();
+      if (node.kind === 'link') return;
+      try {
+        if (isManagedFile(node)) await managedFilePath(this.root, node.id, node.name);
+        else if (node.kind === 'markdown') await legacyNotePath(this.root, node.contentId);
+        else
+          await this.assetPath(
+            node.kind === 'image' ? (node.originalAsset ?? node.asset) : node.asset,
+          );
+      } catch (error) {
+        (hasCode(error, 'ENOENT', 'ENOTDIR') ? missing : unreadable).push(node.id);
+      }
+    });
+    return { missing, unreadable };
+  }
+
   managedPath(id: string): Promise<string> {
     return this.enqueueWrite(async () => {
       const board = this.read();

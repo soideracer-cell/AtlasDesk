@@ -1,6 +1,6 @@
 # AtlasDesk 版本开发路线与验收标准
 
-更新于 2026-12-12 · 适用范围为 v0.4.6 至 v1.0.0 · **v0.5.0 已发布，v0.6.0 通过代码验收，v0.7.0 开发中**
+更新于 2026-12-13 · 适用范围为 v0.4.6 至 v1.0.0 · **v0.5.0 已发布，v0.6.0 通过代码验收，v0.7.0 开发中**
 
 本文件替换原《下一版本开发记录》，作为后续排期和验收入口。旧大纲、细则和历史建议仅供追溯。已交付行为查 [技术规范](TECH_SPEC.md)，历次发布查 [里程碑](MILESTONES.md)。需求发生调整时，先更新这里的版本、编号、范围和验收条件，再按新范围开发。
 
@@ -10,7 +10,7 @@ AtlasDesk 是本地优先、由用户和 Agent 共同使用的可视化资料工
 
 - **已发布** · [v0.5.0](MILESTONES.md#v050-交付记录)，源码提交 `8df8234`。050-01～050-05 均已交付，正式便携包通过隔离升级、旧配置连接、重启及回退。[GitHub Release](https://github.com/soideracer-cell/AtlasDesk/releases/tag/v0.5.0)
 - **验收入口** · 自动化基准默认使用 [v0.5.0 正式基线](benchmarks/mcp-v0.5.0.json)。交付证据见 [自动化报告](benchmarks/v0.5.0-automation.md) 和 [真实 Agent 报告](benchmarks/v0.5.0-agent.md)。
-- **下一开发入口** · v0.6.0 的 060-01～060-05 已在 `7cde377` 通过代码验收，用户体验和 Windows 便携包隔离验收待做。v0.7.0 的 070-01～070-04 已通过代码验收。下一步 070-05 收件箱与资料健康报告，复用授权目录、网址规范化和重叠检查。正式版仍为 v0.5.0。
+- **下一开发入口** · v0.6.0 的 060-01～060-05 已在 `7cde377` 通过代码验收，用户体验和 Windows 便携包隔离验收待做。v0.7.0 的 070-01～070-05 已通过代码验收。下一步 070-06 卡片引用与关系。正式版仍为 v0.5.0。
 
 | 版本 | 交付主题 | 主要验收场景 |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ AtlasDesk 是本地优先、由用户和 Agent 共同使用的可视化资料工
 
   验收：导入含中文、子目录、重复项和非法协议的书签，逐项说明处理结果。导出后在空画布重导，有效标题和网址可核对。刷新网页元数据不覆盖个人描述。旧数据缺少时间时显示未知。
 
-- [ ] **070-05 · P1 · 收件箱与资料健康报告**
+- [x] **070-05 · P1 · 收件箱与资料健康报告**
 
   需求：区分磁盘 Inbox 待导入文件和已入板未分类卡片。集中报告重复链接、缺失文件、空标题、长期未用、空分区和重叠。网络失效检查由用户启用，支持取消、限速与重试。
 
@@ -343,5 +343,6 @@ AtlasDesk 是本地优先、由用户和 Agent 共同使用的可视化资料工
 | 2026-12-12 | 070-02 | 已通过代码验收 | 基于 `6cfa7fa`，Windows x64、Chrome 158.0.8127.108。100 篇合成便签含中文、混合大小写及 emoji，浏览器与真实 STDIO 分 5 页命中相同 34 个 ID，组合筛选后相同 5 个。验证 101 条浏览器分页、重命名、删除、旧游标拒绝、跨区隔离、正文权限、不可读标记和片段限长。首轮夹具缺 assets，补齐后复跑通过。日期仅限保留的操作历史，按授权画布逐板查询，附件正文待 080-04。`pnpm check` 226 项通过，构建成功，Chrome 68 项通过，7 项可选跳过。自动化 Token 初次清单 5615/4105 超限，保留日期校验并简化发现描述后 5437/3948，44/44 通过、对照 v0.5.0 无偏差。真实 Codex CLI 冷连接 T01–T08 正文 39、125、151、476、311、87、2114、431 Token，零全板快照，复用 T01–T02 通过。可回退 `6cfa7fa`，无新数据迁移。下一步 070-03。[检查](../validation-results/07002-check-final.log) · [构建](../validation-results/07002-build.log) · [Chrome](../validation-results/07002-full.log) · [初测](../validation-results/v070-02-first/summary.md) · [自动化 Token](../validation-results/v070-02-tokens/summary.md) · [真实 Agent](../validation-results/v070-02-agent/report.json) · [复用](../validation-results/v070-02-agent/reuse.json) |
 | 2026-12-12 | 070-03 | 已通过代码验收 | 基于 `a4d3943`，Windows x64、Chrome 158.0.8127.108。粘贴、拖入、嵌套 HTML 书签及独立 STDIO 验证默认端口、主机大小写、同批重复、定位、跳过、保留和无效项计数。书签样本新增 1、跳过 2、失败 1，已有卡片不变。不同协议、路径、业务查询顺序及片段均保留。受限连接不据隐藏卡片判重，重复重试无新增时版本不变。并发仅一批成功，重启保留原始输入。混合批次先复现跳过网址后文件错误序号偏移，保留输入索引修复并补回归。全量 Chrome 69 项通过、7 项可选跳过，修正序号后 `pnpm check` 227 项通过、构建成功，Chrome 导入与授权及性能复测 6 项通过，500/2000 卡各 5 秒帧间隔中位 16.7 ms、P95 16.9 ms，外部应用和系统剪贴板 5 项未启用。自动化 Token 44/44，v0.5.0 基线 170 项比较通过，清单 5449/3960。真实 Codex CLI 冷连接 T01–T08 正文 39、136、168、721、311、87、2106、431 Token，零全板快照，复用 T01–T02 通过，执行于错误序号修正前。旧版回退使用升级前备份。下一步 070-04，书签导出、个人描述、访问记录及域名聚合待做，未发布。[检查](../validation-results/07003-check-verified.log) · [构建](../validation-results/07003-build-final.log) · [Chrome](../validation-results/07003-full.log) · [错误复现](../validation-results/07003-index-before.log) · [定向与性能](../validation-results/07003-postfix.log) · [自动化 Token](../validation-results/v070-03-verified-tokens/summary.md) · [真实 Agent](../validation-results/v070-03-agent/report.json) · [复用](../validation-results/v070-03-agent/reuse.json) |
 | 2026-12-12 | 070-04 | 已通过代码验收 | v0.7.0 基于 `6e9b55f`，Windows x64、Chrome 158.0.8127.108。合成 HTML 含中文目录、特殊字符、子域、重复及非法协议，逐项回执新增 3、跳过 1、失败 1。按域名分组导出并在独立空画布重导，3 条标题与网址一致。星标、打开链接及刷新页面验证本地时间，旧数据未知。个人描述经网页摘要更新、重启、撤销与重做后独立保存，验证过期版本、清除、全文检索、旧快照和受限 get。浏览器只记录打开动作，目录仅供核对，导出不含个人描述和时间。`pnpm check` 228 项通过，构建成功，Chrome 全量 70 项通过、7 项可选跳过，授权与书签定向复测 4 项通过，500/2000 卡另测各 5 秒，中位帧间隔 16.7 ms、P95 16.9 ms。外部应用及系统剪贴板 5 项未启用。自动化 Token 44/44，v0.5.0 基线 170 项比较通过，清单 5449/3960。真实 Codex CLI 冷连接 T01–T08 正文 39、125、169、478、311、87、2143、431 Token，零全板快照，复用 T01–T02 通过。回退旧代码使用升级前备份。下一步 070-05，未发布。[检查](../validation-results/07004-check.log) · [构建](../validation-results/07004-build-final.log) · [Chrome](../validation-results/07004-full.log) · [授权与书签](../validation-results/07004-permissions.log) · [性能](../validation-results/07004-perf.log) · [自动化 Token](../validation-results/v070-04-tokens/summary.md) · [真实 Agent](../validation-results/v070-04-agent/report.json) · [复用](../validation-results/v070-04-agent/reuse.json) |
+| 2026-12-13 | 070-05 | v0.7.0 基于 `636dcbc`，Windows x64 / Chrome 158.0.8127.108。隔离 Inbox、未分类和六类异常可筛选、定位、忽略、复查，离线零 DNS 且原件不变。受控响应验证登录、失效、超时、限速、取消和重试，未访问真实网站或启动资源管理器。修正测试 Promise 兼容性后 [check](../validation-results/07005-check-verified.log) 237 项、[构建](../validation-results/07005-final-build.log) 通过，富文本包仍有体积提示。[Chrome](../validation-results/07005-full.log) 71 通过、7 跳过，[性能补跑](../validation-results/07005-perf.log) 500/2000 卡 p95 均 16.8 ms，Office 与系统剪贴板 5 项未启用。 | [离线](../validation-results/v070-05-final-tokens/summary.md) 44/44、170 比较零偏差，清单 5449/3960。[真实 Agent](../validation-results/v070-05-agent/report.json) 前六项通过，额度恢复后 [T07/T08](../validation-results/v070-05-agent-retry/report.json) 和 [会话复用](../validation-results/v070-05-agent-retry/reuse.json) 通过，正文依次 39/136/162/474/303/87/2106/431，均在预算内。无格式迁移，可回退 636dcbc。下一步 070-06，用户与便携包验收待做。 |
 
 后续记录须链接自动化 Token 报告和真实 Agent 验收记录，注明基线与超限处理。另需包含版本和提交、执行环境、场景与样本、预期和实测、未覆盖项、回退方法及证据链接。只登记可复核结果。

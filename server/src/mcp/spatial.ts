@@ -1,3 +1,4 @@
+import { overlaps, visitOverlaps } from '../storage/overlaps.js';
 import { randomUUID } from 'node:crypto';
 import {
   applyArrangement,
@@ -48,10 +49,6 @@ export const ArrangeInput = z.strictObject({
 const paging = { cursor: Cursor.optional(), limit: z.int().min(1).max(100).default(20) };
 export const OverlapInput = z.strictObject({ ...paging, zoneId: Id.optional() });
 export const ChangesInput = z.strictObject({ ...paging, since: Revision });
-
-function overlaps(a: Rect, b: Rect) {
-  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-}
 
 // Test the preferred row and the rows immediately above/below each obstacle.
 // Sweeping each row in both directions avoids iterating over empty world pixels.
@@ -214,26 +211,16 @@ export function checkOverlap(
   if (zoneId && !board.zones.some((z) => z.id === zoneId))
     throw new BoardError('NOT_FOUND', 'Zone not found');
   const { start, token } = pageStart(board, cursor, ['check_overlap', zoneId]);
-  const boxes = [...board.zones, ...board.nodes].sort((a, b) => a.x - b.x);
   const items: { a: string; b: string; pair: string }[] = [];
   let total = 0;
-  for (const [index, a] of boxes.entries()) {
-    const aZone = 'zoneId' in a ? a.zoneId : a.id;
-    for (let j = index + 1; j < boxes.length; j++) {
-      const b = boxes[j]!;
-      if (b.x >= a.x + a.width) break;
-      const bZone = 'zoneId' in b ? b.zoneId : b.id;
-      if (zoneId && aZone !== zoneId && bZone !== zoneId) continue;
-      if (aZone === bZone && (!('zoneId' in a) || !('zoneId' in b))) continue;
-      if (!overlaps(a, b)) continue;
-      if (total++ < start || items.length >= limit) continue;
-      items.push({
-        a: a.id,
-        b: b.id,
-        pair: ('zoneId' in a ? 'node' : 'zone') + '-' + ('zoneId' in b ? 'node' : 'zone'),
-      });
-    }
-  }
+  visitOverlaps(board, zoneId, (a, b) => {
+    if (total++ < start || items.length >= limit) return;
+    items.push({
+      a: a.id,
+      b: b.id,
+      pair: ('zoneId' in a ? 'node' : 'zone') + '-' + ('zoneId' in b ? 'node' : 'zone'),
+    });
+  });
   if (cursor && start >= total) throw new BoardError('VALIDATION_ERROR', 'Invalid overlap offset');
   return {
     revision: board.revision,

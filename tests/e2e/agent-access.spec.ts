@@ -641,3 +641,102 @@ test('the Inbox switch controls both file discovery and direct import', async ({
     await Promise.all([folder.dispose(), inbox.dispose()]);
   }
 });
+
+test('shared notes survive cancelled draft, confirmed summary and undo', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60000);
+  const folder = await temporaryBoard(false);
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  let peer: Peer | undefined;
+  try {
+    app = await startBoard(folder.root, { init: true });
+    const { origin, token } = app;
+    const headers = { Authorization: 'Bearer ' + token };
+    const sources = Array.from({ length: 15 }, (_, i) => ({
+      id: randomUUID(),
+      name: '观察' + i + '.md',
+      x: 150 + 350 * (i % 5),
+      y: 180 + 250 * Math.floor(i / 5),
+      markdown: ['步行', '骑行', '公交'][i % 3] + '通勤 ' + (10 + i) + ' 分钟',
+    }));
+    for (const [expectedRevision, source] of sources.entries()) {
+      const response = await request.post(origin + CREATE_MARKDOWN_PATH, {
+        headers,
+        data: { ...source, expectedRevision },
+      });
+      expect(response.ok(), await response.text()).toBe(true);
+    }
+    const manifest = () => readFile(join(folder.root, 'board.json'), 'utf8');
+    const original = await manifest();
+    const files = () =>
+      Promise.all(sources.map((s) => readFile(join(folder.root, 'files', s.id, s.name), 'utf8')));
+    const before = await files();
+    const grant = await issue(request, origin, headers, {
+      label: '通勤总结',
+      role: 'edit',
+      content: true,
+      unassigned: true,
+    });
+    const client = await grantClient(folder.root, grant.token);
+    peer = client;
+    await page.setViewportSize({ width: 2400, height: 1100 });
+    await page.goto(origin);
+    await connect(page, token);
+    const cards = page.locator('article.canvas-node-markdown');
+    await expect(cards).toHaveCount(15);
+    const bounds = (await page.getByRole('region', { name: '画布' }).boundingBox())!;
+    await page.getByRole('button', { name: '框选', exact: true }).click();
+    await page.mouse.move(bounds.x + 110, bounds.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 1880, bounds.y + 930, { steps: 5 });
+    await page.mouse.up();
+    async function draft() {
+      await page.getByRole('button', { name: '共享选区' }).click({ timeout: 3000 });
+      await page
+        .getByRole('dialog', { name: '共享选区' })
+        .getByRole('button', { name: /通勤总结/ })
+        .click();
+      await expect(page.getByText('已共享 15 张', { exact: false })).toBeVisible();
+      const { data } = await tool(client, 'revision', { selection: true });
+      expect(data).toEqual({ revision: 15, nodeIds: sources.map((s) => s.id) });
+      const lines = [];
+      for (const nodeId of data!.nodeIds as string[]) {
+        const reply = await tool(client, 'get', { nodeId, body: true, compact: true });
+        lines.push(reply.data!.markdown);
+      }
+      expect(lines).toEqual(before);
+      return { expectedRevision: data!.revision, markdown: '# 通勤总结\n\n' + lines.join('\n') };
+    }
+    const first = await draft();
+    await page.getByRole('button', { name: '停止共享' }).click();
+    expect(await manifest()).toBe(original);
+    expect(await files()).toEqual(before);
+    const confirmed = await draft();
+    expect(confirmed).toEqual(first);
+    const id = randomUUID();
+    expect(
+      await tool(client, 'create_markdown', { ...confirmed, id, x: 1950, y: 180, zoneId: null }),
+    ).toEqual({ data: { revision: 16, nodeId: id } });
+    await expect(cards).toHaveCount(16);
+    const summary = cards.filter({ hasText: '通勤总结' });
+    await expect(summary).toBeVisible();
+    const created = JSON.parse(await manifest()) as { nodes: { id: string }[] };
+    expect(created.nodes.find((n) => n.id === id)).toMatchObject({ x: 1950, y: 180, zoneId: null });
+    expect(
+      await readFile(join(folder.root, 'files', id, '便签-' + id.slice(0, 8) + '.md'), 'utf8'),
+    ).toBe(confirmed.markdown);
+    await page.keyboard.press('Control+z');
+    await expect(cards).toHaveCount(15);
+    await expect(summary).toHaveCount(0);
+    const restored = JSON.parse(await manifest()) as { nodes: unknown[]; revision: number };
+    expect(restored.revision).toBe(17);
+    expect(restored.nodes).toEqual((JSON.parse(original) as { nodes: unknown[] }).nodes);
+    expect(await files()).toEqual(before);
+  } finally {
+    await peer?.close();
+    await app?.stop();
+    await folder.dispose();
+  }
+});

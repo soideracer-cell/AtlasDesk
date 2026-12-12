@@ -377,10 +377,10 @@ Windows、Intel Core i5-8400、无头 Chrome 158.0.8127.108 下，42% 缩放时�
 
 继续开发从 `main` 开始。需要复现 v0.4.6 时，检出 `v0.4.6` 并按上面的打包步骤构建。如果要让 Agent 整理画布，请按 [连接 MCP Agent](#连接-mcp-agent) 操作。
 
-后续版本按[版本开发路线与验收标准](<docs/AtlasDesk 下一版本开发记录.md>)排期。先确认当前版本、需求编号和工作区已有进度，再按以下顺序阅读。
+后续版本按[版本开发路线与验收标准](<docs/AtlasDesk 下一版本开发记录.md#从哪里开始>)排期。先确认任务编号、验收条件和工作区已有进度，再用下表定位实现与回归。以下资料按变更范围查阅。
 
 1. 本 README 的[本地启动](#本地启动)、[本地数据与恢复](#本地数据与恢复)和[验证](#验证)，了解怎么启动、隔离数据和运行检查。
-2. [技术规范](docs/TECH_SPEC.md)和[架构审阅](docs/ARCHITECTURE_REVIEW.md)，了解画布目录、每张画布的提交规则、MCP 边界和网页抓取约束。
+2. 查[技术规范](docs/TECH_SPEC.md)中对应的画布提交、MCP 边界或网页抓取约束。[架构审阅](docs/ARCHITECTURE_REVIEW.md)记录 v0.4.4 的风险，当前行为以源码和测试核对。
 3. [共享画布契约](shared/src/board.ts)、[共享接口定义](shared/src/index.ts)及[代码与测试规范](docs/CODE_AND_TEST_STANDARDS.md)。用源码和现有测试核对数据字段和边界行为。
 
 | 维护主题             | 实现入口                                                                                                                                                           | 优先运行的回归                                                                                                             |
@@ -391,6 +391,8 @@ Windows、Intel Core i5-8400、无头 Chrome 158.0.8127.108 下，42% 缩放时�
 | MCP 连接、导入与整理 | [`server/src/mcp/`](server/src/mcp/)                                                                                                                               | [`mcp.test.ts`](server/test/mcp.test.ts)、[`agent-content.spec.ts`](tests/e2e/agent-content.spec.ts)                       |
 
 用临时数据目录或仓库的测试夹具验证，个人的 `AtlasDesk-Data/`、`Inbox/` 和 Agent 配置无需复制到工作区。先运行相关回归，提交前按变更范围执行[验证](#验证)中的检查。
+
+涉及选区共享与授权时，先查 [授权面板](frontend/src/agent/AgentAccessPanel.tsx)、[连接登记](server/src/mcp/agent-registry.ts)、[访问上下文](server/src/mcp/access-context.ts)和[授权场景](tests/e2e/agent-access.spec.ts)。涉及写入时，沿[画布路由](server/src/routes/board.ts)或 [MCP 工具](server/src/mcp/tools.ts)追到对应的存储方法，核对权限、版本和恢复行为。
 
 ### 发布 Windows 便携版
 

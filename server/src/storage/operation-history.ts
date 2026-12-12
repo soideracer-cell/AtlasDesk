@@ -123,6 +123,27 @@ export class OperationHistory {
     }
   }
 
+  // Time filters refer to recorded operations, not inferred file modification dates.
+  activeSince(date: string) {
+    const ids = new Set<string>();
+    for (const { createdAt, patch } of this.entries) {
+      if (createdAt.slice(0, 10) < date) continue;
+      if (patch.kind === 'layout') {
+        for (const item of [...patch.nodes, ...patch.zones]) ids.add(item.id);
+      } else if (patch.kind === 'tags') {
+        for (const { before, after } of patch.tags) {
+          const a = new Set(before?.value.nodeIds),
+            b = new Set(after?.value.nodeIds);
+          for (const id of a) if (!b.has(id)) ids.add(id);
+          for (const id of b) if (!a.has(id)) ids.add(id);
+        }
+      } else if ('cards' in patch) {
+        for (const card of patch.cards) ids.add(card.id);
+      } else ids.add(patch.id);
+    }
+    return ids;
+  }
+
   list() {
     return [...this.entries].reverse().map((entry) =>
       OperationHistoryItem.parse({

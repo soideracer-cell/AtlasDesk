@@ -48,3 +48,72 @@ it('caches full text by board and content version and reports unreadable notes w
   expect((await search.search(other, '末尾', readOther, signal)).hits).toHaveLength(0);
   expect(readOther).toHaveBeenCalledOnce();
 });
+
+it('combines link metadata, tag, zone and activity filters before reading note content', async () => {
+  const zoneId = randomUUID(),
+    id = randomUUID();
+  const board: BoardState = {
+    schemaVersion: 12,
+    boardId: randomUUID(),
+    revision: 4,
+    zones: [
+      {
+        id: zoneId,
+        title: '分区',
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        settings: { description: '每周素材' },
+      },
+    ],
+    nodes: [
+      {
+        id,
+        kind: 'link',
+        zoneId,
+        url: 'https://EXAMPLE.test/review',
+        title: '文档',
+        description: '测试描述',
+        favicon: null,
+        x: 40,
+        y: 50,
+        width: 320,
+        height: 160,
+      },
+      {
+        id: randomUUID(),
+        kind: 'markdown',
+        zoneId: null,
+        contentId: randomUUID(),
+        x: 920,
+        y: 100,
+        width: 320,
+        height: 220,
+      },
+    ],
+    labeling: {
+      tags: [{ id: randomUUID(), name: 'ReviewTag', color: '#abc123', nodeIds: [id] }],
+      filters: [],
+    },
+  };
+  const reader = new BoardSearch();
+  const read = vi.fn(async () => {
+    throw new Error('Unexpected read');
+  });
+  const signal = new AbortController().signal;
+  for (const term of ['描述', 'example.test', 'reviewtag', '文档']) {
+    const result = await reader.search(board, term, read, signal, {
+      zoneId,
+      kind: 'link',
+      tag: 'ＲｅｖｉｅｗＴａｇ',
+      active: new Set([id]),
+    });
+    expect(result).toMatchObject({ hits: [{ id }], incomplete: false, total: 1 });
+  }
+  expect(await reader.search(board, '素材', read, signal, { zoneId })).toMatchObject({
+    hits: [{ id: zoneId, kind: 'zone' }],
+  });
+  expect((await reader.search(board, '文档', read, signal, { active: new Set() })).total).toBe(0);
+  expect(read).not.toHaveBeenCalled();
+});

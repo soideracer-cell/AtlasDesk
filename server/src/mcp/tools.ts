@@ -25,6 +25,7 @@ import {
   RevisionInput,
   agentGet,
   agentList,
+  agentSearch,
   agentNode,
   agentSnapshot,
   GetInput,
@@ -160,7 +161,7 @@ export function createBoardMcp(
     'snapshot',
     {
       description:
-        'Avoid expensive snapshot({}) except for full export. For zones use revision({zones:true}). compact:true gives [id,kindIndex,zoneIndex|null] into board.nodeKinds/zones (same as all four includes false). For geometry select fields. Scope by zoneIds and limit. Pass nextCursor as cursor.',
+        'snapshot({}) exports everything. Prefer revision({zones:true}). compact:true gives [id,kindIndex,zoneIndex|null] into board.nodeKinds/zones. Select fields for geometry. Page via nextCursor.',
       inputSchema: SnapshotInput,
       annotations: readOnly,
     },
@@ -170,7 +171,7 @@ export function createBoardMcp(
     'revision',
     {
       description:
-        'Verify connection. overview:true adds counts by kind. zones:true also lists zone IDs, titles, counts and groups. No card bodies.',
+        'Connect. overview:true counts kinds. zones:true adds IDs, titles, counts and groups.',
       inputSchema: RevisionInput,
       annotations: readOnly,
     },
@@ -184,21 +185,21 @@ export function createBoardMcp(
     'search',
     {
       description:
-        'Match name or URL substring, ignoring case. Prefer compact:true (10 IDs/names, total, revision) or countOnly:true. Override fields/limit. Pass nextCursor as cursor.',
+        'Name/URL. compact:true or countOnly:true. fullText:true adds Markdown, tags, descriptions and snippets. since: UTC history date. Page via cursor.',
       inputSchema: SearchInput,
       annotations: readOnly,
     },
-    (args) =>
+    (args, extra) =>
       result(
-        async () => agentList(visibleBoard(store.read()), args, args.query),
-        args.compact || args.countOnly,
+        () => agentSearch(store, args, extra.signal),
+        args.compact || args.countOnly || args.fullText || !!args.tag || !!args.since,
       ),
   );
   registerTool(
     'list',
     {
       description:
-        'Browse by kind or zoneId (null: unassigned). Prefer compact:true (10 IDs/names, total, revision) or countOnly:true. Override fields/limit. Pass nextCursor as cursor.',
+        'zoneId:null for unassigned. compact:true returns 10 IDs/names, total, revision. Or countOnly:true. Page via nextCursor.',
       inputSchema: ListInput,
       annotations: readOnly,
     },

@@ -2161,7 +2161,7 @@ export function Canvas({
             ◧
           </button>
           <CanvasSearch
-            boardId={board.boardId}
+            board={board}
             revision={board.revision}
             search={actions.searchBoard}
             locate={(hit) => {

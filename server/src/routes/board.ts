@@ -78,7 +78,6 @@ import type { LinkPreview } from '../media/link-preview.js';
 import { diagnosticsFor } from '../mcp/diagnostics.js';
 import { rasterMime, type RasterSlots } from '../media/raster.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
-import { BoardSearch } from '../storage/board-search.js';
 import { AttachmentPreviews } from '../media/attachment-previews.js';
 import { summarizeMarkdownCard } from '../media/markdown-summary.js';
 import type { BoardLibrary } from '../storage/board-library.js';
@@ -124,7 +123,6 @@ export function boardRoutes(
     retryIcons: (selected: BoardStore) => { queued: number; missing: number };
   },
 ) {
-  const search = new BoardSearch();
   const attachmentPreviews = new AttachmentPreviews();
   app.addHook('onClose', () => attachmentPreviews.close());
   const notePreviews = new Map<string, MarkdownCardPreview>();
@@ -449,7 +447,8 @@ export function boardRoutes(
     reply.raw.once('close', abort);
     try {
       const { store: selected } = await selectBoard(request);
-      return await selected.search(search, input.data.q, controller.signal);
+      const { q, ...options } = input.data;
+      return await selected.search(q, controller.signal, options);
     } catch (error) {
       if (!controller.signal.aborted) throw error;
       return reply;

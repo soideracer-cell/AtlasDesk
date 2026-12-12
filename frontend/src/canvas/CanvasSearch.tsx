@@ -1,4 +1,11 @@
-import { MAX_SEARCH_QUERY_LENGTH, type BoardSearchResult, type SearchHit } from '@atlasdesk/shared';
+import {
+  type BoardState,
+  type SearchFilters,
+  MAX_SEARCH_RESULTS,
+  MAX_SEARCH_QUERY_LENGTH,
+  type BoardSearchResult,
+  type SearchHit,
+} from '@atlasdesk/shared';
 import { useEffect, useRef, useState } from 'react';
 import type { BoardActions } from '../api/use-board.js';
 
@@ -10,12 +17,12 @@ type SearchState = {
 };
 
 export function CanvasSearch({
-  boardId,
+  board,
   revision,
   search,
   locate,
 }: {
-  boardId: string;
+  board: BoardState;
   revision: number;
   search: BoardActions['searchBoard'];
   locate: (hit: SearchHit) => void;
@@ -26,7 +33,20 @@ export function CanvasSearch({
   const [value, setValue] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<SearchState | null>(null);
+  const { boardId } = board;
   const query = value.trim();
+  const [filters, setFilters] = useState<SearchFilters>({});
+  const [page, setPage] = useState({ revision, offset: 0 });
+  const offset = page.revision === revision ? page.offset : 0;
+  function change(next: SearchFilters) {
+    setFilters(Object.fromEntries(Object.entries(next).filter(([, v]) => !!v)));
+    setPage({ revision, offset: 0 });
+    setAttempt((a) => a + 1);
+  }
+  function navigate(offset: number) {
+    setPage({ revision, offset });
+    setAttempt((a) => a + 1);
+  }
 
   useEffect(() => {
     const element = dialog.current;
@@ -43,13 +63,13 @@ export function CanvasSearch({
       const publish = (result: BoardSearchResult | null) => {
         if (!controller.signal.aborted) setState({ query, revision, attempt, result });
       };
-      void search(query, controller.signal).then(publish, () => publish(null));
+      void search(query, controller.signal, filters, offset).then(publish, () => publish(null));
     }, 200);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, query, revision, attempt, search]);
+  }, [open, query, revision, attempt, search, filters, offset]);
 
   const current =
     state?.query === query && state.revision === revision && state.attempt === attempt
@@ -106,9 +126,84 @@ export function CanvasSearch({
               placeholder="分区、网址、文件名或 Markdown 正文"
               maxLength={MAX_SEARCH_QUERY_LENGTH}
               value={value}
-              onChange={(event) => setValue(event.target.value)}
+              onChange={(event) => {
+                setValue(event.target.value);
+                navigate(0);
+              }}
             />
+            <div className="search-conditions">
+              <select
+                aria-label="搜索类型"
+                value={filters.kind ?? ''}
+                onChange={(e) =>
+                  change({ ...filters, kind: e.target.value as SearchFilters['kind'] })
+                }
+              >
+                <option value="">所有类型</option>
+                <option value="markdown">便签</option>
+                <option value="link">网页</option>
+                <option value="file">文件</option>
+                <option value="image">图片</option>
+              </select>
+              <select
+                aria-label="搜索分区"
+                value={filters.zoneId ?? ''}
+                onChange={(e) => change({ ...filters, zoneId: e.target.value })}
+              >
+                <option value="">所有分区</option>
+                <option value="loose">未分区</option>
+                {board.zones.map((z) => (
+                  <option key={z.id} value={z.id}>
+                    {z.title}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="搜索标签"
+                value={filters.tag ?? ''}
+                onChange={(e) => change({ ...filters, tag: e.target.value })}
+              >
+                <option value="">所有标签</option>
+                {board.labeling?.tags.map((t) => (
+                  <option key={t.id} value={t.name}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+              <button type="button" onClick={() => change({})}>
+                清除条件
+              </button>
+              <label>
+                已保留的操作记录起始日（UTC）
+                <input
+                  type="date"
+                  value={filters.since ?? ''}
+                  onChange={(e) => change({ ...filters, since: e.target.value })}
+                />
+              </label>
+            </div>
           </form>
+          {result && (offset > 0 || result.truncated) && (
+            <div className="search-conditions">
+              <button
+                type="button"
+                disabled={!offset}
+                onClick={() => navigate(Math.max(0, offset - MAX_SEARCH_RESULTS))}
+              >
+                上一页
+              </button>
+              <span>
+                {offset + 1}–{offset + result.hits.length} / {result.total}
+              </span>
+              <button
+                type="button"
+                disabled={!result.truncated}
+                onClick={() => navigate(offset + MAX_SEARCH_RESULTS)}
+              >
+                下一页
+              </button>
+            </div>
+          )}
           {query &&
             (failed ? (
               <p role="alert">
@@ -122,7 +217,7 @@ export function CanvasSearch({
                 {!result
                   ? '正在搜索…'
                   : result.truncated
-                    ? `显示前 ${result.hits.length} 条，请缩小搜索范围。`
+                    ? `共 ${result.total} 条结果`
                     : result.hits.length
                       ? `${result.hits.length} 条结果`
                       : '没有匹配项。'}
@@ -132,7 +227,7 @@ export function CanvasSearch({
           {!!result?.hits.length && (
             <ul className="canvas-search-results" aria-label="搜索结果">
               {result.hits.map((hit) => (
-                <li key={`${hit.kind}:${hit.id}`}>
+                <li key={`${hit.kind}:${hit.id}`} data-hit-id={hit.id}>
                   <button type="button" onClick={() => choose(hit)}>
                     <strong>{hit.title}</strong>
                     <small>{hit.kind === 'zone' ? '分区' : (hit.zoneTitle ?? '未分区')}</small>

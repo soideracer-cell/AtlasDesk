@@ -1,9 +1,22 @@
 import { z } from 'zod';
-import { Id, Revision } from './board.js';
+import { Id, Revision, MAX_NODES, MAX_ZONES, TagName } from './board.js';
 
 export const MAX_SEARCH_QUERY_LENGTH = 160;
 export const MAX_SEARCH_RESULTS = 100;
-export const BoardSearchQuery = z.strictObject({
+export const SearchFilters = z.strictObject({
+  kind: z.enum(['link', 'file', 'markdown', 'image']).optional(),
+  zoneId: z.union([Id, z.literal('loose')]).optional(),
+  tag: TagName.optional(),
+  since: z.iso.date().optional(),
+});
+export type SearchFilters = z.infer<typeof SearchFilters>;
+export const BoardSearchQuery = SearchFilters.extend({
+  offset: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_NODES + MAX_ZONES)
+    .optional(),
   q: z.string().trim().min(1).max(MAX_SEARCH_QUERY_LENGTH),
 });
 
@@ -27,6 +40,7 @@ export const BoardSearchResult = z.strictObject({
   boardId: Id,
   revision: Revision,
   hits: z.array(SearchHit).max(MAX_SEARCH_RESULTS),
+  total: z.int().nonnegative(),
   truncated: z.boolean(),
   incomplete: z.boolean(),
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import {
   MAX_MARKDOWN_BYTES,
+  MAX_SEARCH_RESULTS,
   hasSeparateFileFields,
   Id,
   imageFileName,
@@ -60,8 +61,54 @@ export const ListInput = z.strictObject({
   fields: Fields,
 });
 export const SearchInput = ListInput.extend({
+  fullText: z.boolean().optional(),
+  tag: z.string().trim().min(1).max(48).optional(),
+  // Validate locally without repeating a large calendar regex in every tools/list.
+  since: z
+    .string()
+    .refine((date) => z.iso.date().safeParse(date).success, 'Expected YYYY-MM-DD')
+    .optional(),
   query: z.string().trim().min(1).max(MAX_SEARCH_QUERY_LENGTH),
 });
+export async function agentSearch(
+  store: BoardStore,
+  args: z.infer<typeof SearchInput>,
+  signal: AbortSignal,
+) {
+  const { query, fullText, tag, since, zoneId, kind, cursor, countOnly, fields } = args;
+  const board = visibleBoard(store.read());
+  if (!fullText && !tag && !since) return agentList(board, args, query);
+  if (fields)
+    throw new BoardError('VALIDATION_ERROR', 'Full text search returns snippets, omit fields');
+  const limit = Math.min(args.limit ?? 10, MAX_SEARCH_RESULTS);
+  const { start, token } = pageStart(board, cursor, [
+    'fullText',
+    query,
+    tag,
+    since,
+    zoneId === undefined ? 'all' : zoneId,
+    kind,
+    limit,
+    countOnly,
+  ]);
+  const { hits, total, incomplete, revision, truncated } = await store.search(query, signal, {
+    tag,
+    since,
+    zoneId: zoneId === null ? 'loose' : zoneId,
+    kind,
+    offset: start,
+    limit,
+  });
+  if (cursor && start >= total) throw new BoardError('VALIDATION_ERROR', 'Invalid page offset');
+  if (countOnly) return { revision, total, incomplete };
+  return {
+    revision,
+    total,
+    incomplete,
+    items: hits,
+    nextCursor: truncated ? token(start + hits.length) : null,
+  };
+}
 export const SnapshotInput = z.strictObject({
   ...pageFields,
   zoneIds: z.array(Id).max(MAX_ZONES).optional(),

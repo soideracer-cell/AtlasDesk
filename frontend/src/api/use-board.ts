@@ -12,6 +12,7 @@ import {
   BOARD_PATH,
   BOARD_SEARCH_PATH,
   BoardSearchResult,
+  type SearchFilters,
   BoardState,
   CREATE_MANAGED_FILE_PATH,
   CREATE_MARKDOWN_PATH,
@@ -87,7 +88,12 @@ export interface BoardActions extends NoteActions {
   openSelection: (request: CardSelection) => Promise<{ opened: number; failed: string[] }>;
   updateZoneGroups: (request: ZoneGroupRequest) => Promise<SaveResult>;
   updateRegionSettings: (request: RegionSettingsRequest) => Promise<SaveResult>;
-  searchBoard: (query: string, signal: AbortSignal) => Promise<BoardSearchResult>;
+  searchBoard: (
+    query: string,
+    signal: AbortSignal,
+    filters: SearchFilters,
+    offset: number,
+  ) => Promise<BoardSearchResult>;
   loadAsset: (id: string, signal: AbortSignal) => Promise<Blob>;
   loadAttachmentPreview: (id: string, assetId: string, signal: AbortSignal) => Promise<Blob | null>;
   loadMarkdownPreview: (id: string, signal: AbortSignal) => Promise<MarkdownCardPreview>;
@@ -272,12 +278,15 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
   );
 
   const searchBoard = useCallback(
-    async (query: string, signal: AbortSignal) => {
-      const response = await fetch(`${BOARD_SEARCH_PATH}?${new URLSearchParams({ q: query })}`, {
-        headers: localHeaders(token, selectedBoardId),
-        cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-      });
+    async (query: string, signal: AbortSignal, filters: SearchFilters, offset: number) => {
+      const response = await fetch(
+        `${BOARD_SEARCH_PATH}?${new URLSearchParams({ q: query, ...filters, offset: String(offset) })}`,
+        {
+          headers: localHeaders(token, selectedBoardId),
+          cache: 'no-store',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+        },
+      );
       if (response.status === 401 && !signal.aborted) onExpired();
       if (!response.ok) throw new Error('Could not search board');
       return BoardSearchResult.parse(await response.json());

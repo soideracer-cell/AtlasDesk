@@ -9,6 +9,8 @@ import {
   type CanvasNode,
   type MarkdownContent,
   type MarkdownNode,
+  tagKey,
+  type SearchFilters,
   type SearchHit,
   type SearchSnippet,
 } from '@atlasdesk/shared';
@@ -53,13 +55,24 @@ export function searchableNames(node: CanvasNode): [string, ...string[]] {
   }
 }
 
+export type SearchOptions = SearchFilters & {
+  active?: ReadonlySet<string>;
+  offset?: number;
+  limit?: number;
+};
 export class BoardSearch {
   private readonly notes = new Map<string, string>();
   private cachedBytes = 0;
   private pending = Promise.resolve();
 
-  search(board: BoardState, query: string, read: ReadMarkdown, signal: AbortSignal) {
-    const result = this.pending.then(() => this.find(board, query, read, signal));
+  search(
+    board: BoardState,
+    query: string,
+    read: ReadMarkdown,
+    signal: AbortSignal,
+    options: SearchOptions = {},
+  ) {
+    const result = this.pending.then(() => this.find(board, query, read, signal, options));
     this.pending = result.then(
       () => undefined,
       () => undefined,
@@ -72,6 +85,7 @@ export class BoardSearch {
     query: string,
     read: ReadMarkdown,
     signal: AbortSignal,
+    { kind, zoneId, tag, active, offset = 0, limit = MAX_SEARCH_RESULTS }: SearchOptions,
   ): Promise<BoardSearchResult> {
     signal.throwIfAborted();
     const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
@@ -80,15 +94,30 @@ export class BoardSearch {
     const notes: { node: MarkdownNode; key: string; cached: string | undefined }[] = [];
     let incomplete = false;
 
-    for (const [id, title] of zones) {
-      const snippet = snippetFor(title, pattern);
+    const labels = new Map<string, string[]>();
+    for (const label of board.labeling?.tags ?? []) {
+      for (const id of label.nodeIds) {
+        const list = labels.get(id) ?? [];
+        list.push(label.name);
+        labels.set(id, list);
+      }
+    }
+    for (const { id, title, settings } of board.zones) {
+      if (kind || tag || (zoneId && zoneId !== id) || (active && !active.has(id))) continue;
+      const snippet =
+        snippetFor(title, pattern) ?? snippetFor(settings?.description ?? '', pattern);
       if (snippet) hits.push({ id, title, kind: 'zone', zoneTitle: null, snippet });
-      if (hits.length > MAX_SEARCH_RESULTS) break;
     }
 
     for (const node of board.nodes) {
-      if (hits.length > MAX_SEARCH_RESULTS) break;
+      if (kind && kind !== node.kind) continue;
+      if (zoneId && zoneId !== (node.zoneId ?? 'loose')) continue;
+      if (active && !active.has(node.id)) continue;
+      const names = labels.get(node.id) ?? [];
+      if (tag && !names.some((n) => tagKey(n) === tagKey(tag))) continue;
       const [title, ...alternates] = searchableNames(node);
+      if (node.kind === 'link' && node.description) alternates.push(node.description);
+      alternates.push(...names);
       let snippet = snippetFor(title, pattern);
       for (const alternate of alternates) {
         if (snippet) break;
@@ -105,11 +134,7 @@ export class BoardSearch {
     }
 
     // Use the immutable content IDs from the same snapshot as the names and locations.
-    for (
-      let offset = 0;
-      offset < notes.length && hits.length <= MAX_SEARCH_RESULTS;
-      offset += markdownReadSlots
-    ) {
+    for (let offset = 0; offset < notes.length; offset += markdownReadSlots) {
       signal.throwIfAborted();
       const group = await Promise.allSettled(
         notes.slice(offset, offset + markdownReadSlots).map(async ({ node, key, cached }) => {
@@ -135,8 +160,9 @@ export class BoardSearch {
     return {
       boardId: board.boardId,
       revision: board.revision,
-      hits: hits.slice(0, MAX_SEARCH_RESULTS),
-      truncated: hits.length > MAX_SEARCH_RESULTS,
+      hits: hits.slice(offset, offset + limit),
+      total: hits.length,
+      truncated: hits.length > offset + limit,
       incomplete,
     };
   }

@@ -204,6 +204,15 @@ test('two live MCP clients see only authorized objects and cannot reuse cursors 
         zones: [{ id: visible.id, title: visible.title, count: 2 }],
       },
     });
+    expect(await tool(high, 'search', { query: '私密', fullText: true })).toMatchObject({
+      data: { total: 0, items: [] },
+    });
+    expect(await tool(high, 'search', { query: '正文开关', fullText: true })).toMatchObject({
+      data: { total: 1, items: [{ id: sharedNote }] },
+    });
+    expect(await tool(low, 'search', { query: '正文开关', fullText: true })).toMatchObject({
+      error: { code: 'AGENT_ACCESS_DENIED' },
+    });
     expect(await tool(low, 'search', { query: '私密', countOnly: true })).toMatchObject({
       data: { total: 0 },
     });

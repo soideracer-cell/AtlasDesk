@@ -62,6 +62,16 @@ export function visibleBoard(board: BoardState) {
       zoneIds.every((id) => allowedZone(grant, id)),
     ),
   };
+  if (board.labeling) {
+    const ids = new Set(view.nodes.map((node) => node.id));
+    view.labeling = {
+      filters: [],
+      tags: board.labeling.tags.flatMap((tag) => {
+        const nodeIds = tag.nodeIds.filter((id) => ids.has(id));
+        return nodeIds.length ? [{ ...tag, nodeIds }] : [];
+      }),
+    };
+  }
   views.set(grant, { board, view });
   return view;
 }

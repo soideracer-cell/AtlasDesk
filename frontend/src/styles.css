@@ -734,6 +734,26 @@
   font-size: 0.875rem;
 }
 
+.search-conditions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+.search-conditions select {
+  max-width: 100%;
+}
+.search-conditions label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+.canvas-search-dialog .search-conditions input {
+  width: auto;
+}
 .canvas-search-results {
   display: grid;
   max-height: min(50dvh, 22rem);

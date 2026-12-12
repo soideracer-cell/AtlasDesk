@@ -153,7 +153,7 @@ import { BoardRecovery, type RecoveryChange, type TrashRecord } from './board-re
 import { copyOffset, selectionMoves } from './selection-layout.js';
 import { SnapshotReader } from './snapshot-reader.js';
 import { readBoardManifest } from './board-manifest.js';
-import type { BoardSearch } from './board-search.js';
+import { BoardSearch, type SearchOptions } from './board-search.js';
 import {
   captureMoveUndo,
   loadMoveUndo,
@@ -1160,12 +1160,21 @@ export class BoardStore {
     );
   }
 
-  search(reader: BoardSearch, query: string, signal: AbortSignal) {
-    return reader.search(
-      this.read(),
+  private readonly searchReader = new BoardSearch();
+  search(query: string, signal: AbortSignal, options: SearchOptions = {}) {
+    requireContent();
+    const board = visibleBoard(this.read());
+    if (options.since && !this.history.available)
+      throw new BoardError('STORAGE_UNAVAILABLE', 'History unavailable');
+    return this.searchReader.search(
+      board,
       query,
       (contentId) => this.readMarkdownVersion(contentId),
       signal,
+      {
+        ...options,
+        active: options.since ? this.history.activeSince(options.since) : undefined,
+      },
     );
   }
 

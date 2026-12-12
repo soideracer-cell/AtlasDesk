@@ -1,5 +1,7 @@
 import {
   TAGS_PATH,
+  ReferenceIndex,
+  REFERENCES_PATH,
   MaterialHealth,
   MATERIAL_HEALTH_PATH,
   LinkCheck,
@@ -93,6 +95,7 @@ export interface BoardActions extends NoteActions {
   updateZoneGroups: (request: ZoneGroupRequest) => Promise<SaveResult>;
   updateRegionSettings: (request: RegionSettingsRequest) => Promise<SaveResult>;
   revealInbox: (path: string) => Promise<void>;
+  references: (id: string, signal: AbortSignal) => Promise<ReferenceIndex>;
   inspectMaterials: (signal: AbortSignal) => Promise<MaterialHealth>;
   checkLink: (nodeId: string, expectedRevision: number, signal: AbortSignal) => Promise<LinkCheck>;
   searchBoard: (
@@ -285,6 +288,21 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
     [token, onExpired, selectedBoardId],
   );
 
+  const references = useCallback(
+    async (id: string, signal: AbortSignal) => {
+      const response = await fetch(REFERENCES_PATH, {
+        headers: localHeaders(token, id),
+        cache: 'no-store',
+        signal,
+      });
+      if (response.status === 401 && !signal.aborted) onExpired();
+      if (!response.ok) throw new Error('Cannot load references');
+      const result = ReferenceIndex.parse(await response.json());
+      if (result.boardId !== id) throw new Error('Unexpected board');
+      return result;
+    },
+    [token, onExpired],
+  );
   const healthRequest = useCallback(
     async (signal: AbortSignal, body?: { nodeId: string; expectedRevision: number }) => {
       const headers = localHeaders(token, selectedBoardId);
@@ -558,6 +576,7 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
       if (response.status === 401) onExpired();
       if (!response.ok) throw new Error('Could not reveal inbox file');
     },
+    references,
     inspectMaterials,
     checkLink,
     searchBoard,

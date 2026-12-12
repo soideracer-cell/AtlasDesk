@@ -1,3 +1,4 @@
+import { referenceTarget } from '@atlasdesk/shared';
 import { remark } from 'remark';
 import remarkGfm from 'remark-gfm';
 
@@ -25,7 +26,10 @@ const supportedNodes = new Set([
 
 export function editableLink(value: string) {
   try {
-    return /^https?:\/\//i.test(value) && new URL(value).hostname.length > 0;
+    return (
+      !!referenceTarget(value) ||
+      (/^https?:\/\//i.test(value) && new URL(value).hostname.length > 0)
+    );
   } catch {
     return false;
   }

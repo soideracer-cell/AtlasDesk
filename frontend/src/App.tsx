@@ -172,7 +172,9 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
     return () => controller.abort();
   }, [token, onExpired, attempt]);
 
-  function select(id: string) {
+  const [initialCard, targetCard] = useState<string>();
+  function select(id: string, card?: string) {
+    targetCard(card);
     setSelectedId(id);
     setBoardMenu('closed');
     try {
@@ -308,6 +310,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       boards={library.boards}
       copyTargets={library.boards.filter(({ id }) => id !== active.id)}
       selectBoard={select}
+      initialCard={initialCard}
       boardControls={(
         openAgent,
         openTransferCards,
@@ -520,13 +523,15 @@ function BoardSession({
   boards,
   copyTargets,
   selectBoard,
+  initialCard,
   boardControls,
 }: SessionProps & {
   boardId: string;
   boardTitle: string;
   boards: readonly BoardSummary[];
   copyTargets: readonly BoardSummary[];
-  selectBoard: (id: string) => void;
+  initialCard?: string;
+  selectBoard: (id: string, card?: string) => void;
   boardControls: (
     openAgent: (() => void) | null,
     openTransferCards: ((mode: 'copy' | 'move') => void) | null,
@@ -612,7 +617,7 @@ function BoardSession({
         <Canvas
           board={board}
           actions={actions}
-          navigation={{ boards, selectBoard, openTrash: () => setShowTrash(true) }}
+          navigation={{ boards, selectBoard, initialCard, openTrash: () => setShowTrash(true) }}
           boardControls={controls}
           sessionControls={sessionControls}
         />

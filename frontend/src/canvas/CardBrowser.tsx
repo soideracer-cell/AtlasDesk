@@ -12,7 +12,8 @@ import {
 
 export interface Navigation {
   boards: readonly BoardSummary[];
-  selectBoard: (id: string) => void;
+  initialCard?: string;
+  selectBoard: (id: string, card?: string) => void;
   openTrash: () => void;
 }
 interface Controls {
@@ -70,12 +71,14 @@ export function Sidebar({
   navigation,
   boardId,
   manageTags,
+  relations,
   inspect,
   children,
 }: Controls & {
   navigation: Navigation;
   boardId: string;
   manageTags: () => void;
+  relations: () => void;
   inspect: () => void;
   children: React.ReactNode;
 }) {
@@ -97,6 +100,9 @@ export function Sidebar({
         </select>
         <button type="button" className="tags-entry" onClick={inspect}>
           收件箱与资料健康
+        </button>
+        <button type="button" className="tags-entry" onClick={relations}>
+          卡片关系
         </button>
         <div className="card-scopes">
           {Object.entries(scopes).map(([key, label]) => (

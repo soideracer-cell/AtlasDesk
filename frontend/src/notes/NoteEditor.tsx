@@ -15,6 +15,12 @@ import {
   type FormEvent,
 } from 'react';
 import type { NoteActions, SaveResult } from '../api/use-board.js';
+import {
+  ReferencePicker,
+  referenceQuery,
+  type ReferencePrompt,
+  type ReferenceAccess,
+} from './ReferencePicker.js';
 import { MarkdownPreview } from './MarkdownPreview.js';
 import { NoteVersionsDialog } from './NoteVersionsDialog.js';
 import type { RichMarkdownReader } from './RichNoteEditor.js';
@@ -56,7 +62,9 @@ export function NoteEditor({
   actions,
   close,
   onCreated,
+  references,
 }: {
+  references?: ReferenceAccess;
   target: EditorTarget;
   board: BoardState;
   actions: NoteActions;
@@ -64,6 +72,7 @@ export function NoteEditor({
   onCreated?: (id: string, result: Extract<SaveResult, { kind: 'saved' }>) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [prompt, ask] = useState<ReferencePrompt>();
   const writePending = useRef(false);
   const readRichDraft = useRef<RichMarkdownReader | null>(null);
   const [draft, setDraft] = useState<string | null>(target.kind === 'create' ? '' : null);
@@ -197,6 +206,7 @@ export function NoteEditor({
   }
 
   function changeView(mode: DocumentMode) {
+    ask(undefined);
     if (view === mode) return;
     if (view === 'rich') {
       const rendered = readRichDraft.current?.();
@@ -323,6 +333,15 @@ export function NoteEditor({
             </button>
           </div>
         )}
+        {prompt && references && !saving && (
+          <ReferencePicker
+            access={references}
+            current={board.boardId}
+            source={target.kind === 'edit' ? target.node.id : target.id}
+            prompt={prompt}
+            close={() => ask(undefined)}
+          />
+        )}
         {draft === null ? (
           <p role="status">{loadError ?? '正在读取原文'}</p>
         ) : view === 'rich' ? (
@@ -332,6 +351,7 @@ export function NoteEditor({
               disabled={saving}
               theme={theme}
               readDraft={readRichDraft}
+              ask={ask}
               change={(markdown) => {
                 setRichWarning(false);
                 setRichBytes(new TextEncoder().encode(markdown).length);
@@ -350,7 +370,30 @@ export function NoteEditor({
                 id="note-source"
                 value={draft}
                 disabled={saving}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  const { value, selectionStart: end } = input;
+                  setDraft(value);
+                  const query = referenceQuery(value.slice(Math.max(0, end - 184), end));
+                  ask(
+                    query === undefined
+                      ? undefined
+                      : {
+                          query,
+                          insert(url, description) {
+                            if (input.value !== value) return;
+                            const label = description.replace(/[!-/:-@[-`{-~]/g, '\\$&');
+                            const token = '[' + label + '](' + url + ')';
+                            const start = end - query.length - 4;
+                            setDraft(value.slice(0, start) + token + value.slice(end));
+                            requestAnimationFrame(() => {
+                              input.focus();
+                              input.setSelectionRange(start + token.length, start + token.length);
+                            });
+                          },
+                        },
+                  );
+                }}
                 spellCheck={false}
               />
             </div>

@@ -10,6 +10,7 @@ import type { Ctx } from '@milkdown/kit/ctx';
 import {
   createCodeBlockCommand,
   listItemSchema,
+  linkSchema,
   wrapInBlockTypeCommand,
   wrapInBulletListCommand,
   wrapInHeadingCommand,
@@ -20,6 +21,7 @@ import type { Node } from '@milkdown/kit/prose/model';
 import { Plugin } from '@milkdown/kit/prose/state';
 import { $prose } from '@milkdown/kit/utils';
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from 'react';
+import { referenceQuery, type ReferencePrompt } from './ReferencePicker.js';
 import { editableLink, markdownStructure } from './rich-markdown.js';
 
 export type RichMarkdownReader = () => { markdown: string; safe: boolean };
@@ -94,6 +96,7 @@ export default function RichNoteEditor({
   disabled,
   theme,
   readDraft,
+  ask,
   change,
   fallback,
 }: {
@@ -101,12 +104,14 @@ export default function RichNoteEditor({
   disabled: boolean;
   theme: 'light' | 'dark' | 'warm';
   readDraft: RefObject<RichMarkdownReader | null>;
+  ask: (prompt?: ReferencePrompt) => void;
   change: (markdown: string) => void;
   fallback: (message: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<CrepeBuilder | null>(null);
   const [ready, setReady] = useState(false);
+  const reportPrompt = useEffectEvent(ask);
   const reportChange = useEffectEvent(change);
   const openSource = useEffectEvent(fallback);
 
@@ -130,40 +135,84 @@ export default function RichNoteEditor({
       .addFeature(listItem)
       .addFeature(table);
     crepe.setReadonly(true);
-    crepe.editor.use(preserveSupportedContent).config((ctx) => {
-      ctx.update(editorViewOptionsCtx, (options) => ({
-        ...options,
-        attributes: {
-          role: 'textbox',
-          'aria-label': 'Markdown 正文',
-          'aria-multiline': 'true',
-          spellcheck: 'false',
-        },
-        handleDOMEvents: {
-          paste(view, event) {
-            event.preventDefault();
-            const plainText = event.clipboardData?.getData('text/plain');
-            if (plainText) view.pasteText(plainText);
-            return true;
+    const picker = $prose(
+      (ctx) =>
+        new Plugin({
+          view: () => ({
+            update(view, previous) {
+              const { doc, selection } = view.state;
+              if (doc === previous.doc) return;
+              const { $from, empty, from } = selection;
+              const parent = $from.parent;
+              const query =
+                empty && !parent.type.spec.code && parent.isTextblock
+                  ? referenceQuery(
+                      parent.textBetween(
+                        Math.max(0, $from.parentOffset - 184),
+                        $from.parentOffset,
+                        '',
+                        '\uFFFC',
+                      ),
+                    )
+                  : undefined;
+              if (query === undefined) {
+                reportPrompt();
+                return;
+              }
+              reportPrompt({
+                query,
+                insert(href, description) {
+                  if (view.isDestroyed || view.state.doc !== doc) return;
+                  const mark = linkSchema.type(ctx).create({ href });
+                  const schema = view.state.schema;
+                  const tr = view.state.tr
+                    .replaceWith(from - query.length - 4, from, schema.text(description, [mark]))
+                    .setStoredMarks([]);
+                  view.dispatch(tr.scrollIntoView());
+                  view.focus();
+                },
+              });
+            },
+          }),
+        }),
+    );
+    crepe.editor
+      .use(picker)
+      .use(preserveSupportedContent)
+      .config((ctx) => {
+        ctx.update(editorViewOptionsCtx, (options) => ({
+          ...options,
+          attributes: {
+            role: 'textbox',
+            'aria-label': 'Markdown 正文',
+            'aria-multiline': 'true',
+            spellcheck: 'false',
           },
-          drop(_view, event) {
-            // Preserve the editor's own drag operations and block external HTML and files.
-            if (
-              !event.dataTransfer?.files.length &&
-              !event.dataTransfer?.types.includes('text/html')
-            )
-              return false;
-            event.preventDefault();
-            return true;
-          },
-          click(_view, event) {
-            if (event.target instanceof Element && event.target.closest('a'))
+          handleDOMEvents: {
+            paste(view, event) {
               event.preventDefault();
-            return false;
+              const plainText = event.clipboardData?.getData('text/plain');
+              if (plainText) view.pasteText(plainText);
+              return true;
+            },
+            drop(_view, event) {
+              // Preserve the editor's own drag operations and block external HTML and files.
+              if (
+                !event.dataTransfer?.files.length &&
+                !event.dataTransfer?.types.includes('text/html')
+              )
+                return false;
+              event.preventDefault();
+              return true;
+            },
+            click(_view, event) {
+              if (event.target instanceof Element && event.target.closest('a'))
+                event.preventDefault();
+              return false;
+            },
           },
-        },
-      }));
-    });
+        }));
+      });
 
     let cancelled = false;
     let reader: RichMarkdownReader | undefined;

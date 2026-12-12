@@ -39,6 +39,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -55,6 +56,8 @@ import {
   type DroppedFileHandle,
 } from './dropped-files.js';
 import { LinkBadge, MediaCard } from '../media/MediaCard.js';
+import { RelationDialog, RelationLines } from './Relations.js';
+import { useReferences } from '../notes/ReferencePicker.js';
 import { MarkdownCard } from '../notes/MarkdownCard.js';
 import type { EditorTarget } from '../notes/NoteEditor.js';
 import {
@@ -180,6 +183,14 @@ export function Canvas({
 }: CanvasProps) {
   const browser = useCardBrowser(board);
   const { opened: recordOpen } = browser;
+  const [relationsOpen, showRelations] = useState(false);
+  const [lines, showLines] = useState(false);
+  const access = { boards: navigation.boards, load: actions.references };
+  const index = useReferences(
+    actions.references,
+    relationsOpen || lines ? board.boardId : '',
+    board.revision,
+  );
   const [healthOpen, setHealthOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
   const inCanvas = browser.view === 'canvas';
@@ -1106,6 +1117,28 @@ export function Canvas({
     requestAnimationFrame(() => viewport.current?.focus({ preventScroll: true }));
   }
 
+  function followReference(boardId: string, id: string) {
+    showRelations(false);
+    if (boardId !== board.boardId) {
+      if (navigation.boards.some((b) => b.id === boardId)) navigation.selectBoard(boardId, id);
+      return;
+    }
+    const node = board.nodes.find((card) => card.id === id);
+    if (!node) {
+      setMediaMessage('引用卡片不可用。');
+      return;
+    }
+    if (!browser.ids.has(id)) changeFilter(allCards);
+    locateSearchHit(node);
+  }
+  const locateInitial = useEffectEvent(() => {
+    if (navigation.initialCard) followReference(board.boardId, navigation.initialCard);
+  });
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => locateInitial());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
   function focusRegion(kind: FocusView['kind'], id: string) {
     if (gesture.current) return;
     const zone = kind === 'zone' ? board.zones.find((item) => item.id === id) : undefined;
@@ -1557,6 +1590,7 @@ export function Canvas({
             transform: `translate(${camera.offset.x}px, ${camera.offset.y}px) scale(${camera.zoom})`,
           }}
         >
+          {lines && index && <RelationLines board={board} index={index} visible={cardIsShown} />}
           {displayedZones
             .filter(
               (zone) =>
@@ -2009,6 +2043,18 @@ export function Canvas({
           )}
         </div>
       )}
+      {relationsOpen && (
+        <RelationDialog
+          board={board}
+          index={index}
+          access={access}
+          selected={cardSelection}
+          lines={lines}
+          toggle={() => showLines(!lines)}
+          close={() => showRelations(false)}
+          locate={followReference}
+        />
+      )}
       {healthOpen && (
         <Suspense fallback={null}>
           <MaterialHealthDialog
@@ -2143,6 +2189,7 @@ export function Canvas({
       {editor && (
         <Suspense fallback={null}>
           <NoteEditor
+            references={access}
             board={board}
             target={editor}
             actions={actions}
@@ -2302,6 +2349,7 @@ export function Canvas({
           {browser.open && (
             <Sidebar
               {...controls}
+              relations={() => showRelations(true)}
               inspect={() => setHealthOpen(true)}
               manageTags={() => setTagsOpen(true)}
               navigation={navigation}

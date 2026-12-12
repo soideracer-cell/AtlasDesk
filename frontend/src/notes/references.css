@@ -1,0 +1,55 @@
+.reference-picker,
+.relations {
+  color: #253b43;
+  background: #f7fbfa;
+  border: 1px solid #bdd2d2;
+  border-radius: 12px;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.reference-picker > div {
+  max-height: 8rem;
+  overflow: auto;
+}
+.reference-picker input,
+.reference-picker select,
+.relations select,
+.relations label {
+  max-width: 100%;
+  padding: 0.4rem;
+  margin: 0.2rem;
+}
+.reference-picker button,
+.relations button {
+  color: #115e66;
+  border: 1px solid #bad6d5;
+  background: white;
+  cursor: pointer;
+  padding: 0.45rem 0.65rem;
+  margin: 0.2rem;
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.reference-picker button:hover,
+.relations button:hover {
+  background: #def3ed;
+}
+.relations {
+  width: min(48rem, 94vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+.relations::backdrop {
+  background: #0d242d66;
+}
+.relations h2 {
+  margin: 0;
+}
+.reference-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(4rem, 25%) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.4rem;
+  border-top: 1px solid #dbe6e4;
+  padding: 0.35rem 0;
+}

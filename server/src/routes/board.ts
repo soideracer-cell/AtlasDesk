@@ -42,6 +42,7 @@ import {
   ExternalEditApply,
   BOARDS_PATH,
   BoardSearchQuery,
+  REFERENCES_PATH,
   MATERIAL_HEALTH_PATH,
   LinkCheckRequest,
   RevealInboxRequest,
@@ -79,6 +80,7 @@ import {
   type MarkdownCardPreview,
 } from '@atlasdesk/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { referenceIndex } from '../storage/references.js';
 import { inspectMaterials } from '../storage/material-health.js';
 import type { LinkPreview } from '../media/link-preview.js';
 import { diagnosticsFor } from '../mcp/diagnostics.js';
@@ -459,6 +461,20 @@ export function boardRoutes(
         return reply.code(204).send();
       },
     );
+
+  app.get(REFERENCES_PATH, { onRequest: requireToken }, async (request, reply) => {
+    const { store: selected } = await selectBoard(request);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try {
+      const index = await referenceIndex(selected, controller.signal);
+      if (selected.read().revision !== index.revision) return reply.code(409).send();
+      return index;
+    } finally {
+      reply.raw.off('close', cancel);
+    }
+  });
 
   app.route({
     url: MATERIAL_HEALTH_PATH,

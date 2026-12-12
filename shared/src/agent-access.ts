@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { Id, MAX_ZONES, Zone } from './board.js';
 
 export const AGENT_ACCESS_PATH = '/api/v1/agent-access';
+export const ShareSelectionParams = z.strictObject({ connection: Id, id: Id });
+export const SHARE_SELECTION_PATH = AGENT_ACCESS_PATH + '/selection';
 export const AgentRole = z.enum(['read', 'organize', 'edit', 'manage']);
 export type AgentRole = z.infer<typeof AgentRole>;
 export const AgentGrantsLimit = 64;

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, type APIRequestContext } from '@playwright/test';
+import { expect, type Page, type APIRequestContext } from '@playwright/test';
 import {
   AGENT_ACCESS_PATH,
   ARRANGE_PATH,
@@ -639,6 +639,144 @@ test('the Inbox switch controls both file discovery and direct import', async ({
     await Promise.allSettled(peers.map((peer) => peer.close()));
     await app?.stop();
     await Promise.all([folder.dispose(), inbox.dispose()]);
+  }
+});
+
+test('window selection is private to one live STDIO connection', async ({
+  page,
+  request,
+  browser,
+}) => {
+  test.setTimeout(60000);
+  const folder = await temporaryBoard(false);
+  const peers: Peer[] = [];
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  const other = await browser.newPage();
+  try {
+    for (const dir of ['notes', 'assets']) await mkdir(join(folder.root, dir));
+    const zone = { id: randomUUID(), title: '可见', x: 120, y: 110, width: 570, height: 360 };
+    const nodes = Array.from({ length: 16 }, (_, i) => ({
+      id: randomUUID(),
+      kind: 'link',
+      title: '卡片' + i,
+      url: 'https://example.test/' + i,
+      favicon: null,
+      x: i === 15 ? 730 : 150 + 100 * (i % 5),
+      y: 190 + 70 * (Math.floor(i / 5) % 3),
+      width: 85,
+      height: 50,
+      zoneId: i === 15 ? null : zone.id,
+    }));
+    await writeFile(
+      join(folder.root, 'board.json'),
+      JSON.stringify({
+        schemaVersion: 11,
+        boardId: randomUUID(),
+        revision: 0,
+        zones: [zone],
+        nodes,
+      }),
+    );
+    app = await startBoard(folder.root);
+    const { origin, token } = app;
+    const headers = { Authorization: 'Bearer ' + token };
+    const auth = await issue(request, origin, headers, { label: '甲连接', zoneIds: [zone.id] });
+    const second = await issue(request, origin, headers, { label: '乙连接', unassigned: true });
+    const a = await grantClient(folder.root, auth.token);
+    peers.push(a);
+    const b = await grantClient(folder.root, second.token);
+    peers.push(b);
+    const read = (peer: Peer) => tool(peer, 'revision', { selection: true });
+    const missing = async (peer: Peer) => {
+      await expect
+        .poll(() => read(peer))
+        .toMatchObject({ error: { message: expect.stringContaining('share again') } });
+    };
+    await missing(a);
+    for (const win of [page, other]) {
+      await win.goto(origin);
+      await connect(win, token);
+    }
+    async function select(win: Page, all: boolean) {
+      const bounds = (await win.getByRole('region', { name: '画布' }).boundingBox())!;
+      const toggle = win.getByRole('button', { name: '框选', exact: true });
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+      await win.mouse.move(bounds.x + (all ? 100 : 710), bounds.y + 155);
+      await win.mouse.down();
+      await win.mouse.move(bounds.x + 835, bounds.y + 415, { steps: 5 });
+      await win.mouse.up();
+      await expect(win.getByRole('group', { name: '选区工具栏' })).toContainText(
+        '已选 ' + (all ? 16 : 1) + ' 张',
+      );
+    }
+    async function share(win: Page, label: string, count: number) {
+      await win.getByRole('button', { name: '共享选区' }).click({ timeout: 3000 });
+      await win
+        .getByRole('dialog', { name: '共享选区' })
+        .getByRole('button', { name: new RegExp(label) })
+        .click({ timeout: 3000 });
+      await expect(win.getByText('已共享 ' + count + ' 张', { exact: false })).toBeVisible();
+    }
+    await select(page, true);
+    await select(other, false);
+    await share(page, '甲连接', 15);
+    await missing(b);
+    const expected = { data: { revision: 0, nodeIds: nodes.slice(0, 15).map((n) => n.id) } };
+    const response = await a.client.callTool({ name: 'revision', arguments: { selection: true } });
+    expect(response.content).toEqual([{ type: 'text', text: JSON.stringify(expected.data) }]);
+    expect(response.structuredContent).toBeUndefined();
+    expect(JSON.stringify(response)).not.toContain(nodes[15]!.id);
+    expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThan(750);
+    const sameGrant = await grantClient(folder.root, auth.token);
+    try {
+      await missing(sameGrant);
+    } finally {
+      await sameGrant.close();
+    }
+
+    await share(other, '乙连接', 1);
+    expect(await read(b)).toEqual({ data: { revision: 0, nodeIds: [nodes[15]!.id] } });
+    await other.close();
+    await missing(b);
+    expect(await read(a)).toEqual(expected);
+    await page.getByRole('button', { name: '停止共享' }).click();
+    await missing(a);
+    await share(page, '甲连接', 15);
+    const canvas = (await page.getByRole('region', { name: '画布' }).boundingBox())!;
+    await page.keyboard.down('Control');
+    await page.mouse.click(canvas.x + 155, canvas.y + 235);
+    await page.keyboard.up('Control');
+    await expect(page.getByRole('group', { name: '选区工具栏' })).toContainText('已选 15 张');
+    await missing(a);
+    await share(page, '甲连接', 14);
+    await page.getByRole('button', { name: '清空选区' }).click();
+    await missing(a);
+    await select(page, true);
+    await share(page, '甲连接', 15);
+    await page.getByRole('button', { name: '新建画布' }).click({ timeout: 3000 });
+    await page.getByRole('textbox', { name: '画布名称' }).fill('换板');
+    await page.getByRole('button', { name: '创建画布', exact: true }).click();
+    await missing(a);
+    await page.getByRole('combobox', { name: '画布', exact: true }).selectOption({ index: 0 });
+    await select(page, true);
+    await share(page, '甲连接', 15);
+    await a.close();
+    peers.shift();
+    await expect(page.getByRole('button', { name: '停止共享' })).toHaveCount(0);
+    const fresh = await grantClient(folder.root, auth.token);
+    peers.push(fresh);
+    await missing(fresh);
+    await share(page, '甲连接', 15);
+    expect(
+      (await request.delete(origin + AGENT_ACCESS_PATH + '/' + auth.grant.id, { headers })).ok(),
+    ).toBe(true);
+    expect(await read(fresh)).toMatchObject({ error: { code: 'AGENT_ACCESS_DENIED' } });
+    await expect(page.getByRole('button', { name: '停止共享' })).toHaveCount(0);
+  } finally {
+    await other.close();
+    await Promise.allSettled(peers.map((p) => p.close()));
+    await app?.stop();
+    await folder.dispose();
   }
 });
 

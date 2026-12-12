@@ -300,7 +300,8 @@ export function AgentAccessPanel({
                     ? status.grants.find((grant) => grant.id === grantId)?.label
                     : toolSet === 'organize'
                       ? '旧版轻量整理'
-                      : '旧版完整工具集'}
+                      : '旧版完整工具集'}{' '}
+                  · {id.slice(0, 8)}
                 </li>
               ))}
             </ul>

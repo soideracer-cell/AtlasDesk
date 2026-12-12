@@ -152,6 +152,7 @@ const importSizes = { markdown: MARKDOWN_NODE_SIZE, image: IMAGE_NODE_SIZE, file
 const fileLimitLabels = { markdown: '128 KiB', image: '10 MiB', file: '25 MiB' };
 
 interface CanvasProps {
+  token: string;
   board: BoardState;
   actions: BoardActions;
   navigation: Navigation;
@@ -175,6 +176,7 @@ function displayedPosition(element: HTMLElement, node: Point): Point {
 }
 
 export function Canvas({
+  token,
   board,
   actions,
   boardControls,
@@ -2090,6 +2092,8 @@ export function Canvas({
       )}
       {selectedCards.length > 0 && !layoutPreviewOpen && !drawingZone && !zoneDraft && (
         <SelectionToolbar
+          token={token}
+          boardId={board.boardId}
           cards={selectedCards}
           locked={locked}
           zones={board.zones}

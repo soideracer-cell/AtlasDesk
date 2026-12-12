@@ -615,6 +615,7 @@ function BoardSession({
     <>
       {board ? (
         <Canvas
+          token={token}
           board={board}
           actions={actions}
           navigation={{ boards, selectBoard, initialCard, openTrash: () => setShowTrash(true) }}

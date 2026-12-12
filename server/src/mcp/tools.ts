@@ -178,14 +178,20 @@ export function createBoardMcp(
     'revision',
     {
       description:
-        'Connect. overview:true counts kinds. zones:true adds IDs, titles, counts and groups.',
-      inputSchema: RevisionInput,
+        'Connect. overview:true counts kinds. zones:true adds IDs, titles, counts and groups. selection:true alone returns shared nodeIds or requests re-sharing.',
+      inputSchema: RevisionInput.extend({ selection: z.literal(true).optional() }),
       annotations: readOnly,
     },
     (args) =>
       result(
-        async () => agentRevision(visibleBoard(store.read()), args),
-        args.overview || args.zones,
+        async () => {
+          const board = store.read();
+          if (!args.selection) return agentRevision(visibleBoard(board), args);
+          if (!access?.selection)
+            throw new BoardError('AGENT_ACCESS_DENIED', 'Reconnect and share again.');
+          return { revision: board.revision, nodeIds: access.selection(board) };
+        },
+        args.selection || args.overview || args.zones,
       ),
   );
   registerTool(

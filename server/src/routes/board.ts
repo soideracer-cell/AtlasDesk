@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream';
 import { timingSafeEqual } from 'node:crypto';
 import {
   TAGS_PATH,
@@ -11,6 +12,8 @@ import {
   AGENT_DIAGNOSTICS_PATH,
   AGENT_SETUP_PATH,
   AGENT_ACCESS_PATH,
+  SHARE_SELECTION_PATH,
+  ShareSelectionParams,
   DATA_HEALTH_PATH,
   type DataHealthReport,
   CreateAgentGrant,
@@ -363,20 +366,62 @@ export function boardRoutes(
     );
 
   if (agentRegistry) {
-    async function access(request: FastifyRequest) {
+    async function agentBoard(request: FastifyRequest) {
       const selected = await selectBoard(request);
       if (!selected.agentRegistry)
         throw new BoardError('STORAGE_UNAVAILABLE', 'Agent authorization is unavailable');
-      const board = selected.store.read();
+      return {
+        registry: selected.agentRegistry,
+        store: selected.store,
+        agentSetup: selected.agentSetup,
+      };
+    }
+    async function access(request: FastifyRequest) {
+      const { registry, store, agentSetup } = await agentBoard(request);
+      const board = store.read();
       const targets =
         (await library?.list())?.boards.filter(({ id }) => id !== board.boardId) ?? [];
       return {
-        registry: selected.agentRegistry,
+        registry,
         board,
         targets,
-        fileImportAvailable: selected.agentSetup?.fileImportEnabled ?? false,
+        fileImportAvailable: agentSetup?.fileImportEnabled ?? false,
       };
     }
+
+    const sharePath = SHARE_SELECTION_PATH + '/:connection/:id';
+    app.post(sharePath, { onRequest: requireToken }, async (request, reply) => {
+      const params = ShareSelectionParams.safeParse(request.params);
+      const input = CardSelection.safeParse(request.body);
+      if (!params.success || !input.success)
+        throw new BoardError('VALIDATION_ERROR', 'Invalid selection');
+      const { registry, store } = await agentBoard(request);
+      const board = store.read();
+      const { connection, id } = params.data;
+      const stream = new PassThrough();
+      if (reply.raw.destroyed) return reply;
+      const count = registry.share(connection, id, board, input.data, () => stream.end());
+      // The response belongs to one window. Closing it releases only this share.
+      const stop = () => registry.stopShare(connection, id);
+      const timer = setInterval(() => {
+        if (store.read().revision !== board.revision || !registry.isConnected(connection)) stop();
+        else stream.write(' ');
+      }, 3000);
+      reply.raw.once('close', () => {
+        clearInterval(timer);
+        stop();
+      });
+      reply.header('X-Shared-Count', String(count));
+      stream.write(' ');
+      return reply.header('Cache-Control', 'no-store').type('text/plain').send(stream);
+    });
+    app.delete(sharePath, { onRequest: requireToken }, async (request, reply) => {
+      const params = ShareSelectionParams.safeParse(request.params);
+      if (!params.success) throw new BoardError('VALIDATION_ERROR', 'Invalid share');
+      const { registry } = await agentBoard(request);
+      registry.stopShare(params.data.connection, params.data.id);
+      return reply.code(204).send();
+    });
 
     app.get(AGENT_ACCESS_PATH, { onRequest: requireToken }, async (request) => {
       const { registry, board, targets, fileImportAvailable } = await access(request);

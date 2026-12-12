@@ -8,6 +8,8 @@ import {
   type AgentAccessResponse,
   type CreateAgentGrant,
 } from '@atlasdesk/shared';
+import { allowedZone } from './access-context.js';
+import type { BoardState, CardSelection } from '@atlasdesk/shared';
 import { z } from 'zod';
 import { atomicWrite, diskOperations, ReplacedFileSyncError } from '../storage/atomic-write.js';
 import { BoardError } from '../storage/board-store.js';
@@ -24,6 +26,7 @@ type Session = AgentAccessResponse['connections'][number];
 export interface AgentAccess {
   grant?: AgentGrant;
   cursorScope?: string;
+  selection?: (board: BoardState) => string[];
   assertActive(): void;
 }
 
@@ -41,6 +44,40 @@ function publicGrant(grant: z.infer<typeof StoredEntry>) {
 
 export class AgentRegistry {
   private readonly connections = new Map<string, Session>();
+  private readonly shares = new Map<
+    string,
+    { id: string; selection: CardSelection; end: () => void }
+  >();
+
+  share(connection: string, id: string, board: BoardState, input: CardSelection, end: () => void) {
+    const session = this.connections.get(connection);
+    const grant = session?.grantId ? this.current(session.grantId) : undefined;
+    if (!this.isConnected(connection) || board.boardId !== this.state.boardId)
+      throw new BoardError('AGENT_ACCESS_DENIED', 'Connection unavailable');
+    if (board.revision !== input.expectedRevision)
+      throw new BoardError('REVISION_CONFLICT', 'Board revision has changed', board.revision);
+    const selected = new Set(input.nodeIds);
+    const nodeIds = board.nodes
+      .filter((node) => selected.has(node.id) && (!grant || allowedZone(grant, node.zoneId)))
+      .map((node) => node.id);
+    if (!nodeIds.length) throw new BoardError('AGENT_ACCESS_DENIED', 'No authorized selection');
+    this.stopShare(connection);
+    this.shares.set(connection, {
+      id,
+      selection: { expectedRevision: board.revision, nodeIds },
+      end,
+    });
+    return nodeIds.length;
+  }
+
+  stopShare(connection: string, id?: string) {
+    const share = this.shares.get(connection);
+    if (share && (!id || id === share.id)) {
+      this.shares.delete(connection);
+      share.end();
+    }
+  }
+
   private legacyGeneration = 0;
   private writes = Promise.resolve<unknown>(undefined);
 
@@ -74,13 +111,19 @@ export class AgentRegistry {
     }
   }
 
+  isConnected(id: string) {
+    const session = this.connections.get(id);
+    return (
+      !!session &&
+      (session.grantId === null ? this.state.legacyEnabled : !!this.current(session.grantId))
+    );
+  }
+
   list() {
     return {
       legacyEnabled: this.state.legacyEnabled,
       grants: this.state.grants.filter((grant) => !expired(grant)).map(publicGrant),
-      connections: [...this.connections.values()].filter((session) =>
-        session.grantId === null ? this.state.legacyEnabled : !!this.current(session.grantId),
-      ),
+      connections: [...this.connections.values()].filter(({ id }) => this.isConnected(id)),
     };
   }
 
@@ -102,6 +145,19 @@ export class AgentRegistry {
     const access: AgentAccess = {
       grant,
       cursorScope: grant ? randomBytes(16).toString('hex') : undefined,
+      selection: (board) => {
+        const selection = this.shares.get(id)?.selection;
+        if (
+          !selection ||
+          selection.expectedRevision !== board.revision ||
+          board.boardId !== this.state.boardId
+        )
+          throw new BoardError(
+            'AGENT_ACCESS_DENIED',
+            'No current selection. Ask the user to share again.',
+          );
+        return selection.nodeIds;
+      },
       assertActive: () => {
         if (
           grant
@@ -124,6 +180,7 @@ export class AgentRegistry {
     return {
       access,
       close: () => {
+        this.stopShare(id);
         this.connections.delete(id);
       },
     };
@@ -168,6 +225,8 @@ export class AgentRegistry {
       if (grants.length === this.state.grants.length)
         throw new BoardError('NOT_FOUND', 'Agent grant not found');
       await this.save({ ...this.state, grants });
+      for (const [key, session] of this.connections)
+        if (session.grantId === id) this.stopShare(key);
     });
   }
 
@@ -193,7 +252,10 @@ export class AgentRegistry {
       if (!enabled) {
         this.legacyGeneration++;
         for (const [id, connection] of this.connections) {
-          if (connection.grantId === null) this.connections.delete(id);
+          if (connection.grantId === null) {
+            this.stopShare(id);
+            this.connections.delete(id);
+          }
         }
       }
     });

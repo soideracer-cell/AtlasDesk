@@ -1,3 +1,4 @@
+import { ShareSelection } from './ShareSelection.js';
 import {
   MAX_BOX_SIZE,
   type CanvasNode,
@@ -23,6 +24,8 @@ const labels = {
 } satisfies Record<SelectionAction, string>;
 
 export function SelectionToolbar({
+  token,
+  boardId,
   cards,
   locked,
   zones,
@@ -33,6 +36,8 @@ export function SelectionToolbar({
   align,
   tag,
 }: {
+  token: string;
+  boardId: string;
   cards: readonly CanvasNode[];
   locked: ReadonlySet<string>;
   zones: readonly Zone[];
@@ -63,6 +68,13 @@ export function SelectionToolbar({
     <>
       <div className="selection-toolbar" role="group" aria-label="选区工具栏">
         <strong>已选 {cards.length} 张卡片</strong>
+        <ShareSelection
+          key={[boardId, revision, ...cards.map((c) => c.id).sort()].join(':')}
+          token={token}
+          boardId={boardId}
+          selection={{ nodeIds: cards.map((c) => c.id), expectedRevision: revision }}
+          busy={busy}
+        />
         {lockedCount > 0 && (
           <span>其中 {lockedCount} 张已锁定，可编辑标签，调整布局需先解锁。</span>
         )}

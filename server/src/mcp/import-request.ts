@@ -1,11 +1,12 @@
-import { LinkTitle, parseCardUrl, Revision } from '@atlasdesk/shared';
+import { LinkTitle, MAX_LINK_BATCH, Revision } from '@atlasdesk/shared';
 import { z } from 'zod';
 
-export const MAX_IMPORT_ITEMS = 200;
+export const MAX_IMPORT_ITEMS = MAX_LINK_BATCH;
 export const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
 
 export const ImportRequest = z.strictObject({
   expectedRevision: Revision,
+  duplicates: z.enum(['skip', 'keep']).optional(),
   retryOnConflict: z
     .boolean()
     .optional()
@@ -15,10 +16,7 @@ export const ImportRequest = z.strictObject({
       z.discriminatedUnion('kind', [
         z.strictObject({
           kind: z.literal('link'),
-          url: z
-            .string()
-            .max(2048)
-            .refine((url) => parseCardUrl(url) !== undefined, 'Invalid HTTP(S) URL'),
+          url: z.string().max(2048),
           title: LinkTitle.optional(),
         }),
         z.strictObject({

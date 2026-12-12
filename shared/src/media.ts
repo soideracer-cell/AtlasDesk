@@ -131,14 +131,17 @@ export const CreateLinkRequest = ImageMeta.extend({
   url: z
     .string()
     .max(2048)
-    .transform((url, ctx) => {
-      const normalized = parseCardUrl(url);
-      if (normalized !== undefined) return normalized;
-      ctx.addIssue({ code: 'custom', message: 'Invalid HTTP(S) URL' });
-      return z.NEVER;
-    }),
+    .refine((url) => !!parseCardUrl(url), 'Invalid HTTP(S) URL'),
 });
 export type CreateLinkRequest = z.infer<typeof CreateLinkRequest>;
+export const MAX_LINK_BATCH = 200;
+export const LinkBatch = RevisionRequest.extend({
+  links: z
+    .array(CreateLinkRequest.pick({ url: true, title: true }))
+    .min(1)
+    .max(MAX_LINK_BATCH),
+});
+export type LinkBatch = z.infer<typeof LinkBatch>;
 
 export const UpdateLinkTitleRequest = RevisionRequest.extend({ title: LinkTitle.nullable() });
 export type UpdateLinkTitleRequest = z.infer<typeof UpdateLinkTitleRequest>;

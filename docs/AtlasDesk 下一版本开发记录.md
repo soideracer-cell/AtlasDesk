@@ -10,7 +10,7 @@ AtlasDesk 是本地优先、由用户和 Agent 共同使用的可视化资料工
 
 - **已发布** · [v0.5.0](MILESTONES.md#v050-交付记录)，源码提交 `8df8234`。050-01～050-05 均已交付，正式便携包通过隔离升级、旧配置连接、重启及回退。[GitHub Release](https://github.com/soideracer-cell/AtlasDesk/releases/tag/v0.5.0)
 - **验收入口** · 自动化基准默认使用 [v0.5.0 正式基线](benchmarks/mcp-v0.5.0.json)。交付证据见 [自动化报告](benchmarks/v0.5.0-automation.md) 和 [真实 Agent 报告](benchmarks/v0.5.0-agent.md)。
-- **下一开发入口** · v0.6.0 的 060-01～060-05 已在 `7cde377` 通过代码验收，用户体验和 Windows 便携包隔离验收待做。v0.7.0 已完成 070-01、070-02，接下来做 070-03 重复网址识别。正式版仍为 v0.5.0。
+- **下一开发入口** · v0.6.0 的 060-01～060-05 已在 `7cde377` 通过代码验收，用户体验和 Windows 便携包隔离验收待做。v0.7.0 的 070-01～070-03 已通过代码验收。下一步 070-04 网页收藏与迁移，复用已接入的 HTML 书签读取和重复项核对。正式版仍为 v0.5.0。
 
 | 版本 | 交付主题 | 主要验收场景 |
 | --- | --- | --- |
@@ -172,7 +172,7 @@ AtlasDesk 是本地优先、由用户和 Agent 共同使用的可视化资料工
 
   验收：在 100 篇便签中放入已知关键词，用户和 Agent 命中的 ID 集合一致。只读取匹配片段，无需逐篇调用正文接口。验证中文、英文大小写、emoji、分页、重命名、删除和无权限命中。索引未完成或文件不可读时明确标记结果不完整。
 
-- [ ] **070-03 · P0 · 重复网址识别**
+- [x] **070-03 · P0 · 重复网址识别**
 
   需求：粘贴、拖入、书签导入和 MCP 批量导入共用规范化规则。命中时可定位、跳过或仍然添加。原始 URL 可追溯。
 
@@ -341,5 +341,6 @@ AtlasDesk 是本地优先、由用户和 Agent 共同使用的可视化资料工
 | 2026-12-12 | 060-05 | 已验收 | v0.6.0 工作区基于 `e58dd64`，Windows x64、i5-8400、Chrome 158.0.8127.108。两张隔离画布切换、同浏览器同端口重启，各自恢复最后视角和命名视角，核对清单字节未变。验证地图跳转、返回、显示全部、分区计数、缩放层级、选区及拖动中滚轮缩放。编辑器是模态窗口，用定向 wheel 事件验证底层缩放保留草稿。截图发现地图可能挡住右上角卡片，调整取景留白并补充断言。500 / 2,000 混合卡在 42% 各挂载 100 张、可见 81 张，5 秒样本分别 296 / 300 帧间隔，中位数均为 16.7 ms，P95 均为 16.9 ms。预览请求拖动前各 35 次，累计 99 / 95 次。`pnpm check` 223 项及构建通过，Chrome 全量 66 项通过，7 项可选检查中 2 项性能采样已独立通过，外部应用与系统剪贴板 5 项未启用。离线 44/44，v0.5.0 基线 170 项比较通过。仅改前端和验证夹具，MCP 未变，沿用同版 060-04 的真实 Codex CLI 0.177.1 冷连接及复用验收，未为本项再次调用模型。视角仅存当前浏览器同源存储。回退 v0.5.0 使用升级前备份。下一步为用户体验和隔离便携包发布验收。[检查](../validation-results/06005-check.log) · [浏览器](../validation-results/06005-full.log) · [性能](../validation-results/06005-perf.log) · [自动化 Token](../validation-results/v060-05-tokens/summary.md) · [真实 Agent](../validation-results/v060-04-agent/report.json) · [复用连接](../validation-results/v060-04-agent/reuse.json) |
 | 2026-12-12 | 070-01 | 已通过代码验收 | v0.7.0 基于 `7cde377`，Windows x64、Chrome 158.0.8127.108。合成画布验证三标签逐一定位、颜色、补全、选区增删与撤销、合并去重和常用筛选重启恢复，布局和归属不变。两条 MCP 连接验证权限，未接受推荐时清单字节不变，服务重启或版本变化清空推荐。`pnpm check` 225 项通过，构建成功，Chrome 67 项通过，性能、外部应用与系统剪贴板共 7 项可选跳过。自动化 Token 44/44，对照 v0.5.0 的 170 项比较通过，工具清单 5452/3942。真实 Codex CLI 冷连接 T01–T08 正文 39、136、143、477、461、87、2114、431 Token，零全板快照，复用 T01–T02 通过。首次保存标签或筛选后使用 schema 12，回退旧版本需升级前备份。下一步 070-02，未发布。[检查](../validation-results/07001-check.log) · [构建](../validation-results/07001-build.log) · [Chrome](../validation-results/07001-full.log) · [自动化 Token](../validation-results/v070-01-first/summary.md) · [真实 Agent](../validation-results/v070-01-agent/report.json) · [复用](../validation-results/v070-01-agent/reuse.json) |
 | 2026-12-12 | 070-02 | 已通过代码验收 | 基于 `6cfa7fa`，Windows x64、Chrome 158.0.8127.108。100 篇合成便签含中文、混合大小写及 emoji，浏览器与真实 STDIO 分 5 页命中相同 34 个 ID，组合筛选后相同 5 个。验证 101 条浏览器分页、重命名、删除、旧游标拒绝、跨区隔离、正文权限、不可读标记和片段限长。首轮夹具缺 assets，补齐后复跑通过。日期仅限保留的操作历史，按授权画布逐板查询，附件正文待 080-04。`pnpm check` 226 项通过，构建成功，Chrome 68 项通过，7 项可选跳过。自动化 Token 初次清单 5615/4105 超限，保留日期校验并简化发现描述后 5437/3948，44/44 通过、对照 v0.5.0 无偏差。真实 Codex CLI 冷连接 T01–T08 正文 39、125、151、476、311、87、2114、431 Token，零全板快照，复用 T01–T02 通过。可回退 `6cfa7fa`，无新数据迁移。下一步 070-03。[检查](../validation-results/07002-check-final.log) · [构建](../validation-results/07002-build.log) · [Chrome](../validation-results/07002-full.log) · [初测](../validation-results/v070-02-first/summary.md) · [自动化 Token](../validation-results/v070-02-tokens/summary.md) · [真实 Agent](../validation-results/v070-02-agent/report.json) · [复用](../validation-results/v070-02-agent/reuse.json) |
+| 2026-12-12 | 070-03 | 已通过代码验收 | 基于 `a4d3943`，Windows x64、Chrome 158.0.8127.108。粘贴、拖入、嵌套 HTML 书签及独立 STDIO 验证默认端口、主机大小写、同批重复、定位、跳过、保留和无效项计数。书签样本新增 1、跳过 2、失败 1，已有卡片不变。不同协议、路径、业务查询顺序及片段均保留。受限连接不据隐藏卡片判重，重复重试无新增时版本不变。并发仅一批成功，重启保留原始输入。混合批次先复现跳过网址后文件错误序号偏移，保留输入索引修复并补回归。全量 Chrome 69 项通过、7 项可选跳过，修正序号后 `pnpm check` 227 项通过、构建成功，Chrome 导入与授权及性能复测 6 项通过，500/2000 卡各 5 秒帧间隔中位 16.7 ms、P95 16.9 ms，外部应用和系统剪贴板 5 项未启用。自动化 Token 44/44，v0.5.0 基线 170 项比较通过，清单 5449/3960。真实 Codex CLI 冷连接 T01–T08 正文 39、136、168、721、311、87、2106、431 Token，零全板快照，复用 T01–T02 通过，执行于错误序号修正前。旧版回退使用升级前备份。下一步 070-04，书签导出、个人描述、访问记录及域名聚合待做，未发布。[检查](../validation-results/07003-check-verified.log) · [构建](../validation-results/07003-build-final.log) · [Chrome](../validation-results/07003-full.log) · [错误复现](../validation-results/07003-index-before.log) · [定向与性能](../validation-results/07003-postfix.log) · [自动化 Token](../validation-results/v070-03-verified-tokens/summary.md) · [真实 Agent](../validation-results/v070-03-agent/report.json) · [复用](../validation-results/v070-03-agent/reuse.json) |
 
 后续记录须链接自动化 Token 报告和真实 Agent 验收记录，注明基线与超限处理。另需包含版本和提交、执行环境、场景与样本、预期和实测、未覆盖项、回退方法及证据链接。只登记可复核结果。

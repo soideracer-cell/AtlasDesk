@@ -296,8 +296,10 @@ export function agentNode(node: CanvasNode) {
     if (current.kind === 'file') delete current.previousVersions;
     return current;
   }
-  const { titles, ...legacy } = node;
-  return titles ? legacy : node;
+  const legacy = { ...node };
+  delete legacy.titles;
+  delete legacy.originalUrl;
+  return legacy;
 }
 
 function withoutCoordinates<T extends { x: number; y: number; width: number; height: number }>(

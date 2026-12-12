@@ -117,6 +117,7 @@ export type LinkTitles = z.infer<typeof LinkTitles>;
 export const LinkNode = NodeBase.extend({
   kind: z.literal('link'),
   url: HttpUrl,
+  originalUrl: HttpUrl.optional(),
   title: LinkTitle.nullable(),
   titles: LinkTitles.optional(),
   description: z.string().trim().min(1).max(240).optional(),
@@ -418,6 +419,19 @@ export const BoardState = z
           code: 'custom',
           path: ['nodes', index, 'titles'],
           message: 'Invalid link titles',
+        });
+      }
+      if (
+        node.kind === 'link' &&
+        node.originalUrl !== undefined &&
+        (board.schemaVersion < 12 ||
+          !URL.canParse(node.originalUrl) ||
+          new URL(node.originalUrl).href !== node.url)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['nodes', index, 'originalUrl'],
+          message: 'Invalid original URL',
         });
       }
       if (nodeIds.has(node.id)) {

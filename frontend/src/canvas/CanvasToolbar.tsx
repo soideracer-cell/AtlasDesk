@@ -11,6 +11,7 @@ export function CanvasToolbar({
   snap,
   addFiles,
   addLink,
+  importBookmarks,
   newMarkdown,
   drawZone,
   groupZones,
@@ -25,6 +26,7 @@ export function CanvasToolbar({
   toggleSelection: () => void;
   snap: boolean;
   addFiles: (files: File[]) => void;
+  importBookmarks: (file: File) => void;
   addLink: (url: string, title?: string) => void;
   newMarkdown: () => void;
   drawZone: () => void;
@@ -34,6 +36,7 @@ export function CanvasToolbar({
   retryIcons?: () => void;
 }) {
   const [menu, setMenu] = useState<'import' | 'link' | 'organize' | null>(null);
+  const bookmarkPicker = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const anchor = usePopupDismissal(menu !== null, () => setMenu(null));
   const importOpen = menu === 'import' || menu === 'link';
@@ -42,8 +45,8 @@ export function CanvasToolbar({
     event.preventDefault();
     if (disabled) return;
     const data = new FormData(event.currentTarget);
-    const url = parseCardUrl(String(data.get('url') ?? '').trim());
-    if (!url) {
+    const url = String(data.get('url') ?? '').trim();
+    if (!parseCardUrl(url)) {
       const field = event.currentTarget.querySelector<HTMLInputElement>('input[name="url"]');
       field?.setCustomValidity('请输入有效的 HTTP 或 HTTPS 网址。');
       field?.reportValidity();
@@ -80,6 +83,18 @@ export function CanvasToolbar({
             if (files.length) addFiles(files);
           }}
         />
+        <input
+          ref={bookmarkPicker}
+          aria-label="书签 HTML 文件"
+          type="file"
+          accept=".html,.htm"
+          hidden
+          onChange={(e) => {
+            const file = e.currentTarget.files?.[0];
+            e.currentTarget.value = '';
+            if (file) importBookmarks(file);
+          }}
+        />
         {menu === 'import' && (
           <div className="workspace-popup workspace-menu" role="group" aria-label="导入选项">
             <button
@@ -93,6 +108,15 @@ export function CanvasToolbar({
             </button>
             <button type="button" onClick={() => setMenu('link')}>
               添加网址
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenu(null);
+                bookmarkPicker.current?.click();
+              }}
+            >
+              导入 HTML 书签
             </button>
             {retryIcons && (
               <button

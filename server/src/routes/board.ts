@@ -51,6 +51,7 @@ import {
   AttachmentMeta,
   ImageMeta,
   CREATE_LINK_PATH,
+  LinkBatch,
   CreateLinkRequest,
   MAX_IMAGE_BYTES,
   MAX_ATTACHMENT_BYTES,
@@ -872,6 +873,19 @@ export function boardRoutes(
         .send(asset.bytes);
     },
   );
+
+  app.post(`${CREATE_LINK_PATH}/batch`, { onRequest: requireToken }, async (request) => {
+    const input = LinkBatch.safeParse(request.body);
+    if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid links');
+    const { links, expectedRevision } = input.data;
+    const { revision, changed } = await (
+      await selectBoard(request)
+    ).store.importItems({
+      expectedRevision,
+      items: links.map((link) => ({ ...link, kind: 'link' })),
+    });
+    return { revision, changed };
+  });
 
   app.post(CREATE_LINK_PATH, { onRequest: requireToken }, async (request, reply) => {
     const parsed = CreateLinkRequest.safeParse(request.body);

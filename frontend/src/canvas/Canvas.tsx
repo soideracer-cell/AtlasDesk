@@ -12,6 +12,7 @@ import {
   intersects,
   LINK_NODE_SIZE,
   MARKDOWN_NODE_SIZE,
+  classifyUrls,
   parseCardUrl,
   loadLocalReflow,
   screenToWorld,
@@ -68,6 +69,7 @@ import {
   type DragIntent,
 } from './arrangement.js';
 import { alignCards, alignments, snapCards, type Alignment, type Guide } from './alignment.js';
+import { LinkImportDialog, bookmarks, type PendingLinks } from './LinkImportDialog.js';
 import { CanvasSearch } from './CanvasSearch.js';
 import { initialCamera, useCameraViews } from './camera-views.js';
 import { MapControls } from './MapControls.js';
@@ -193,6 +195,7 @@ export function Canvas({
   const [fileNameTarget, setFileNameTarget] = useState<FileNode | ImageNode | MarkdownNode | null>(
     null,
   );
+  const [pendingLinks, setPendingLinks] = useState<PendingLinks | null>(null);
   const [pendingDrop, setPendingDrop] = useState<{
     handles: DroppedFileHandle[];
     point: Point;
@@ -469,6 +472,18 @@ export function Canvas({
   }
 
   function addLink(url: string, point: Point, title?: string, zoneId?: string) {
+    if (classifyUrls(board.nodes, [url])[0]!.kind === 'existing') {
+      setPendingLinks({
+        links: [{ url, title }],
+        position: { point, zoneId },
+        revision: board.revision,
+      });
+      return;
+    }
+    saveLink(url, point, title, zoneId);
+  }
+
+  function saveLink(url: string, point: Point, title?: string, zoneId?: string) {
     const meta = {
       ...placement(point, LINK_NODE_SIZE),
       id: crypto.randomUUID(),
@@ -577,8 +592,8 @@ export function Canvas({
     const file = Array.from(event.clipboardData.files).find((file) =>
       file.type.startsWith('image/'),
     );
-    const url = file ? undefined : parseCardUrl(event.clipboardData.getData('text/plain').trim());
-    if (!file && !url) return;
+    const url = event.clipboardData.getData('text/plain').trim();
+    if (!file && !parseCardUrl(url)) return;
     event.preventDefault();
     const center = viewportCenter();
     if (file) addFiles([file], center, insertionZone?.id);
@@ -586,8 +601,15 @@ export function Canvas({
   }
 
   function onDrop(event: ReactDragEvent<HTMLDivElement>) {
-    if (!event.dataTransfer.types.includes('Files')) return;
+    const files = event.dataTransfer.types.includes('Files');
+    const url = (
+      event.dataTransfer
+        .getData('text/uri-list')
+        .split(/\r?\n/)
+        .find((line) => line && !line.startsWith('#')) ?? event.dataTransfer.getData('text/plain')
+    ).trim();
     event.preventDefault();
+    if (!files && !parseCardUrl(url)) return;
     if (mediaRunning.current) return;
     setMediaMessage('');
     const point = localPoint(event, event.currentTarget);
@@ -597,6 +619,10 @@ export function Canvas({
         { width: 0, height: 0, zoneId: null },
         screenToWorld(point, workingCamera.current),
       ) ?? undefined;
+    if (!files) {
+      addLink(url, point, undefined, zoneId);
+      return;
+    }
     void droppedFileHandles(event.dataTransfer)
       .then(async (handles) => {
         if (!handles) {
@@ -1426,7 +1452,11 @@ export function Canvas({
         ref={viewport}
         onPaste={onPaste}
         onDragOver={(event) => {
-          if (event.dataTransfer.types.includes('Files')) {
+          if (
+            event.dataTransfer.types.some((t) =>
+              ['Files', 'text/uri-list', 'text/plain'].includes(t),
+            )
+          ) {
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
           }
@@ -2100,6 +2130,35 @@ export function Canvas({
           />
         </Suspense>
       )}
+      {pendingLinks && (
+        <LinkImportDialog
+          board={board}
+          pending={pendingLinks}
+          close={() => setPendingLinks(null)}
+          locate={(id) => {
+            setPendingLinks(null);
+            if (browser.filtered && !browser.ids.has(id)) changeFilter(allCards);
+            locateSearchHit({ kind: 'link', id });
+          }}
+          accept={(links, skipped, failed) => {
+            const { position, revision } = pendingLinks;
+            setPendingLinks(null);
+            const summary = `新增 ${links.length} · 跳过 ${skipped} · 失败 ${failed}`;
+            if (!links.length) {
+              setMediaMessage(summary);
+              return;
+            }
+            if (position) {
+              const { url, title } = links[0]!;
+              saveLink(url, position.point, title, position.zoneId);
+            } else
+              void runMedia(async () => {
+                const saved = await actions.importLinks({ expectedRevision: revision, links });
+                return saved.kind === 'saved' ? summary : mediaError(saved);
+              });
+          }}
+        />
+      )}
       {pendingDrop && (
         <div className="canvas-message" role="group" aria-label="移动拖入的文件">
           <span>授权后将 {pendingDrop.handles.length} 个文件移入画布。</span>
@@ -2128,6 +2187,16 @@ export function Canvas({
           }}
           snap={snap}
           addFiles={(files) => addFiles(files, viewportCenter(), insertionZone?.id)}
+          importBookmarks={(file) =>
+            void runMedia(async () => {
+              try {
+                setPendingLinks({ links: await bookmarks(file), revision: board.revision });
+                return '';
+              } catch (error) {
+                return error instanceof Error ? error.message : '无法读取书签。';
+              }
+            })
+          }
           addLink={(url, title) => addLink(url, viewportCenter(), title, insertionZone?.id)}
           newMarkdown={newMarkdown}
           drawZone={() => {

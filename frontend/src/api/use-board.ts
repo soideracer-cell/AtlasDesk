@@ -2,6 +2,7 @@ import {
   TAGS_PATH,
   TagSuggestions,
   type TagRequest,
+  type LinkBatch,
   ARRANGE_PATH,
   ZONE_GROUPS_PATH,
   SELECTION_PATH,
@@ -101,6 +102,7 @@ export interface BoardActions extends NoteActions {
   openManagedFile: (id: string) => Promise<void>;
   renameManagedFile: (id: string, request: RenameManagedFileRequest) => Promise<SaveResult>;
   importManagedFile: (meta: AttachmentMeta, file: File) => Promise<SaveResult>;
+  importLinks: (request: LinkBatch) => Promise<SaveResult>;
   createLink: (request: CreateLinkRequest) => Promise<SaveResult>;
   updateLinkTitle: (id: string, request: UpdateLinkTitleRequest) => Promise<SaveResult>;
   refreshLink: (id: string, expectedRevision: number, requested?: true) => Promise<SaveResult>;
@@ -540,6 +542,7 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
     renameManagedFile: (id, request) => mutate(`${NODES_PATH}/${id}/filename`, 'PUT', request),
     importManagedFile: (meta, file) =>
       mutate(CREATE_MANAGED_FILE_PATH, 'POST', upload(meta, file), ManagedFileMutationResult),
+    importLinks: (request) => mutate(`${CREATE_LINK_PATH}/batch`, 'POST', request),
     createLink: (request) => mutate(CREATE_LINK_PATH, 'POST', request, LinkMutationResult),
     updateLinkTitle: (id, request) =>
       mutate(`${NODES_PATH}/${id}/link-title`, 'PUT', request, LinkMutationResult),

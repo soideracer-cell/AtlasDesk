@@ -263,7 +263,7 @@ export function createBoardMcp(
     'import_items',
     {
       description:
-        'Import URLs or move inbox files (removes originals after saving). compact:true returns IDs in input order. Check fileMoves even on success. After timeout check before retrying.',
+        'Import URLs or move Inbox files (removes originals). duplicates:skip/keep reports counts. compact:true returns ordered IDs. Check fileMoves and verify before retrying.',
       inputSchema: ImportRequest.extend({ compact: z.boolean().optional() }),
       annotations: { destructiveHint: true, openWorldHint: false },
     },

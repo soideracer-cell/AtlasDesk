@@ -36,6 +36,7 @@ import {
   importFileKind,
   linkTitles,
   markdownFileName,
+  classifyUrls,
   parseCardUrl,
   referencedAssets,
   supportsExternalEdit,
@@ -308,6 +309,8 @@ function linkNode({
   title,
   zoneId,
 }: Pick<CreateLinkRequest, 'id' | 'url' | 'title'> & Placement): LinkNode {
+  const normalized = parseCardUrl(url);
+  if (!normalized) throw new BoardError('VALIDATION_ERROR', 'Invalid URL');
   return {
     id,
     x,
@@ -315,7 +318,8 @@ function linkNode({
     kind: 'link',
     zoneId: zoneId ?? null,
     ...LINK_NODE_SIZE,
-    url,
+    url: normalized,
+    ...(url !== normalized && { originalUrl: url }),
     title: title ?? null,
     ...(title && { titles: { custom: title } }),
     favicon: null,
@@ -1509,7 +1513,7 @@ export class BoardStore {
   }
 
   importItems(
-    { expectedRevision, items }: ImportRequest,
+    { expectedRevision, items: requested, duplicates }: ImportRequest,
     readFile?: ReadImportFile,
     decodeImage: (bytes: Buffer) => Promise<Raster> = normalizeRaster,
   ) {
@@ -1518,13 +1522,44 @@ export class BoardStore {
       const grant = activeGrant();
       if (
         grant &&
-        (!grant.unassigned || (items.some(({ kind }) => kind === 'file') && !grant.files))
+        (!grant.unassigned || (requested.some(({ kind }) => kind === 'file') && !grant.files))
       )
         denyAgent();
       assertRevision(board, expectedRevision);
+      const visible = visibleBoard(board);
+      const urls = requested.flatMap((item) => (item.kind === 'link' ? [item.url] : []));
+      const matches = classifyUrls(visible.nodes, urls);
+      let positionInLinks = 0;
+      const skipped: number[] = [],
+        failed: number[] = [];
+      const items = Array.from(requested.entries()).filter(([index, item]) => {
+        if (item.kind !== 'link') return true;
+        const match = matches[positionInLinks++]!;
+        if (match.kind === 'invalid') {
+          if (!duplicates)
+            throw new BoardError('VALIDATION_ERROR', `Item ${index + 1}: Invalid URL`);
+          failed.push(index);
+          return false;
+        }
+        if (duplicates === 'skip' && match.kind !== 'new') {
+          skipped.push(index);
+          return false;
+        }
+        return true;
+      });
+      const counts = duplicates
+        ? {
+            added: items.length,
+            skipped: skipped.length,
+            failed: failed.length,
+            skippedIndices: skipped,
+            failedIndices: failed,
+          }
+        : {};
+      if (!items.length) return { revision: board.revision, changed: false, nodes: [], ...counts };
       if (board.nodes.length + items.length > MAX_NODES)
         throw new BoardError('BOARD_LIMIT_EXCEEDED', 'Board node limit has been reached');
-      const positions = importPositions(visibleBoard(board).nodes);
+      const positions = importPositions(visible.nodes);
       const nodes: CanvasNode[] = [];
       const files: {
         path: string;
@@ -1534,15 +1569,13 @@ export class BoardStore {
       }[] = [];
       const seen = new Set<string>();
       let remaining = MAX_IMPORT_BYTES;
-      for (const [index, item] of items.entries()) {
+      for (const [index, item] of items) {
         const slot = positions.next();
         if (slot.done) throw new BoardError('BOARD_LIMIT_EXCEEDED', 'No free import position');
         const position = slot.value;
         const id = randomUUID();
         if (item.kind === 'link') {
-          const url = parseCardUrl(item.url);
-          if (!url) throw new BoardError('VALIDATION_ERROR', `Item ${index + 1}: Invalid URL`);
-          nodes.push(linkNode({ id, ...position, url, title: item.title }));
+          nodes.push(linkNode({ id, ...position, url: item.url, title: item.title }));
           continue;
         }
         if (!readFile)
@@ -1600,7 +1633,7 @@ export class BoardStore {
         fileMoves.push({ path, nodeId: node.id, outcome });
       }
       agentContext.exit(() => this.onLinksAdded?.(nodes.filter((node) => node.kind === 'link')));
-      return { ...saved, nodes, ...(fileMoves.length && { fileMoves }) };
+      return { ...saved, nodes, ...counts, ...(fileMoves.length && { fileMoves }) };
     });
   }
 
@@ -2943,7 +2976,12 @@ export class BoardStore {
     const finishingMove = candidate.moveReceipts !== board.moveReceipts;
     const undoing = candidate.undoReceipts !== board.undoReceipts;
     const activity = regionActivity(board, candidate, new Date().toISOString());
-    if (schemaVersion === 12 || candidate.labeling) schemaVersion = 12;
+    if (
+      schemaVersion === 12 ||
+      candidate.labeling ||
+      candidate.nodes.some((node) => node.kind === 'link' && node.originalUrl)
+    )
+      schemaVersion = 12;
     else if (schemaVersion === 11 || activity) schemaVersion = 11;
     else if (schemaVersion === 10 || candidate.zones.some(({ color }) => color !== undefined))
       schemaVersion = 10;

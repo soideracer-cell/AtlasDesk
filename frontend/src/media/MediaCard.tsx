@@ -282,7 +282,7 @@ export const MediaCard = memo(function MediaCard({
             href={url}
             target="_blank"
             rel="noopener noreferrer"
-            title={title}
+            title={node.originalUrl ? `${title}\n原始网址：${node.originalUrl}` : title}
           >
             <span>{title}</span>
             <span aria-hidden="true">↗</span>

@@ -83,4 +83,5 @@ export type { BoardArrangementPlan, BoardLayoutMode } from './board-arrangement.
 export const loadBoardArrangement = () => import('./board-arrangement.js');
 export * from './markdown.js';
 export * from './media.js';
+export * from './url-import.js';
 export * from './search.js';

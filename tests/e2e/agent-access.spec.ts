@@ -309,6 +309,39 @@ test('two live MCP clients see only authorized objects and cannot reuse cursors 
       }),
     ).toMatchObject({ data: { revision: 8 } });
 
+    const scoped = await issue(request, origin, headers, {
+      label: '仅散卡',
+      role: 'edit',
+      unassigned: true,
+      zoneIds: [],
+    });
+    const importer = await grantClient(folder.root, scoped.token);
+    peers.push(importer);
+    const links = [
+      'HTTPS://EXAMPLE.test:443/public',
+      'https://example.test/public',
+      'https://example.test/public?x=1',
+      'https://example.test/public#view',
+      'https://example.test/other',
+      'file:///bad',
+    ].map((url) => ({ kind: 'link', url }));
+    const batch = { items: links, duplicates: 'skip', expectedRevision: 8, compact: true };
+    expect(await tool(importer, 'import_items', batch)).toMatchObject({
+      data: {
+        revision: 9,
+        added: 4,
+        skipped: 1,
+        failed: 1,
+        skippedIndices: [1],
+        failedIndices: [5],
+      },
+    });
+    expect(await tool(importer, 'import_items', { ...batch, expectedRevision: 9 })).toMatchObject({
+      data: { revision: 9, changed: false, added: 0, skipped: 5, failed: 1 },
+    });
+    expect(
+      await tool(importer, 'import_items', { ...batch, expectedRevision: 9, duplicates: 'keep' }),
+    ).toMatchObject({ data: { revision: 10, added: 5, skipped: 0, failed: 1 } });
     const old = await connectMcp(folder.root);
     peers.push(old);
     expect((await old.client.listTools()).tools).toHaveLength(18);

@@ -311,9 +311,16 @@ describe('board storage', () => {
     'preserves the live Markdown reference after failure while %s',
     async (point) => {
       let fail = false;
+      let linked = false;
       const original = await readFile(join(folder.root, 'notes', demoNote), 'utf8');
       store = await BoardStore.open(folder.root, {
         disk: {
+          ...diskOperations,
+          link: async (source, target) => {
+            await diskOperations.link(source, target);
+            if (fail && source.endsWith('.next.tmp') && !basename(target).startsWith('.atlasdesk-'))
+              linked = true;
+          },
           rename: (source, target) => {
             if (
               fail &&
@@ -325,7 +332,13 @@ describe('board storage', () => {
             return diskOperations.rename(source, target);
           },
           syncDirectory: (directory) => {
-            if (fail && point === 'flushing the new note' && basename(directory) === demoNodeId) {
+            if (
+              fail &&
+              linked &&
+              point === 'flushing the new note' &&
+              basename(directory) === demoNodeId
+            ) {
+              linked = false;
               return Promise.reject(new Error('Injected note publication failure'));
             }
             return diskOperations.syncDirectory(directory);

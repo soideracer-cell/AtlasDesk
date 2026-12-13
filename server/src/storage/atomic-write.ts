@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { link, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hasCode } from './paths.js';
@@ -18,11 +18,12 @@ async function syncDirectory(directory: string) {
 }
 
 export interface DiskOperations {
+  link: (source: string, target: string) => Promise<void>;
   rename: (source: string, target: string) => Promise<void>;
   syncDirectory: (directory: string) => Promise<void>;
 }
 
-export const diskOperations: DiskOperations = { rename, syncDirectory };
+export const diskOperations: DiskOperations = { link, rename, syncDirectory };
 
 export class ReplacedFileSyncError extends Error {}
 

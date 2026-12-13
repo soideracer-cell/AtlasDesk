@@ -134,7 +134,6 @@ import {
   legacyNotePath,
   migrateLegacyNotes,
   originalMarkdownNodes,
-  readMarkdownBytes,
 } from './legacy-markdown.js';
 import {
   discardManagedFile,
@@ -143,6 +142,9 @@ import {
   managedFileInspector,
   managedFilePath,
   ManagedDestinationExistsError,
+  ManagedMarkdownConflictError,
+  prepareManagedMarkdown,
+  readMarkdownBytes,
   recoverManagedOperations,
   stageManagedFile,
   startManagedOperation,
@@ -725,8 +727,10 @@ export class BoardStore {
         };
         await atomicWrite(join(root, BOARD_FILE), serialize(empty), disk);
       }
-      if (beforeMigration && !init) await beforeMigration(await loadBoard(root));
+      // Reconcile interrupted file transactions (including temporary hard links)
+      // before the upgrade backup inspects the data, but before any migration.
       const original = await loadBoard(root, BOARD_FILE, true);
+      if (beforeMigration && !init) await beforeMigration(original);
       const history = await OperationHistory.open(root, original, disk);
       const recovery = new BoardRecovery(root, disk);
       await recovery.settle(original, history);
@@ -2001,7 +2005,23 @@ export class BoardStore {
         'Markdown was changed outside the canvas',
         board.revision + 1,
       );
-    const previous = await this.readMarkdownVersion(current.contentId);
+    const { original, previous } = await readMarkdownBytes(path)
+      .then((original) => ({
+        original,
+        previous: { contentId: current.contentId, markdown: decodeMarkdown(original) },
+      }))
+      .catch((cause: unknown) => {
+        if (hasCode(cause, 'ENOENT'))
+          throw new BoardError(
+            reverse ? 'UNDO_CONFLICT' : 'REVISION_CONFLICT',
+            'Markdown was changed outside the canvas',
+            board.revision + 1,
+            { cause },
+          );
+        throw new BoardError('STORAGE_UNAVAILABLE', 'Could not read Markdown content', undefined, {
+          cause,
+        });
+      });
     let markdown: string;
     if (typeof input === 'string') {
       markdown = input;
@@ -2041,21 +2061,21 @@ export class BoardStore {
     const node = { ...current, contentId };
     if (nextAppearance === 'paper') delete node.appearance;
     else node.appearance = nextAppearance;
-    let pending: Awaited<ReturnType<typeof startManagedOperation>> | undefined;
+    let pending: Awaited<ReturnType<typeof prepareManagedMarkdown>> | undefined;
     let saved: MutationResult;
     try {
       if (contentChanged) {
         assertAgentActive();
         this.markdownBeingSaved.set(current.contentId, previous);
-        pending = await startManagedOperation(
+        pending = await prepareManagedMarkdown(
           this.root,
           current,
-          { before: current.name, after: null, replaceWithContentId: contentId },
+          contentId,
+          original,
+          markdown,
           this.disk,
         );
-        assertAgentActive();
-        await atomicWrite(path, markdown, this.disk);
-        node.managed = { stamp: (await fileStamp(path)).stamp };
+        node.managed = await pending.publish(assertAgentActive);
       }
       const candidate = {
         ...board,
@@ -2077,20 +2097,40 @@ export class BoardStore {
           : undefined);
       // Check the existing archive before publishing a note that depends on it.
       await this.recovery.readVersions(id);
-      saved = await this.commit(board, candidate, undefined, change, {
-        kind: 'version',
-        id,
-        version: {
-          id: randomUUID(),
-          savedAt: new Date().toISOString(),
-          appearance: currentAppearance,
-          bytes: Buffer.byteLength(previous.markdown),
-          markdown: previous.markdown,
+      saved = await this.commit(
+        board,
+        candidate,
+        undefined,
+        change,
+        {
+          kind: 'version',
+          id,
+          version: {
+            id: randomUUID(),
+            savedAt: new Date().toISOString(),
+            appearance: currentAppearance,
+            bytes: Buffer.byteLength(previous.markdown),
+            markdown: previous.markdown,
+          },
         },
-      });
+        pending?.assertCurrent,
+      );
     } catch (error) {
-      if (!(error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN'))
+      if (error instanceof BoardError && error.code === 'COMMIT_UNCERTAIN') throw error;
+      if (!pending && error instanceof ReplacedFileSyncError)
+        throw this.markdownCommitUncertain(error);
+      try {
         await pending?.finish(false);
+      } catch (cause) {
+        throw this.markdownCommitUncertain(cause);
+      }
+      if (error instanceof ManagedMarkdownConflictError)
+        throw new BoardError(
+          reverse ? 'UNDO_CONFLICT' : 'REVISION_CONFLICT',
+          'Markdown was changed outside the canvas',
+          board.revision + 1,
+          { cause: error },
+        );
       if (error instanceof BoardError) throw error;
       throw new BoardError(
         'STORAGE_UNAVAILABLE',
@@ -2101,8 +2141,22 @@ export class BoardStore {
     } finally {
       this.markdownBeingSaved.delete(current.contentId);
     }
-    await pending?.finish(true);
+    try {
+      await pending?.finish(true);
+    } catch (cause) {
+      throw this.markdownCommitUncertain(cause);
+    }
     return { ...saved, node };
+  }
+
+  private markdownCommitUncertain(cause: unknown) {
+    this.frozen = true;
+    return new BoardError(
+      'COMMIT_UNCERTAIN',
+      'Restart to reconcile the managed Markdown file',
+      undefined,
+      { cause },
+    );
   }
 
   listNoteVersions(id: string) {
@@ -3216,6 +3270,7 @@ export class BoardStore {
     assets?: StoredAsset[],
     historyChange?: HistoryChange,
     recoveryChange?: RecoveryChange,
+    beforePrimary?: () => Promise<void>,
   ): Promise<MutationResult> {
     assertAgentActive();
     if (changesLockedLayout(board, candidate)) rejectLockedRegion();
@@ -3286,6 +3341,10 @@ export class BoardStore {
       await this.history.stage(next, historyChange);
       if (recoveryChange) await this.recovery.stage(board, next, recoveryChange);
       await atomicWrite(backup, serialize(board), this.disk);
+      if (beforePrimary) {
+        await beforePrimary();
+        assertAgentActive();
+      }
       writingPrimary = true;
       await atomicWrite(primary, nextText, this.disk);
     } catch (error) {
@@ -3315,6 +3374,11 @@ export class BoardStore {
           );
         }
       }
+      if (
+        error instanceof ManagedMarkdownConflictError ||
+        (beforePrimary && error instanceof BoardError)
+      )
+        throw error;
       throw new BoardError('STORAGE_UNAVAILABLE', 'Could not save board', undefined, {
         cause: error,
       });

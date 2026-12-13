@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { MAX_NOTE_VERSIONS } from '@atlasdesk/shared';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { temporaryBoard } from '../../tests/fixtures/temporary-board.js';
 import { diskOperations, type DiskOperations } from '../src/storage/atomic-write.js';
 import { BoardStore } from '../src/storage/board-store.js';
@@ -37,7 +39,9 @@ async function initialize(disk?: DiskOperations) {
 
 async function reopen() {
   await store.close();
-  store = await BoardStore.open(folder.root);
+  const beforeMigration = vi.fn();
+  store = await BoardStore.open(folder.root, { beforeMigration });
+  expect(beforeMigration).toHaveBeenCalledOnce();
 }
 
 it('restores a note with its exact bytes and archives the version being replaced', async () => {
@@ -179,3 +183,211 @@ it('rejects a filename collision and keeps both files when recovery is retried w
   expect(await readFile(path, 'utf8')).toBe('现场同名文件');
   expect(await readFile(await store.managedPath(id))).toEqual(Buffer.from(original));
 });
+
+it('keeps an external save made during rollback and retains the displaced bodies', async () => {
+  let live = '';
+  let armed = false;
+  const newer = '# second external save';
+  const { id, path } = await initialize({
+    ...diskOperations,
+    async rename(from, to) {
+      if (armed && basename(to) === 'board.json') throw new Error('Primary publication failed');
+      if (armed && from === live && to.endsWith('.rollback.tmp')) {
+        await writeFile(live, '# external save inside rollback');
+        await diskOperations.rename(from, to);
+        await writeFile(live, newer, { flag: 'wx' });
+        return;
+      }
+      await diskOperations.rename(from, to);
+    },
+  });
+  live = path;
+  armed = true;
+  await expect(
+    store.updateMarkdown(id, { expectedRevision: 1, markdown: '# attempted' }),
+  ).rejects.toMatchObject({ code: 'STORAGE_UNAVAILABLE' });
+  expect(await readFile(live, 'utf8')).toBe(newer);
+  expect(store.read().revision).toBe(1);
+  expect((await store.listNoteVersions(id)).items).toEqual([]);
+  const dir = join(folder.root, 'file-operations');
+  const entries = await readdir(dir);
+  expect(entries).toHaveLength(2);
+  expect(entries.every((name) => name.endsWith('.conflict.md'))).toBe(true);
+  expect(await Promise.all(entries.map((name) => readFile(join(dir, name), 'utf8')))).toEqual(
+    expect.arrayContaining([original, '# external save inside rollback']),
+  );
+  await reopen();
+  expect(await readFile(live, 'utf8')).toBe(newer);
+  expect(await readdir(dir)).toEqual(entries);
+});
+
+it.each(['after-link', 'after-primary', 'after-primary-with-external'] as const)(
+  'reconciles interrupted Markdown transaction %s across reopen',
+  async (point) => {
+    const attempted = '# candidate after crash';
+    const outside = '# external save after crash';
+    let live = '';
+    let armed = false;
+    let primaryReplaced = false;
+    let linked = false;
+    const { id, path } = await initialize({
+      ...diskOperations,
+      async rename(from, to) {
+        if (point === 'after-link' && linked && to.endsWith('.rollback.tmp'))
+          throw new Error('Rollback stopped; leave the old manifest as the recovery authority');
+        await diskOperations.rename(from, to);
+        if (armed && basename(to) === 'board.json') primaryReplaced = true;
+      },
+      async link(from, to) {
+        await diskOperations.link(from, to);
+        if (armed && to === live && from.endsWith('.next.tmp')) linked = true;
+      },
+      async syncDirectory(directory) {
+        if (
+          armed &&
+          ((point === 'after-link' && linked && directory === dirname(live)) ||
+            (point !== 'after-link' && primaryReplaced && directory === folder.root))
+        )
+          throw new Error('Interrupted transaction durability boundary');
+        await diskOperations.syncDirectory(directory);
+      },
+    });
+    live = path;
+    armed = true;
+    await expect(
+      store.updateMarkdown(id, { expectedRevision: 1, markdown: attempted }),
+    ).rejects.toMatchObject({ code: 'COMMIT_UNCERTAIN' });
+    const dir = join(folder.root, 'file-operations');
+    expect(await readdir(dir)).toContain(id + '.json');
+    if (point === 'after-primary-with-external') await writeFile(live, outside);
+    await reopen();
+    expect(store.read().revision).toBe(point === 'after-link' ? 1 : 2);
+    expect(await readFile(live, 'utf8')).toBe(
+      point === 'after-link' ? original : point === 'after-primary' ? attempted : outside,
+    );
+    const { items } = await store.listNoteVersions(id);
+    expect(items).toHaveLength(point === 'after-link' ? 0 : 1);
+    if (items[0]) expect((await store.readNoteVersion(id, items[0].id)).markdown).toBe(original);
+    expect(await readdir(dir)).toEqual([]);
+    await reopen();
+    expect(await readdir(dir)).toEqual([]);
+  },
+);
+
+it('fails without moving the live note if its filesystem does not support hard links', async () => {
+  const { id, path } = await initialize({
+    ...diskOperations,
+    link() {
+      return Promise.reject(
+        Object.assign(new Error('Hard links unsupported'), { code: 'ENOTSUP' }),
+      );
+    },
+  });
+  await expect(
+    store.updateMarkdown(id, { expectedRevision: 1, markdown: '# candidate' }),
+  ).rejects.toMatchObject({ code: 'STORAGE_UNAVAILABLE' });
+  expect(await readFile(path, 'utf8')).toBe(original);
+  expect(await readdir(join(folder.root, 'file-operations'))).toEqual([]);
+  await reopen();
+  expect(store.read().revision).toBe(1);
+  expect(await readFile(path, 'utf8')).toBe(original);
+});
+
+it.each(['probe', 'park', 'publish', 'publish-then-editor', 'primary'] as const)(
+  'recovers after a process exits abruptly at the Markdown %s boundary',
+  async (point) => {
+    const { id, path } = await initialize();
+    const attempted = '# candidate from abruptly exiting process';
+    await store.close();
+    const script = `
+      import { basename } from 'node:path';
+      import { diskOperations } from './server/dist/storage/atomic-write.js';
+      import { BoardStore } from './server/dist/storage/board-store.js';
+      const [root, id, point, markdown] = process.argv.slice(1);
+      let live;
+      const store = await BoardStore.open(root, {
+        disk: {
+          ...diskOperations,
+          async rename(from, to) {
+            await diskOperations.rename(from, to);
+            if ((point === 'park' && from === live) ||
+                (point === 'primary' && basename(to) === 'board.json')) process.exit(73);
+          },
+          async link(from, to) {
+            await diskOperations.link(from, to);
+            if ((point.startsWith('publish') && to === live) ||
+                (point === 'probe' && basename(to).startsWith('.atlasdesk-'))) process.exit(73);
+          },
+        },
+      });
+      live = await store.managedPath(id);
+      await store.updateMarkdown(id, { expectedRevision: 1, markdown });
+      process.exit(74);
+    `;
+    await expect(
+      promisify(execFile)(process.execPath, [
+        '--input-type=module',
+        '-e',
+        script,
+        folder.root,
+        id,
+        point,
+        attempted,
+      ]),
+    ).rejects.toMatchObject({ code: 73 });
+    const overwrittenAlias = '# first save into published inode';
+    const latest = '# editor replaced its pathname';
+    if (point === 'publish-then-editor') {
+      await writeFile(path, overwrittenAlias);
+      const editorTemp = join(dirname(path), 'editor-save.tmp');
+      await writeFile(editorTemp, latest);
+      await rename(editorTemp, path);
+    }
+    const beforeMigration = vi.fn(async () => {
+      expect(await readFile(path, 'utf8')).toBe(
+        point === 'primary' ? attempted : point === 'publish-then-editor' ? latest : original,
+      );
+    });
+    store = await BoardStore.open(folder.root, { beforeMigration });
+    expect(beforeMigration).toHaveBeenCalledOnce();
+    expect(store.read().revision).toBe(point === 'primary' ? 2 : 1);
+    expect((await store.listNoteVersions(id)).items).toHaveLength(point === 'primary' ? 1 : 0);
+    const dir = join(folder.root, 'file-operations');
+    const entries = await readdir(dir);
+    if (point === 'publish-then-editor') {
+      expect(entries).toHaveLength(2);
+      expect(entries.every((entry) => entry.endsWith('.conflict.md'))).toBe(true);
+      expect(await Promise.all(entries.map((entry) => readFile(join(dir, entry), 'utf8')))).toEqual(
+        expect.arrayContaining([original, overwrittenAlias]),
+      );
+    } else expect(entries).toEqual([]);
+    expect(await readdir(dirname(path))).toEqual([name]);
+  },
+);
+
+it.each([false, true])(
+  'safely recovers an old Markdown journal with occupied path %s',
+  async (occupied) => {
+    const { id, path } = await initialize();
+    const directory = join(folder.root, 'file-operations');
+    await mkdir(directory);
+    await rename(path, join(directory, id + '.tmp'));
+    await writeFile(
+      join(directory, id + '.json'),
+      JSON.stringify({
+        before: name,
+        after: null,
+        replaceWithContentId: randomUUID(),
+      }),
+    );
+    const newer = '# editor filled the old Markdown path';
+    if (occupied) await writeFile(path, newer);
+    await reopen();
+    expect(await readFile(path, 'utf8')).toBe(occupied ? newer : original);
+    const entries = await readdir(directory);
+    if (occupied) {
+      expect(entries).toEqual([expect.stringMatching(/\.conflict\.md$/)]);
+      expect(await readFile(join(directory, entries[0]!), 'utf8')).toBe(original);
+    } else expect(entries).toEqual([]);
+  },
+);

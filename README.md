@@ -247,6 +247,8 @@ pnpm start --data-dir $atlasData --import-root $atlasInbox
 
 授权的 `write_markdown` 保留旧用法：`{nodeId, expectedRevision, markdown}` 按全文替换。增量编辑先用 `get({nodeIds:[nodeId], compact:false})` 取得 `revision` 和便签的 `contentId`，无需读取全文。写入时传 `expectedRevision`、`expectedContentId`、`markdown` 和 `operation`：`append` 原样追加（包括换行和空白）；`replace` 还需提供恰好匹配一次的非空字面量 `find`，`markdown` 为替换文本（可为空）。增量编辑不接受 `appearance`，回执只含 `{revision, contentId, changed}`。遇到冲突先核对当前版本和内容，不要自动重试追加。
 
+如外部编辑器先保存，AtlasDesk 会拒绝冲突写入，不盖掉编辑器重建的文件。若恢复时同一路径出现了两份，活动文件保持原样，另一份保存在画布数据目录的 `file-operations/`，文件名以 `.conflict.md` 结尾。打开两份核对后再合并。
+
 `snapshot`、`search` 和 `list` 可用 `fields` 选择卡片字段，例如 `{"fields":["id","kind","title","url","zoneId"]}`。该选项只影响卡片返回值，分页继续使用同样的筛选和字段。`snapshot` 的 `includeDescriptions: false` 和 `includeFavicons: false` 可分别去掉链接描述和图标引用。需要看某张卡片的完整元数据时调用 `get`。
 
 只需卡片 ID 和分区归属时，调用 `snapshot` 并显式设置四个开关。

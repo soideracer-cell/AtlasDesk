@@ -1,4 +1,4 @@
-import { open, readFile, readdir, rmdir, stat } from 'node:fs/promises';
+import { readFile, readdir, rmdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   BoardState,
@@ -6,12 +6,11 @@ import {
   isManagedFile,
   markdownFileName,
   MAX_BOARD_BYTES,
-  MAX_MARKDOWN_BYTES,
   type MarkdownNode,
 } from '@atlasdesk/shared';
 import { atomicWrite, type DiskOperations } from './atomic-write.js';
 import { safeFileName } from './export-file.js';
-import { fileStamp, managedFilePath } from './managed-files.js';
+import { fileStamp, managedFilePath, readMarkdownBytes } from './managed-files.js';
 import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 
 const originalFolder = 'notes';
@@ -28,19 +27,6 @@ export async function legacyNotePath(root: string, id: string) {
     .then((folder) => checkedFile(root, folder, filename))
     .catch(ifMissing);
   return original ?? checkedFile(root, await checkedDirectory(root, archiveFolder), filename);
-}
-
-export async function readMarkdownBytes(path: string) {
-  const handle = await open(path, 'r');
-  try {
-    if ((await handle.stat()).size > MAX_MARKDOWN_BYTES)
-      throw new Error('Markdown exceeds the file size limit');
-    const bytes = await handle.readFile();
-    if (bytes.length > MAX_MARKDOWN_BYTES) throw new Error('Markdown exceeds the file size limit');
-    return bytes;
-  } finally {
-    await handle.close();
-  }
 }
 
 export async function migrateLegacyNotes(root: string, board: BoardState, disk: DiskOperations) {

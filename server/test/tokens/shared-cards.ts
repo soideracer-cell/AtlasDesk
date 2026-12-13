@@ -2,6 +2,7 @@ import { copyFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BoardState } from '@atlasdesk/shared';
 import { temporaryBoard } from '../../../tests/fixtures/temporary-board.js';
+import type { DiskOperations } from '../../src/storage/atomic-write.js';
 import { BoardStore } from '../../src/storage/board-store.js';
 import { AgentRegistry } from '../../src/mcp/agent-registry.js';
 import { listenForMcp } from '../../src/mcp/connection.js';
@@ -21,7 +22,12 @@ export async function withSharedCards(
     ids: string[];
     shareId: string;
   }) => Promise<void>,
-  options: { editable?: boolean; markdown?: string } = {},
+  options: {
+    editable?: boolean;
+    markdown?: string;
+    disk?: DiskOperations;
+    editWithoutContent?: boolean;
+  } = {},
 ) {
   const { root, dispose } = await temporaryBoard(false);
   try {
@@ -39,7 +45,7 @@ export async function withSharedCards(
       join(root, 'notes', id(6200) + '.md'),
       options.markdown ?? (long ? noteText : '短便签🧪'),
     );
-    const store = await BoardStore.open(root);
+    const store = await BoardStore.open(root, { disk: options.disk });
     try {
       const registry = await AgentRegistry.open(root, board.boardId);
       const close = await listenForMcp(root, store, undefined, undefined, { registry });
@@ -48,8 +54,8 @@ export async function withSharedCards(
         for (const content of [true, false]) {
           const { token } = await registry.issue({
             label: content ? '甲' : '乙',
-            role: content && options.editable ? 'edit' : 'read',
-            zoneIds: content ? null : [],
+            role: (content ? options.editable : options.editWithoutContent) ? 'edit' : 'read',
+            zoneIds: content || options.editWithoutContent ? null : [],
             content,
             files: false,
             targets: [],

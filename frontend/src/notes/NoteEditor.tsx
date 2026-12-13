@@ -1,9 +1,11 @@
+import { notePosition } from './note-placement.js';
 import {
   MAX_MARKDOWN_BYTES,
   NoteAppearance,
   type BoardState,
   type MarkdownNode,
   type Point,
+  type Rect,
 } from '@atlasdesk/shared';
 import {
   lazy,
@@ -32,6 +34,7 @@ export type EditorTarget =
       kind: 'create';
       id: string;
       position: Point;
+      view?: Rect;
       revision: number;
       zone?: { id: string; title: string };
     }
@@ -151,10 +154,21 @@ export function NoteEditor({
       if (operation === 'delete' && target.kind === 'edit') {
         result = await actions.deleteNode(target.node.id, revision);
       } else if (target.kind === 'create') {
+        const position =
+          target.view && !target.zone && revision !== target.revision
+            ? notePosition(board, target.view, target.position)
+            : target.position;
+        if (!position) {
+          setFeedback({
+            operation,
+            result: { kind: 'failed', message: '原视口已无空位，请复制草稿后重新选择落点。' },
+          });
+          return;
+        }
         result = await actions.createMarkdown({
           id: target.id,
-          ...target.position,
-          ...(target.zone && { zoneId: target.zone.id, stageIfFull: true }),
+          ...position,
+          ...(target.zone && { zoneId: target.zone.id }),
           markdown,
           ...(appearance === 'paper' ? {} : { appearance }),
           expectedRevision: revision,

@@ -1,4 +1,5 @@
 import {
+  appendPositionInZone,
   dragPosition,
   compactZone,
   constrainCardTranslation,
@@ -88,6 +89,7 @@ import { allCards, nodeLabel, nodeLabels, useCardBrowser, type Filter } from './
 import { CanvasToolbar } from './CanvasToolbar.js';
 import { groupFrames, ZoneGroupFrames } from './ZoneGroups.js';
 import { RegionControls, RegionDetails, RegionTitle, regionSummaries } from './RegionControls.js';
+import { notePosition } from '../notes/note-placement.js';
 import { SelectionToolbar, type SelectionCommand } from './SelectionToolbar.js';
 import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
 
@@ -456,12 +458,29 @@ export function Canvas({
 
   function newMarkdown() {
     if (mediaRunning.current) return;
-    const position = placement(viewportCenter(), MARKDOWN_NODE_SIZE);
+    const view = {
+      ...screenToWorld({ x: 0, y: 0 }, workingCamera.current),
+      width: size.width / workingCamera.current.zoom,
+      height: size.height / workingCamera.current.zoom,
+    };
+    const position = insertionZone
+      ? appendPositionInZone(insertionZone, board.nodes, MARKDOWN_NODE_SIZE)
+      : notePosition(board, view, placement(viewportCenter(), MARKDOWN_NODE_SIZE));
+    if (!position || (selectedZone && !insertionZone)) {
+      setMediaMessage(
+        selectedZone
+          ? '当前分区无法放入便签，请选择其他分区或点击空白处重新选定落点。'
+          : '当前视口没有足够空位，请平移或缩小画布后重新选择落点。',
+      );
+      return;
+    }
+    setMediaMessage('');
     setEditor({
       kind: 'create',
       id: crypto.randomUUID(),
       position,
       revision: board.revision,
+      view,
       zone: insertionZone,
     });
   }

@@ -190,6 +190,10 @@ test('packs mixed cards, appends the ninth card in a new row, and closes the gap
     });
     expect(rejected.status()).toBe(422);
     expect(await rejected.json()).toMatchObject({ error: { code: 'ZONE_NO_SPACE' } });
+    await page.getByRole('button', { name: '移动分区 窄分区' }).click();
+    await page.getByRole('button', { name: '新建便签' }).click();
+    await expect(page.getByText(/当前分区无法放入便签/)).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(await read()).toEqual(tightened);
   } finally {
     await app?.stop();

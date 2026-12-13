@@ -197,6 +197,14 @@ test('authorized Markdown creation survives restart and undoes separately from r
     expect(await tool(next, 'create_markdown', { ...outside, x: -500 })).toEqual({
       data: { revision: 8, nodeId: outside.id },
     });
+    const overlap = { ...outside, id: randomUUID(), expectedRevision: 8, x: -500 };
+    expect(await tool(next, 'create_markdown', overlap)).toEqual({
+      data: { revision: 9, nodeId: overlap.id },
+    });
+    const persisted = JSON.parse(await readFile(join(folder.root, 'board.json'), 'utf8'));
+    expect(persisted.nodes.slice(-2)).toMatchObject(
+      [outside.id, overlap.id].map((id) => ({ id, x: -500, y: outside.y, zoneId: null })),
+    );
   } finally {
     await Promise.allSettled(peers.map((peer) => peer.close()));
     await app?.stop();

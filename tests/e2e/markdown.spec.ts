@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { BoardState, fitsZoneContent, intersects } from '../../shared/src/index.js';
 import { expect, type Locator } from '@playwright/test';
 import { clearTestLock, connect, startBoard, test } from './board-fixture.js';
 
@@ -170,4 +172,60 @@ test('keeps an edit draft after another tab saves and retries only after compari
   } finally {
     await otherPage.close();
   }
+});
+
+for (const mode of ['normal', 'zoomed out', 'zone'])
+  test(
+    'avoids earlier cards on five toolbar notes, mode ' + mode,
+    async ({ page, fixtureBoard: { app, root } }) => {
+      await page.setViewportSize({ width: 1600, height: 1000 });
+      const zone = { id: randomUUID(), title: '便签区', x: 610, y: 50, width: 760, height: 820 };
+      if (mode === 'zone') {
+        const response = await page.request.post(app.origin + '/api/v1/board/layout', {
+          headers: { Authorization: 'Bearer ' + app.token },
+          data: { expectedRevision: 0, zoneOps: [{ op: 'upsert', zone }], moves: [] },
+        });
+        expect(response.ok()).toBe(true);
+      }
+      await page.goto(app.origin);
+      await connect(page, app.token);
+      if (mode === 'zone') await page.getByRole('button', { name: '移动分区 便签区' }).click();
+      if (mode === 'zoomed out')
+        await page.getByRole('button', { name: '缩小', exact: true }).click();
+      const read = async () =>
+        BoardState.parse(JSON.parse(await readFile(join(root, 'board.json'), 'utf8')));
+      let before = await read();
+      for (let i = 0; i < 5; i++) {
+        await page.getByRole('button', { name: '新建便签' }).click();
+        await page.getByRole('button', { name: '分栏' }).click();
+        await page.getByLabel('Markdown 原文').fill('连续创建 ' + i);
+        await page.getByRole('button', { name: '保存便签' }).click();
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        const after = await read();
+        expect(after.nodes.slice(0, -1)).toEqual(before.nodes);
+        const card = after.nodes.at(-1)!;
+        expect(before.nodes.filter((n) => intersects(n, card))).toEqual([]);
+        expect(card.zoneId).toBe(mode === 'zone' ? zone.id : null);
+        if (mode === 'zone') expect(fitsZoneContent(zone, card)).toBe(true);
+        await expect(page.locator('[data-node-id="' + card.id + '"]')).toBeInViewport({
+          ratio: 0.99,
+        });
+        before = after;
+      }
+    },
+  );
+
+test('asks for another location when the viewport cannot fit a note', async ({
+  page,
+  fixtureBoard: { app, root },
+}) => {
+  await page.goto(app.origin);
+  await connect(page, app.token);
+  const path = join(root, 'board.json');
+  const original = await readFile(path, 'utf8');
+  for (let i = 0; i < 7; i++) await page.getByRole('button', { name: '放大', exact: true }).click();
+  await page.getByRole('button', { name: '新建便签' }).click();
+  await expect(page.getByText(/当前视口没有足够空位/)).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await readFile(path, 'utf8')).toEqual(original);
 });

@@ -95,7 +95,7 @@ function useLocalIds(key: string) {
 export function useCardBrowser(board: BoardState) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<View>('canvas');
-  const [filter, setFilter] = useState(allCards);
+  const [{ filter, savedId }, setCriteria] = useState({ filter: allCards, savedId: '' });
   const [order, setOrder] = useState<Order>('position');
   const { times, record, opened } = useLinkTimes(board.boardId);
   const domains = useMemo(() => groupDomains(board.nodes), [board.nodes]);
@@ -132,7 +132,10 @@ export function useCardBrowser(board: BoardState) {
     view,
     setView,
     filter,
-    setFilter,
+    savedId: board.labeling?.filters.find((item) => item.id === savedId)?.id ?? '',
+    setFilter(next: Filter, id = '') {
+      setCriteria({ filter: next, savedId: id });
+    },
     order,
     setOrder,
     domains,

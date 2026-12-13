@@ -18,7 +18,7 @@ export interface Navigation {
 }
 interface Controls {
   browser: BrowserState;
-  change: (filter: Filter) => void;
+  change: (filter: Filter, savedId?: string) => void;
   busy: boolean;
 }
 
@@ -46,8 +46,9 @@ export function ViewBar({ browser: b, change, busy }: Controls) {
         <option value="recent">最近定位优先</option>
       </select>
       <span aria-live="polite">{b.cards.length} 项</span>
-      {b.filtered && (
+      {(b.filtered || b.savedId) && (
         <button type="button" aria-label="清除筛选" onClick={() => change(allCards)}>
+          清除筛选 ·{' '}
           {[
             scopes[b.filter.scope] ?? b.zones.get(b.filter.scope) ?? '分区已移除',
             nodeLabels[b.filter.kind as CanvasNode['kind']],
@@ -200,22 +201,24 @@ export function Sidebar({
         {b.filters.length > 0 && (
           <select
             aria-label="常用筛选"
-            value=""
+            value={b.savedId}
             onChange={(e) => {
               const saved = b.filters.find((item) => item.id === e.target.value);
               if (saved)
-                change({
-                  scope: saved.scope,
-                  kind: saved.kind,
-                  query: saved.query,
-                  tagId: saved.tagId,
-                  domain: saved.domain,
-                });
+                change(
+                  {
+                    scope: saved.scope,
+                    kind: saved.kind,
+                    query: saved.query,
+                    tagId: saved.tagId,
+                    domain: saved.domain,
+                  },
+                  saved.id,
+                );
+              else change(allCards);
             }}
           >
-            <option value="" disabled>
-              常用筛选
-            </option>
+            <option value="">常用筛选</option>
             {b.filters.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}

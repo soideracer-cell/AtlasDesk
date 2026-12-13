@@ -141,6 +141,52 @@ test('classifies selected cards, merges a saved filter and reviews a transient A
       nodeIds: [nodes[0]!.id],
     });
     expect(accepted.nodes).toEqual(nodes);
+
+    const presets = page.getByLabel('常用筛选');
+    const query = page.getByLabel('筛选卡片');
+    await button('清除筛选').click();
+    for (const [name, index] of [
+      ['01', 0],
+      ['02', 1],
+    ] as const) {
+      await query.fill('资料 ' + index);
+      await button('标签与保存筛选').click();
+      await dialog.getByLabel('筛选名称').fill(name);
+      await saved('保存当前筛选', 7 + index);
+    }
+    for (const name of ['01', '02', '01']) {
+      await presets.selectOption({ label: name });
+      await expect(presets.locator('option:checked')).toHaveText(name);
+      await expect(results).toHaveText([name === '01' ? '资料 0' : '资料 1']);
+    }
+    await query.fill('资料 2');
+    await expect(presets).toHaveValue('');
+    await expect(results).toHaveText(['资料 2']);
+    await presets.selectOption({ label: '01' });
+    await button('清除筛选').click();
+    await expect(results).toHaveCount(3);
+    await expect(presets).toHaveValue('');
+    await presets.selectOption({ label: '01' });
+    await presets.selectOption('');
+    await expect(results).toHaveCount(3);
+    await presets.selectOption({ label: '02' });
+    const boards = page.getByLabel('切换画布', { exact: true });
+    const original = await boards.inputValue();
+    await button('新建画布').click();
+    await page.getByRole('textbox', { name: '画布名称' }).fill('其他主题');
+    await button('创建画布').click();
+    await expect(
+      page.getByRole('combobox', { name: '画布', exact: true }).locator('option:checked'),
+    ).toHaveText('其他主题');
+    await button('展开侧栏').click();
+    await expect(query).toHaveValue('');
+    await expect(presets).toHaveCount(0);
+    await boards.selectOption(original);
+    await button('展开侧栏').click();
+    await expect(presets).toHaveValue('');
+    await expect(results).toHaveCount(3);
+    await presets.selectOption({ label: '01' });
+    await expect(results).toHaveText(['资料 0']);
   } finally {
     await app?.stop();
     await fixture.dispose();

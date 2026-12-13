@@ -1084,7 +1084,7 @@ export function Canvas({
     paint();
   }
 
-  function changeFilter(filter: Filter) {
+  function changeFilter(filter: Filter, savedId?: string) {
     clearSelection();
     setLocated(null);
     setSelectedZoneId(null);
@@ -1095,7 +1095,7 @@ export function Canvas({
       const zone = board.zones.find((z) => z.id === filter.scope);
       if (zone) frameRect(zone, 1);
     }
-    browser.setFilter(filter);
+    browser.setFilter(filter, savedId);
   }
 
   function recordWebsiteOpen(target: EventTarget) {

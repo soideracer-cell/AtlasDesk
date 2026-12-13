@@ -24,6 +24,7 @@ import {
   worldToScreen,
   zoomAt,
   type BoardState,
+  type ZoneGroup,
   type Camera,
   type CanvasNode,
   type FileNode,
@@ -1430,11 +1431,11 @@ export function Canvas({
     });
   }
 
-  function createGroup(title: string, zoneIds: string[]) {
+  function saveGroup(title: string, zoneIds: string[], id?: string) {
     void runMedia(async () => {
-      const group = { id: crypto.randomUUID(), title, zoneIds };
+      const group = { id: id ?? crypto.randomUUID(), title, zoneIds };
       const result = await actions.updateZoneGroups({
-        op: 'create',
+        op: id ? 'update' : 'create',
         expectedRevision: board.revision,
         group,
       });
@@ -1442,22 +1443,22 @@ export function Canvas({
       if (result.kind === 'failed') return result.message;
       setGroupFormOpen(false);
       selectGroup(group.id);
-      return `已创建编组「${title}」。`;
+      return `已${id ? '更新' : '创建'}编组「${title}」。`;
     });
   }
 
-  function dissolveGroup() {
-    if (!selectedGroup) return;
+  function dissolveGroup(group: ZoneGroup) {
     void runMedia(async () => {
       const result = await actions.updateZoneGroups({
         op: 'delete',
         expectedRevision: board.revision,
-        groupId: selectedGroup.id,
+        groupId: group.id,
       });
       if (result.kind === 'conflict') return '画布已有更新，请重新确认编组。';
       if (result.kind === 'failed') return result.message;
+      setGroupFormOpen(false);
       setSelectedGroupId(null);
-      return `已解散编组「${selectedGroup.title}」。`;
+      return `已解散编组「${group.title}」。`;
     });
   }
 
@@ -2011,10 +2012,13 @@ export function Canvas({
             focus={() => focusRegion('group', selectedGroup.id)}
             save={(settings, done) => saveRegion('group', selectedGroup.id, settings, done)}
           />
+          <button type="button" disabled={reflowBusy} onClick={() => setGroupFormOpen(true)}>
+            管理编组
+          </button>
           <button
             type="button"
-            disabled={reflowBusy || !!selectedGroup.settings?.locked}
-            onClick={dissolveGroup}
+            disabled={reflowBusy || selectedGroup.zoneIds.some((id) => locked.has(id))}
+            onClick={() => dissolveGroup(selectedGroup)}
           >
             解组
           </button>
@@ -2227,7 +2231,15 @@ export function Canvas({
             board={board}
             selectedZoneId={selectedZoneId}
             busy={reflowBusy}
-            create={createGroup}
+            key={board.revision}
+            initialGroup={selectedGroup}
+            locked={locked}
+            locate={(id) => {
+              setGroupFormOpen(false);
+              focusRegion('group', id);
+            }}
+            save={saveGroup}
+            dissolve={dissolveGroup}
             close={() => setGroupFormOpen(false)}
           />
         </Suspense>
@@ -2434,6 +2446,7 @@ export function Canvas({
             startZoneDraft();
           }}
           groupZones={() => {
+            setSelectedGroupId(null);
             cancelDraw();
             setReflowPlan(null);
             setBoardArrangementOpen(false);

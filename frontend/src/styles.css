@@ -2340,3 +2340,25 @@ a.web-card-title:hover {
     display: none;
   }
 }
+
+.zone-group-form {
+  max-height: calc(100% - 6rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.zone-group-form header,
+.zone-group-form li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.zone-group-form li div,
+.zone-group-form .media-delete {
+  margin-right: auto;
+}
+.zone-group-form li button {
+  flex: none;
+}
+.zone-group-form fieldset {
+  min-width: 0;
+}

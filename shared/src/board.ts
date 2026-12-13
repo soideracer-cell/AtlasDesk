@@ -57,7 +57,7 @@ export type ZoneGroup = z.infer<typeof ZoneGroup>;
 
 export const ZoneGroupRequest = z.discriminatedUnion('op', [
   z.strictObject({
-    op: z.literal('create'),
+    op: z.enum(['create', 'update']),
     expectedRevision: Revision,
     group: ZoneGroup.omit({ settings: true }),
   }),

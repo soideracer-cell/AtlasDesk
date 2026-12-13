@@ -1500,17 +1500,26 @@ export class BoardStore {
       request.expectedRevision,
       (board) => {
         const groups = board.zoneGroups ?? [];
+        const id = request.op === 'delete' ? request.groupId : request.group.id;
+        const current = groups.find((group) => group.id === id);
+        if (request.op === 'create' && current)
+          throw new BoardError('ID_EXISTS', 'Zone group ID already exists');
+        if (request.op !== 'create' && !current)
+          throw new BoardError('NOT_FOUND', 'Zone group not found');
+        const locked = lockedZoneIds(board);
+        if (current?.zoneIds.some((member) => locked.has(member))) rejectLockedRegion();
         if (request.op === 'delete') {
-          const zoneGroups = groups.filter(({ id }) => id !== request.groupId);
-          if (zoneGroups.length === groups.length)
-            throw new BoardError('NOT_FOUND', 'Zone group not found');
-          return { candidate: { ...board, zoneGroups }, fields: {} };
+          return {
+            candidate: { ...board, zoneGroups: groups.filter((group) => group !== current) },
+            fields: {},
+          };
         }
         const { group } = request;
-        if (groups.some(({ id }) => id === group.id))
-          throw new BoardError('ID_EXISTS', 'Zone group ID already exists');
+        if (group.zoneIds.some((member) => locked.has(member))) rejectLockedRegion();
         const known = new Set(board.zones.map(({ id }) => id));
-        const grouped = new Set(groups.flatMap(({ zoneIds }) => zoneIds));
+        const grouped = new Set(
+          groups.filter((item) => item !== current).flatMap(({ zoneIds }) => zoneIds),
+        );
         if (group.zoneIds.some((id) => !known.has(id) || grouped.has(id))) {
           throw new BoardError('ZONE_GROUP_CONFLICT', 'Every member must exist and be ungrouped');
         }
@@ -1518,7 +1527,9 @@ export class BoardStore {
           candidate: {
             ...board,
             schemaVersion: board.schemaVersion < 3 ? 3 : board.schemaVersion,
-            zoneGroups: [...groups, group],
+            zoneGroups: current
+              ? groups.map((item) => (item === current ? { ...item, ...group } : item))
+              : [...groups, group],
           },
           fields: {},
         };

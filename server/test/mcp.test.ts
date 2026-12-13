@@ -230,6 +230,16 @@ it('enforces persistent region locks across Agent layouts and legacy upserts', a
   expect((await update(2)).json()).toEqual({ revision: 3, changed: true });
   expect((await update(3)).json()).toEqual({ revision: 3, changed: false });
   const pinned = store.read();
+  await expect(
+    store.updateZoneGroups({
+      op: 'update',
+      expectedRevision: 3,
+      group: { ...group, title: '修改' },
+    }),
+  ).rejects.toMatchObject({ code: 'REGION_LOCKED' });
+  await expect(
+    store.updateZoneGroups({ op: 'delete', expectedRevision: 3, groupId: group.id }),
+  ).rejects.toMatchObject({ code: 'REGION_LOCKED' });
   const move = { nodeId: demoNodeId, x: 250, y: 280, zoneId: anotherZone.id };
   const uiMove = await app.inject({
     method: 'POST',

@@ -55,6 +55,7 @@ test('previews both board layouts, keeps a locked zone fixed, and atomically app
     const manifest = join(folder.root, 'board.json');
     const diskText = () => readFile(manifest, 'utf8');
     const read = async () => BoardState.parse(JSON.parse(await diskText()));
+    await page.clock.install();
     await writeFile(manifest, JSON.stringify(initial));
     app = await startBoard(folder.root);
     await page.goto(app.origin);
@@ -149,11 +150,47 @@ test('previews both board layouts, keeps a locked zone fixed, and atomically app
       loose,
     ]);
 
-    await open();
-    await lock.check();
-    await previewButton.click();
-    await apply.click();
-    await expect(undo).toBeEnabled();
+    async function applyCompact() {
+      await open();
+      await lock.check();
+      await previewButton.click();
+      await apply.click();
+      await expect(undo).toBeEnabled();
+    }
+    const dismiss = page.getByRole('button', { name: '关闭撤销提示' });
+    for (const mode of ['manual', 'idle']) {
+      await applyCompact();
+      const arranged = await diskText();
+      if (mode === 'manual') {
+        await dismiss.click();
+      } else {
+        await undo.hover();
+        await page.clock.fastForward(11000);
+        await expect(undo).toBeVisible();
+        await undo.focus();
+        await page.mouse.move(0, 0);
+        await page.keyboard.press('Tab');
+        await expect(dismiss).toBeFocused();
+        await page.clock.fastForward(11000);
+        await expect(dismiss).toBeVisible();
+        await page.keyboard.press('Tab');
+        await expect(dismiss).not.toBeFocused();
+        await page.clock.fastForward(11000);
+      }
+      await expect(undo).toHaveCount(0);
+      await expect(dismiss).toHaveCount(0);
+      expect(await diskText()).toBe(arranged);
+      await page.getByRole('button', { name: '画布菜单' }).click();
+      await page.getByRole('button', { name: '操作历史', exact: true }).click();
+      const history = page.getByRole('dialog', { name: '操作历史' });
+      const latest = history.getByRole('listitem').first();
+      await expect(latest).toContainText('画布布局');
+      await latest.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect(history.getByRole('status')).toHaveText('已撤销。');
+      await history.getByRole('button', { name: '关闭', exact: true }).click();
+      expect(await read()).toMatchObject({ zones: restored.zones, nodes: restored.nodes });
+    }
+    await applyCompact();
     const compact = await read();
     const compactMember = compact.nodes.find(({ id }) => id === member.id);
     if (!compactMember) throw new Error('Expected the project card in the compact layout');

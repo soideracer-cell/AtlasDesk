@@ -96,6 +96,7 @@ test('previews a ninth card and downstream moves without saving, then applies an
     const text = () => readFile(manifest, 'utf8');
     const read = async () => BoardState.parse(JSON.parse(await text()));
     app = await startBoard(folder.root);
+    await page.clock.install();
     await page.goto(app.origin);
     await connect(page, app.token);
     await page.getByRole('button', { name: '移动分区 极客与创客' }).click();
@@ -145,7 +146,10 @@ test('previews a ninth card and downstream moves without saving, then applies an
     expect(before.zones).toEqual([makers, neighbor, following, side, movedFar]);
     await preview.getByRole('button', { name: '重新预览' }).click();
     await preview.getByRole('button', { name: '应用局部重排' }).click();
-    await expect(page.getByRole('button', { name: '撤销局部重排' })).toBeEnabled();
+    const localUndo = page.getByRole('button', { name: '撤销局部重排' });
+    await expect(localUndo).toBeEnabled();
+    await page.clock.fastForward(11000);
+    await expect(localUndo).toBeEnabled();
     const applied = await read();
     expect(applied.revision).toBe(before.revision + 1);
     expect(applied.zones).toEqual([
@@ -168,7 +172,7 @@ test('previews a ninth card and downstream moves without saving, then applies an
     });
     expect(edited.status()).toBe(200);
     await expect(page.getByRole('article', { name: '第九张卡片（已改名）' })).toBeVisible();
-    await page.getByRole('button', { name: '撤销局部重排' }).click();
+    await localUndo.click();
     await expect(page.getByText('已撤销布局，新卡片保留在暂存位置。')).toBeVisible();
     const undone = await read();
     expect(undone.revision).toBe(applied.revision + 2);
@@ -181,6 +185,15 @@ test('previews a ninth card and downstream moves without saving, then applies an
       zoneId: null,
       title: '第九张卡片（已改名）',
     });
+    await expect(previewButton).toBeEnabled();
+    await toolbar.getByRole('button', { name: '整理', exact: true }).click();
+    await toolbar.getByRole('button', { name: '整板整理', exact: true }).click();
+    await page.getByRole('button', { name: '预览整板布局' }).click();
+    await page.getByRole('button', { name: '应用整板布局' }).click();
+    await page.getByRole('button', { name: '关闭撤销提示' }).click();
+    await expect(previewButton).toBeEnabled();
+    await previewButton.click();
+    await expect(preview).toBeVisible();
   } finally {
     await agent?.close();
     await app?.stop();

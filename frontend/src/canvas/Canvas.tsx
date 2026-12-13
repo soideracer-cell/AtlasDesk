@@ -140,6 +140,49 @@ type StagedCard = { nodeId: string; zoneId: string; revision: number };
 type LayoutUndo = { revision: number } & (
   { kind: 'local'; cardId: string; zoneId: string } | { kind: 'board' }
 );
+function BoardUndoNotice({
+  disabled,
+  undo,
+  dismiss,
+}: {
+  disabled: boolean;
+  undo: () => void;
+  dismiss: () => void;
+}) {
+  const actions = useRef<HTMLDivElement>(null);
+  const expire = useEffectEvent(dismiss);
+  useEffect(() => {
+    const panel = actions.current?.closest('section');
+    if (!panel || disabled) return;
+    let timer: number;
+    function restart() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!panel?.matches(':hover, :focus-within')) expire();
+      }, 10000);
+    }
+    restart();
+    panel.addEventListener('mouseleave', restart);
+    panel.addEventListener('focusout', restart);
+    return () => {
+      window.clearTimeout(timer);
+      panel.removeEventListener('mouseleave', restart);
+      panel.removeEventListener('focusout', restart);
+    };
+  }, [disabled]);
+
+  return (
+    <div ref={actions} className="local-reflow-actions">
+      <button type="button" disabled={disabled} onClick={undo}>
+        撤销整板布局
+      </button>
+      <button type="button" onClick={dismiss}>
+        关闭撤销提示
+      </button>
+    </div>
+  );
+}
+
 type RemovableMedia = CanvasNode['kind'];
 type FocusView = {
   kind: 'zone' | 'group';
@@ -2178,14 +2221,23 @@ export function Canvas({
                 </div>
               </>
             )}
-            {layoutUndo && (
-              <button
-                type="button"
+            {layoutUndo?.kind === 'board' ? (
+              <BoardUndoNotice
+                key={layoutUndo.revision}
                 disabled={reflowBusy || board.revision < layoutUndo.revision}
-                onClick={undoArrangement}
-              >
-                {layoutUndo.kind === 'board' ? '撤销整板布局' : '撤销局部重排'}
-              </button>
+                undo={undoArrangement}
+                dismiss={() => setLayoutUndo(null)}
+              />
+            ) : (
+              layoutUndo && (
+                <button
+                  type="button"
+                  disabled={reflowBusy || board.revision < layoutUndo.revision}
+                  onClick={undoArrangement}
+                >
+                  撤销局部重排
+                </button>
+              )
             )}
           </section>
         )

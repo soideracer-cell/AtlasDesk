@@ -4,6 +4,8 @@ import {
   constrainCardTranslation,
   enclosingRect,
   lockedZoneIds,
+  MAX_BOX_SIZE,
+  MAX_AXIS,
   GRID_SIZE,
   FILE_NODE_SIZE,
   IMAGE_NODE_SIZE,
@@ -281,6 +283,10 @@ export function Canvas({
   const [selecting, setSelecting] = useState(false);
   const [cardSelection, setCardSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
+  const [zoneSelection, setZoneSelection] = useState<{
+    revision: number;
+    cards: CanvasNode[];
+  } | null>(null);
   const [zoneDraft, setZoneDraft] = useState<Rect | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -377,13 +383,15 @@ export function Canvas({
     : frames;
   const drawnBounds = dragBox ?? zoneDraft;
   const editedBounds = drawnBounds ?? resizedBounds;
-  const prospectiveMembers = editedBounds
-    ? new Set(
-        zoneMembers(board.nodes, editedBounds, resizedBounds ? resizePreview?.id : undefined).map(
-          ({ id }) => id,
-        ),
-      )
-    : undefined;
+  const prospectiveMembers = zoneSelection
+    ? new Set(zoneSelection.cards.map((card) => card.id))
+    : editedBounds
+      ? new Set(
+          zoneMembers(board.nodes, editedBounds, resizedBounds ? resizePreview?.id : undefined).map(
+            ({ id }) => id,
+          ),
+        )
+      : undefined;
   const movingNode =
     drag?.kind === 'node' ? board.nodes.find((node) => node.id === drag.id) : undefined;
   const candidateZone =
@@ -1237,12 +1245,50 @@ export function Canvas({
             ({ id }) => id === waiting.move.id,
           ));
 
+  function draftSelectedZone() {
+    if (!selectedCards.length || selectionLocked) return;
+    const box = enclosingRect(selectedCards[0]!, selectedCards.slice(1));
+    const bounds = {
+      x: box.x - GRID_SIZE,
+      y: box.y - 2 * GRID_SIZE,
+      width: box.width + 2 * GRID_SIZE,
+      height: box.height + 3 * GRID_SIZE,
+    };
+    if (
+      bounds.x < -MAX_AXIS ||
+      bounds.y < -MAX_AXIS ||
+      Math.max(bounds.width, bounds.height) > MAX_BOX_SIZE
+    ) {
+      setMediaMessage('选区超出分区尺寸或画布边界，请缩小选区或移离边界。');
+      return;
+    }
+    setSelecting(false);
+    setZoneSelection({ revision: board.revision, cards: selectedCards });
+    setZoneDraft(bounds);
+    setZoneName('分区 ' + (board.zones.length + 1));
+  }
+
   function createZone(name: string) {
     const title = name.trim();
     if (!title || !zoneDraft) return;
     void runMedia(async () => {
       const zone = { id: crypto.randomUUID(), title, ...zoneDraft };
-      const result = await actions.saveArrangement(zonePlacement(board, zone, board.revision));
+      const result = await actions.saveArrangement(
+        zoneSelection
+          ? {
+              expectedRevision: zoneSelection.revision,
+              zoneOps: [{ op: 'upsert', zone }],
+              moves: zoneSelection.cards.map(({ id, x, y }) => ({
+                nodeId: id,
+                x,
+                y,
+                zoneId: zone.id,
+              })),
+            }
+          : zonePlacement(board, zone, board.revision),
+      );
+      if (zoneSelection && result.kind === 'conflict') cancelDraw();
+      if (zoneSelection && result.kind === 'saved') clearSelection();
       if (result.kind === 'saved') {
         cancelDraw();
         setSelectedZoneId(zone.id);
@@ -1258,6 +1304,7 @@ export function Canvas({
   function cancelDraw() {
     if (gesture.current?.kind === 'draw-zone') clearGesture();
     setDrawingZone(false);
+    setZoneSelection(null);
     setZoneDraft(null);
     setZoneName(null);
   }
@@ -2045,6 +2092,12 @@ export function Canvas({
               onChange={(event) => setZoneName(event.target.value)}
             />
           </label>
+          {zoneSelection?.cards.some((card) => card.zoneId !== null) && (
+            <span>
+              其中 {zoneSelection.cards.filter((card) => card.zoneId !== null).length}{' '}
+              张将迁出原分区
+            </span>
+          )}
           <span>{prospectiveMembers?.size ?? 0} 张卡片将加入</span>
           <button type="submit" disabled={!zoneName.trim() || mediaBusy || !!waiting}>
             创建分区
@@ -2143,6 +2196,7 @@ export function Canvas({
           revision={board.revision}
           busy={!!waiting || mediaBusy || !!drag}
           clear={clearSelection}
+          createZone={draftSelectedZone}
           execute={runSelection}
           align={alignSelection}
           tag={() => setTagsOpen(true)}

@@ -27,6 +27,7 @@ export function SelectionToolbar({
   token,
   boardId,
   cards,
+  createZone,
   locked,
   zones,
   revision,
@@ -39,6 +40,7 @@ export function SelectionToolbar({
   token: string;
   boardId: string;
   cards: readonly CanvasNode[];
+  createZone: () => void;
   locked: ReadonlySet<string>;
   zones: readonly Zone[];
   revision: number;
@@ -78,6 +80,9 @@ export function SelectionToolbar({
         {lockedCount > 0 && (
           <span>其中 {lockedCount} 张已锁定，可编辑标签，调整布局需先解锁。</span>
         )}
+        <button type="button" disabled={busy || lockedCount > 0} onClick={createZone}>
+          从所选卡片新建分区
+        </button>
         <button type="button" disabled={busy} onClick={tag}>
           标签
         </button>

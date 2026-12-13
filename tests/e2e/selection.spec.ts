@@ -136,6 +136,7 @@ test('selects exactly 23 cards across negative-coordinate zones and operates on 
     await bar.getByRole('button', { name: '清空选区' }).click();
     await clickCard(pinned, 'Control');
     await expect(bar).toContainText('其中 1 张已锁定');
+    await expect(bar.getByText('从所选卡片新建分区')).toBeDisabled();
     await clickCard(cards[0]!);
     expect(await selected()).toEqual([cards[0]!.id]);
     await expect(page.getByRole('status').filter({ hasText: '请解锁后移动整批' })).toHaveCount(0);
@@ -248,6 +249,87 @@ test('selects exactly 23 cards across negative-coordinate zones and operates on 
         .map(({ id }) => id)
         .sort(),
     );
+  } finally {
+    await app?.stop();
+    await fixture.dispose();
+  }
+});
+
+test('creates a zone from only the triangle vertices in one undoable operation', async ({
+  page,
+}) => {
+  const fixture = await temporaryBoard(false);
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  try {
+    await mkdir(join(fixture.root, 'assets'));
+    await mkdir(join(fixture.root, 'notes'));
+    const nodes: LinkNode[] = [
+      [0, -150],
+      [-220, 120],
+      [220, 120],
+      [0, 30],
+    ].map(([x, y], i) => ({
+      id: randomUUID(),
+      kind: 'link',
+      title: String(i),
+      url: 'https://example.test/',
+      favicon: null,
+      x: x! + 400,
+      y: y! + 260,
+      width: 100,
+      height: 60,
+      zoneId: null,
+    }));
+    const path = join(fixture.root, 'board.json');
+    await writeFile(
+      path,
+      JSON.stringify({ schemaVersion: 11, boardId: randomUUID(), revision: 0, zones: [], nodes }),
+    );
+    const read = async () => BoardState.parse(JSON.parse(await readFile(path, 'utf8')));
+    app = await startBoard(fixture.root);
+    await page.goto(app.origin);
+    await connect(page, app.token);
+    const select = async () => {
+      for (const node of nodes.slice(0, 3))
+        await page
+          .locator('[data-node-id="' + node.id + '"]')
+          .click({ modifiers: ['Control'], position: { x: 5, y: 45 } });
+      await page.getByText('从所选卡片新建分区').click();
+    };
+    await select();
+    await expect(page.getByText('3 张卡片将加入')).toBeVisible();
+    await page.getByLabel('分区名称').fill('三角形');
+    await page.getByRole('button', { name: '创建分区', exact: true }).click();
+    await expect.poll(async () => (await read()).revision).toBe(1);
+    const saved = await read();
+    expect(saved.zones[0]?.title).toBe('三角形');
+    expect(saved.nodes).toEqual(
+      nodes.map((n, i) => ({ ...n, zoneId: i === 3 ? null : saved.zones[0]!.id })),
+    );
+    await page.keyboard.press('Control+z');
+    await expect.poll(read).toMatchObject({ revision: 2, nodes, zones: [] });
+    await page.keyboard.press('Control+y');
+    await expect.poll(read).toMatchObject({ nodes: saved.nodes, zones: saved.zones, revision: 3 });
+    const redone = await read();
+    await app.stop();
+    app = await startBoard(fixture.root);
+    await page.goto(app.origin);
+    await connect(page, app.token);
+    await select();
+    await expect(page.getByText(/3 张将迁出原分区/)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('分区名称')).toHaveCount(0);
+    expect(await read()).toEqual(redone);
+    await page.getByText('从所选卡片新建分区').click();
+    const competing = await page.request.post(app.origin + '/api/v1/board/layout', {
+      headers: { Authorization: 'Bearer ' + app.token },
+      data: { expectedRevision: 3, zoneOps: [], moves: [{ nodeId: nodes[3]!.id, x: 415, y: 290 }] },
+    });
+    expect(competing.status()).toBe(200);
+    const current = await read();
+    await page.getByRole('button', { name: '创建分区', exact: true }).click();
+    await expect(page.getByText('画布已有更新，请重新确认分区范围。')).toBeVisible();
+    expect(await read()).toEqual(current);
   } finally {
     await app?.stop();
     await fixture.dispose();

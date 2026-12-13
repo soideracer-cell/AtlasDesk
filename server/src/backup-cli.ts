@@ -145,6 +145,4 @@ export function scheduleBackups(
   };
 }
 
-export const serverVersion = z
-  .object({ version: versionSchema.shape.version })
-  .parse(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))).version;
+export { serverVersion } from './version.js';

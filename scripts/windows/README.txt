@@ -13,7 +13,8 @@ ATLASDESK_WEBVIEW_RUNTIME may point to an unpacked Microsoft Fixed Version.
 When Evergreen is missing, the app also recognizes a manually provisioned
 WebView2Runtime folder next to the EXE. The folder must directly contain
 msedgewebview2.exe.
-Read the versioned RELEASE_v*.md file for changes and data upgrade steps.
+Read BUILD-INFO.json for the package version and exact source commit, and the
+versioned RELEASE_v*.md for upgrade and rollback steps.
 
 AtlasDesk creates a verified recovery point before opening existing data with
 a new version. Run these commands from a terminal:

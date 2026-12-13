@@ -15,6 +15,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
+import { version as appVersion } from '../package.json';
 import { AgentConnection } from './agent/AgentConnection.js';
 import { localHeaders } from './api/local-headers.js';
 import { beginWrite, installDesktopCloseStatus } from './desktop-close.js';
@@ -413,6 +414,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
               role="group"
               aria-label="画布操作"
             >
+              <small className="workspace-version">AtlasDesk v{appVersion}</small>
               <button
                 type="button"
                 onClick={() =>

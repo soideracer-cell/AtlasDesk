@@ -220,6 +220,10 @@
   min-width: 10.5rem;
 }
 
+.workspace-version {
+  padding: 4px 8px;
+}
+
 .workspace-menu > button {
   display: flex;
   align-items: center;

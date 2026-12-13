@@ -170,9 +170,9 @@ AtlasDesk-Portable/
 
 ### 选区共享
 
-UI 通过带本地令牌和画布头的 `POST /api/v1/agent-access/selection/:connection/:id` 提交 `CardSelection`。服务端核对版本，按连接授权过滤，只在当前画布的连接登记表中保留版本和卡片 ID。响应头 `X-Shared-Count` 返回实际数量，响应流绑定来源窗口。关闭流或对同一路径发出 DELETE 即停止该次共享。每次共享使用新的随机 ID，旧窗口的清理不会撤销后一次共享。
+以 `/api/v1/agent-access/selection` 为前缀，UI 携带本地令牌和画布头。首次共享以 `POST /:windowId` 建立随机窗口 ID 的 NDJSON 流，窗口内多份共用一条流。以 `POST /:connection/:id` 提交 `CardSelection`、windowId、name，检查版本并仅保留授权内 ID，返回 id 和 nodeIds。流向来源窗口更新可用 ID，停止时 nodeIds 为 null。关闭流释放本窗口全部共享。旧请求不带 windowId 时仍以每次响应流绑定一份，保留 X-Shared-Count。相同连接和共享路径 PUT 改名、DELETE 停止。连接关闭、授权过期或撤销后失效。数据仅在内存。
 
-MCP `revision({selection:true})` 仅返回单份文本 JSON `{revision,nodeIds}`，优先于 overview 和 zones。只接受当前连接、当前画布和同一版本。失效后拒绝读取，不查询全板。选区是任务目标，不能改变授权。原有正文和文件工具继续独立检查权限。
+MCP `revision({selection:true})` 优先于 overview 和 zones。零份拒绝，单份返回文本 JSON `{revision,nodeIds}`，数量变化时附 available、initial。多份或 `selection:"list"` 只给 shares（id、name、count）及选择提示，按 `selection:"<id>"` 指定一份。每次按当前连接、画布、授权和卡片归属过滤，已删或越权对象不返回。失效不回退全板，正文和文件工具独立鉴权，写入仍须核对 expectedRevision。
 
 ### MCP 成本设计约束
 

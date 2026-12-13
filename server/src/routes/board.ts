@@ -14,6 +14,8 @@ import {
   AGENT_ACCESS_PATH,
   SHARE_SELECTION_PATH,
   ShareSelectionParams,
+  ShareName,
+  ShareWindow,
   DATA_HEALTH_PATH,
   type DataHealthReport,
   CreateAgentGrant,
@@ -389,29 +391,118 @@ export function boardRoutes(
       };
     }
 
+    // Multiplex shares so an HTTP/1 browser retains sockets for canvas edits.
+    type WindowStream = {
+      registry: AgentRegistry;
+      add: (connection: string, id: string, nodeIds: string[]) => () => void;
+    };
+    const windows = new Map<string, WindowStream>();
+    app.post(SHARE_SELECTION_PATH + '/:id', { onRequest: requireToken }, async (request, reply) => {
+      const params = ShareWindow.safeParse(request.params);
+      if (!params.success || windows.has(params.data.id))
+        throw new BoardError('VALIDATION_ERROR', 'Invalid window');
+      const { id: owner } = params.data;
+      const { registry, store } = await agentBoard(request);
+      if (reply.raw.destroyed) return reply;
+      if (windows.has(owner)) throw new BoardError('ID_EXISTS', 'Window already exists');
+      const stream = new PassThrough();
+      const active = new Map<string, { connection: string; nodeIds: string[] }>();
+      let revision = store.read().revision;
+      windows.set(owner, {
+        registry,
+        add(connection, id, nodeIds) {
+          active.set(id, { connection, nodeIds });
+          return () => {
+            active.delete(id);
+            if (!stream.destroyed) stream.write(JSON.stringify({ id, nodeIds: null }) + '\n');
+          };
+        },
+      });
+      const timer = setInterval(() => {
+        const board = store.read();
+        for (const [id, share] of active) {
+          const { connection } = share;
+          if (!registry.isConnected(connection)) registry.stopShare(connection, id);
+          else if (board.revision !== revision) {
+            const nodeIds = registry.shareCards(connection, id, board);
+            if (
+              nodeIds.length === share.nodeIds.length &&
+              nodeIds.every((node, i) => node === share.nodeIds[i])
+            )
+              continue;
+            share.nodeIds = nodeIds;
+            stream.write(JSON.stringify({ id, nodeIds }) + '\n');
+          }
+        }
+        revision = board.revision;
+        stream.write('\n');
+      }, 2000);
+      reply.raw.once('close', () => {
+        clearInterval(timer);
+        windows.delete(owner);
+        for (const [id, { connection }] of active) registry.stopShare(connection, id);
+      });
+      stream.write('\n');
+      return reply.header('Cache-Control', 'no-store').type('application/x-ndjson').send(stream);
+    });
     const sharePath = SHARE_SELECTION_PATH + '/:connection/:id';
+    app.put(sharePath, { onRequest: requireToken }, async (request, reply) => {
+      const params = ShareSelectionParams.safeParse(request.params);
+      const input = ShareName.safeParse(request.body);
+      if (!params.success || !input.success)
+        throw new BoardError('VALIDATION_ERROR', 'Invalid share');
+      const { registry } = await agentBoard(request);
+      registry.renameShare(params.data.connection, params.data.id, input.data.name);
+      return reply.code(204).send();
+    });
     app.post(sharePath, { onRequest: requireToken }, async (request, reply) => {
       const params = ShareSelectionParams.safeParse(request.params);
-      const input = CardSelection.safeParse(request.body);
+      const input = CardSelection.extend({
+        windowId: Id.optional(),
+        name: ShareName.shape.name.optional(),
+      }).safeParse(request.body);
       if (!params.success || !input.success)
         throw new BoardError('VALIDATION_ERROR', 'Invalid selection');
       const { registry, store } = await agentBoard(request);
       const board = store.read();
       const { connection, id } = params.data;
-      const stream = new PassThrough();
       if (reply.raw.destroyed) return reply;
-      const count = registry.share(connection, id, board, input.data, () => stream.end());
-      // The response belongs to one window. Closing it releases only this share.
+      if (input.data.windowId) {
+        const owner = windows.get(input.data.windowId);
+        if (!owner || owner.registry !== registry)
+          throw new BoardError('AGENT_ACCESS_DENIED', 'Window unavailable');
+
+        const nodeIds = registry.share(
+          connection,
+          id,
+          board,
+          input.data,
+          () => close(),
+          input.data.name,
+        );
+        const close = owner.add(connection, id, nodeIds);
+        return { id, nodeIds };
+      }
+      // Older browser clients own one share per response.
+      const stream = new PassThrough();
+      const ids = registry.share(
+        connection,
+        id,
+        board,
+        input.data,
+        () => stream.end(),
+        input.data.name,
+      );
       const stop = () => registry.stopShare(connection, id);
       const timer = setInterval(() => {
-        if (store.read().revision !== board.revision || !registry.isConnected(connection)) stop();
+        if (!registry.isConnected(connection)) stop();
         else stream.write(' ');
       }, 3000);
       reply.raw.once('close', () => {
         clearInterval(timer);
         stop();
       });
-      reply.header('X-Shared-Count', String(count));
+      reply.header('X-Shared-Count', String(ids.length));
       stream.write(' ');
       return reply.header('Cache-Control', 'no-store').type('text/plain').send(stream);
     });

@@ -26,7 +26,7 @@ type Session = AgentAccessResponse['connections'][number];
 export interface AgentAccess {
   grant?: AgentGrant;
   cursorScope?: string;
-  selection?: (board: BoardState) => string[];
+  selection?: (board: BoardState, selector: true | string) => Record<string, unknown>;
   assertActive(): void;
 }
 
@@ -46,36 +46,89 @@ export class AgentRegistry {
   private readonly connections = new Map<string, Session>();
   private readonly shares = new Map<
     string,
-    { id: string; selection: CardSelection; end: () => void }
+    {
+      connection: string;
+      name: string;
+      nodeIds: string[];
+      end: () => void;
+    }
   >();
 
-  share(connection: string, id: string, board: BoardState, input: CardSelection, end: () => void) {
-    const session = this.connections.get(connection);
-    const grant = session?.grantId ? this.current(session.grantId) : undefined;
-    if (!this.isConnected(connection) || board.boardId !== this.state.boardId)
-      throw new BoardError('AGENT_ACCESS_DENIED', 'Connection unavailable');
+  share(
+    connection: string,
+    id: string,
+    board: BoardState,
+    input: CardSelection,
+    end: () => void,
+    name = '共享选区',
+  ) {
+    if (this.shares.has(id)) throw new BoardError('ID_EXISTS', 'Share already exists');
     if (board.revision !== input.expectedRevision)
       throw new BoardError('REVISION_CONFLICT', 'Board revision has changed', board.revision);
-    const selected = new Set(input.nodeIds);
-    const nodeIds = board.nodes
-      .filter((node) => selected.has(node.id) && (!grant || allowedZone(grant, node.zoneId)))
-      .map((node) => node.id);
+    const nodeIds = this.available(connection, board, input.nodeIds);
     if (!nodeIds.length) throw new BoardError('AGENT_ACCESS_DENIED', 'No authorized selection');
-    this.stopShare(connection);
-    this.shares.set(connection, {
-      id,
-      selection: { expectedRevision: board.revision, nodeIds },
-      end,
-    });
-    return nodeIds.length;
+    this.shares.set(id, { connection, name, nodeIds, end });
+    return nodeIds;
+  }
+
+  private available(connection: string, board: BoardState, ids: string[]) {
+    if (!this.isConnected(connection) || board.boardId !== this.state.boardId)
+      throw new BoardError('AGENT_ACCESS_DENIED', 'Connection unavailable');
+    const grantId = this.connections.get(connection)?.grantId;
+    const grant = grantId ? this.current(grantId) : undefined;
+    const selected = new Set(ids);
+    return board.nodes
+      .filter(
+        (node) => selected.has(node.id) && (!grantId || (grant && allowedZone(grant, node.zoneId))),
+      )
+      .map((node) => node.id);
+  }
+
+  shareCards(connection: string, id: string, board: BoardState) {
+    const share = this.shares.get(id);
+    if (!share || share.connection !== connection)
+      throw new BoardError(
+        'AGENT_ACCESS_DENIED',
+        'Selection unavailable. Ask the user to share again.',
+      );
+    return this.available(connection, board, share.nodeIds);
+  }
+
+  renameShare(connection: string, id: string, name: string) {
+    const share = this.shares.get(id);
+    if (!share || share.connection !== connection || !this.isConnected(connection))
+      throw new BoardError('AGENT_ACCESS_DENIED', 'Share unavailable');
+    share.name = name;
   }
 
   stopShare(connection: string, id?: string) {
-    const share = this.shares.get(connection);
-    if (share && (!id || id === share.id)) {
-      this.shares.delete(connection);
+    for (const [key, share] of this.shares) {
+      if (share.connection !== connection || (id && key !== id)) continue;
+      this.shares.delete(key);
       share.end();
     }
+  }
+
+  private readSelection(connection: string, board: BoardState, selector: true | string) {
+    const owned = [...this.shares].filter(([, share]) => share.connection === connection);
+    if (selector === 'list' || (selector === true && owned.length > 1)) {
+      return {
+        shares: owned.map(([id, share]) => ({
+          id,
+          name: share.name,
+          count: this.shareCards(connection, id, board).length,
+        })),
+        choose: 'Use selection:<id>',
+      };
+    }
+    const id = selector === true ? owned[0]?.[0] : selector;
+    const nodeIds = this.shareCards(connection, id ?? '', board);
+    const initial = this.shares.get(id!)!.nodeIds.length;
+    return {
+      revision: board.revision,
+      nodeIds,
+      ...(initial !== nodeIds.length && { available: nodeIds.length, initial }),
+    };
   }
 
   private legacyGeneration = 0;
@@ -145,19 +198,7 @@ export class AgentRegistry {
     const access: AgentAccess = {
       grant,
       cursorScope: grant ? randomBytes(16).toString('hex') : undefined,
-      selection: (board) => {
-        const selection = this.shares.get(id)?.selection;
-        if (
-          !selection ||
-          selection.expectedRevision !== board.revision ||
-          board.boardId !== this.state.boardId
-        )
-          throw new BoardError(
-            'AGENT_ACCESS_DENIED',
-            'No current selection. Ask the user to share again.',
-          );
-        return selection.nodeIds;
-      },
+      selection: (board, selector) => this.readSelection(id, board, selector),
       assertActive: () => {
         if (
           grant

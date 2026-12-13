@@ -723,6 +723,13 @@ test('window selection is private to one live STDIO connection', async ({
         .poll(() => read(peer))
         .toMatchObject({ error: { message: expect.stringContaining('share again') } });
     };
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+    const discovery = await a.client.listTools();
+    console.log(
+      'discovery',
+      bytes(discovery),
+      bytes(discovery.tools.find((t) => t.name === 'revision')),
+    );
     await missing(a);
     for (const win of [page, other]) {
       await win.goto(origin);
@@ -767,9 +774,13 @@ test('window selection is private to one live STDIO connection', async ({
 
     await share(other, '乙连接', 1);
     expect(await read(b)).toEqual({ data: { revision: 0, nodeIds: [nodes[15]!.id] } });
+    await select(other, true);
+    await share(other, '甲连接', 15);
+    expect(await read(a)).toMatchObject({ data: { shares: [{ count: 15 }, { count: 15 }] } });
     await other.close();
     await missing(b);
     expect(await read(a)).toEqual(expected);
+    await page.getByRole('button', { name: /共享管理/ }).click();
     await page.getByRole('button', { name: '停止共享' }).click();
     await missing(a);
     await share(page, '甲连接', 15);
@@ -778,9 +789,14 @@ test('window selection is private to one live STDIO connection', async ({
     await page.mouse.click(canvas.x + 155, canvas.y + 235);
     await page.keyboard.up('Control');
     await expect(page.getByRole('group', { name: '选区工具栏' })).toContainText('已选 15 张');
-    await missing(a);
+    expect(await read(a)).toEqual(expected);
     await share(page, '甲连接', 14);
     await page.getByRole('button', { name: '清空选区' }).click();
+    const multiple = await read(a);
+    expect(multiple.data).toMatchObject({ shares: [{ count: 15 }, { count: 14 }] });
+    expect(multiple.data).not.toHaveProperty('nodeIds');
+    await page.getByRole('button', { name: /共享管理/ }).click();
+    await page.getByRole('button', { name: '全部停止' }).click();
     await missing(a);
     await select(page, true);
     await share(page, '甲连接', 15);
@@ -793,7 +809,7 @@ test('window selection is private to one live STDIO connection', async ({
     await share(page, '甲连接', 15);
     await a.close();
     peers.shift();
-    await expect(page.getByRole('button', { name: '停止共享' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /共享管理/ })).toHaveCount(0);
     const fresh = await grantClient(folder.root, auth.token);
     peers.push(fresh);
     await missing(fresh);
@@ -802,7 +818,7 @@ test('window selection is private to one live STDIO connection', async ({
       (await request.delete(origin + AGENT_ACCESS_PATH + '/' + auth.grant.id, { headers })).ok(),
     ).toBe(true);
     expect(await read(fresh)).toMatchObject({ error: { code: 'AGENT_ACCESS_DENIED' } });
-    await expect(page.getByRole('button', { name: '停止共享' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /共享管理/ })).toHaveCount(0);
   } finally {
     await other.close();
     await Promise.allSettled(peers.map((p) => p.close()));
@@ -879,6 +895,7 @@ test('shared notes survive cancelled draft, confirmed summary and undo', async (
       return { expectedRevision: data!.revision, markdown: '# 通勤总结\n\n' + lines.join('\n') };
     }
     const first = await draft();
+    await page.getByRole('button', { name: /共享管理/ }).click();
     await page.getByRole('button', { name: '停止共享' }).click();
     expect(await manifest()).toBe(original);
     expect(await files()).toEqual(before);
@@ -901,11 +918,176 @@ test('shared notes survive cancelled draft, confirmed summary and undo', async (
     await expect(summary).toHaveCount(0);
     const restored = JSON.parse(await manifest()) as { nodes: unknown[]; revision: number };
     expect(restored.revision).toBe(17);
+    expect(await tool(client, 'revision', { selection: true })).toEqual({
+      data: { revision: 17, nodeIds: sources.map((s) => s.id) },
+    });
     expect(restored.nodes).toEqual((JSON.parse(original) as { nodes: unknown[] }).nodes);
     expect(await files()).toEqual(before);
   } finally {
     await peer?.close();
     await app?.stop();
+    await folder.dispose();
+  }
+});
+
+test('five then three shared notes stay live while editing and selecting', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60000);
+  const folder = await temporaryBoard(false);
+  const app = await startBoard(folder.root, { init: true });
+  const peers: Peer[] = [];
+  try {
+    const { origin, token } = app;
+    const headers = { Authorization: 'Bearer ' + token };
+    const ids = Array.from({ length: 8 }, () => randomUUID());
+    for (const [i, id] of ids.entries()) {
+      const data = {
+        id,
+        expectedRevision: i,
+        x: 150 + 350 * (i % 5),
+        y: i < 5 ? 180 : 460,
+        markdown: '原文' + i,
+      };
+      const reply = await request.post(origin + CREATE_MARKDOWN_PATH, { headers, data });
+      expect(reply.ok(), await reply.text()).toBe(true);
+    }
+    for (const label of ['甲组', '乙组']) {
+      const auth = await issue(request, origin, headers, {
+        label,
+        role: 'edit',
+        content: true,
+        unassigned: true,
+      });
+      peers.push(await grantClient(folder.root, auth.token));
+    }
+    const a = peers[0]!,
+      b = peers[1]!;
+    const read = (selection: string | true) => tool(a, 'revision', { selection });
+    async function measure(selection: string | true) {
+      const params = { name: 'revision', arguments: { selection } };
+      const response = await a.client.callTool(params);
+      const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+      console.log(
+        'share bytes',
+        selection === true ? 'auto' : selection === 'list' ? 'list' : 'id',
+        bytes(params),
+        bytes(response),
+      );
+      expect(bytes(response)).toBeLessThan(500);
+    }
+    await measure(true);
+    await page.setViewportSize({ width: 2100, height: 1050 });
+    await page.goto(origin);
+    await connect(page, token);
+    const canvas = (await page.getByRole('region', { name: '画布' }).boundingBox())!;
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const manager = page.getByRole('button', { name: /共享管理/ });
+    const toggle = button('框选');
+    async function share(y: number, count: number) {
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+      await page.mouse.move(canvas.x + 110, canvas.y + y);
+      await page.mouse.down();
+      await page.mouse.move(canvas.x + 1830, canvas.y + y + 230, { steps: 6 });
+      await page.mouse.up();
+      await expect(page.getByRole('group', { name: '选区工具栏' })).toContainText(
+        '已选 ' + count + ' 张',
+      );
+      await button('共享选区').click();
+      const dialog = page.getByRole('dialog', { name: '共享选区' });
+      if (count === 5) await dialog.screenshot({ path: 'test-results/share.png' });
+      await dialog.getByLabel('共享名称').fill('资料');
+      await dialog.getByRole('button', { name: /甲组/ }).click();
+      await expect(manager).toContainText('已共享 ' + count + ' 张');
+      await button('清空选区').click();
+      if ((await toggle.getAttribute('aria-pressed')) === 'true') await toggle.click();
+      await page.mouse.click(canvas.x + 1200, canvas.y + 770);
+    }
+    await share(145, 5);
+    await measure(true);
+    expect(await read(true)).toEqual({ data: { revision: 8, nodeIds: ids.slice(0, 5) } });
+    await page
+      .locator('article.canvas-node-markdown')
+      .filter({ hasText: '原文0' })
+      .dblclick({ position: { x: 100, y: 90 } });
+    await button('分栏').click();
+    await page.getByLabel('Markdown 原文').fill('用户最新正文');
+    await button('保存便签').click();
+    await expect(
+      page.locator('article.canvas-node-markdown').filter({ hasText: '用户最新正文' }),
+    ).toBeVisible();
+    const moved = await page
+      .locator('article.canvas-node-markdown')
+      .filter({ hasText: '原文1' })
+      .boundingBox();
+    const x = moved!.x + 5,
+      y = moved!.y + moved!.height - 5;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 25, y + 12, { steps: 5 });
+    await page.mouse.up();
+    await expect
+      .poll(() => read(true))
+      .toEqual({ data: { revision: 10, nodeIds: ids.slice(0, 5) } });
+    await manager.screenshot({ path: 'test-results/manager-button.png' });
+    await share(430, 3);
+    await measure(true);
+    await measure('list');
+    const list = await read('list');
+    expect(list.data).toMatchObject({
+      shares: [
+        { name: '资料', count: 5 },
+        { name: '资料', count: 3 },
+      ],
+    });
+    const [first, second] = (list.data!.shares as { id: string }[]).map((s) => s.id) as [
+      string,
+      string,
+    ];
+    await measure(first);
+    expect(await read(first)).toEqual({ data: { revision: 10, nodeIds: ids.slice(0, 5) } });
+    expect(await read(second)).toEqual({ data: { revision: 10, nodeIds: ids.slice(5) } });
+    for (const i of [0, 5]) {
+      expect(await tool(a, 'get', { nodeId: ids[i], body: true, compact: true })).toMatchObject({
+        data: { markdown: i ? '原文5' : '用户最新正文' },
+      });
+    }
+    expect(
+      await tool(a, 'write_markdown', { expectedRevision: 8, nodeId: ids[0], markdown: '旧写' }),
+    ).toMatchObject({ error: { code: 'REVISION_CONFLICT' } });
+    expect(await tool(b, 'revision', { selection: first })).toHaveProperty('error');
+    expect(await tool(b, 'revision', { selection: 'list' })).toMatchObject({
+      data: { shares: [] },
+    });
+    await manager.click();
+    const dialog = page.getByRole('dialog', { name: '共享管理' });
+    await dialog.getByLabel('共享名称').first().fill('已审阅');
+    await button('保存名称').first().click();
+    await expect
+      .poll(() => read('list'))
+      .toMatchObject({ data: { shares: [{ name: '已审阅' }, { name: '资料' }] } });
+    await dialog.screenshot({ path: 'test-results/manage.png' });
+    await button('定位').first().click();
+    await expect(page.getByRole('group', { name: '选区工具栏' })).toContainText('已选 5 张');
+    await manager.click();
+    await button('停止共享').first().click();
+    await expect.poll(() => read(first)).toHaveProperty('error');
+    expect(await read(second)).toEqual({ data: { revision: 10, nodeIds: ids.slice(5) } });
+    const removed = await request.delete(origin + NODES_PATH + '/' + ids[5], {
+      headers,
+      data: { expectedRevision: 10 },
+    });
+    expect(removed.ok(), await removed.text()).toBe(true);
+    expect(await read(second)).toEqual({
+      data: { revision: 11, nodeIds: ids.slice(6), available: 2, initial: 3 },
+    });
+    await expect(dialog).toContainText('可用 2 张（原 3 张）');
+    await button('全部停止').click();
+    await expect.poll(() => read(second)).toHaveProperty('error');
+  } finally {
+    await Promise.allSettled(peers.map((p) => p.close()));
+    await app.stop();
     await folder.dispose();
   }
 });

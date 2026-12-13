@@ -97,6 +97,7 @@ import {
   regionSummaries,
 } from './RegionControls.js';
 import { notePosition } from '../notes/note-placement.js';
+import { ShareSelection } from './ShareSelection.js';
 import { SelectionToolbar, type SelectionCommand } from './SelectionToolbar.js';
 import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
 
@@ -290,6 +291,7 @@ export function Canvas({
   const [dragBox, setDragBox] = useState<Rect | null>(null);
   const [selectionBox, setSelectionBox] = useState<Rect | null>(null);
   const [selecting, setSelecting] = useState(false);
+  const shareManager = useRef<React.ComponentRef<typeof ShareSelection>>(null);
   const [cardSelection, setCardSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
   const [zoneSelection, setZoneSelection] = useState<{
@@ -2226,10 +2228,26 @@ export function Canvas({
           />
         </Suspense>
       )}
+      <ShareSelection
+        ref={shareManager}
+        key={board.boardId}
+        token={token}
+        boardId={board.boardId}
+        locate={(ids) => {
+          const selected = new Set(ids);
+          const cards = board.nodes.filter((node) => selected.has(node.id));
+          if (!cards.length) return;
+          if (cards.some((node) => !browser.ids.has(node.id))) changeFilter(allCards);
+          browser.setView('canvas');
+          setFocusView(null);
+          frameLayout(cards);
+          setCardSelection(new Set(cards.map((c) => c.id)));
+          setSelectionAnchor(cards[0]!.id);
+        }}
+      />
       {selectedCards.length > 0 && !layoutPreviewOpen && !drawingZone && !zoneDraft && (
         <SelectionToolbar
-          token={token}
-          boardId={board.boardId}
+          share={(selection) => shareManager.current?.open(selection)}
           cards={selectedCards}
           locked={locked}
           zones={board.zones}

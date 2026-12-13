@@ -17,14 +17,17 @@ Read BUILD-INFO.json for the package version and exact source commit, and the
 versioned RELEASE_v*.md for upgrade and rollback steps.
 
 AtlasDesk creates a verified recovery point before opening existing data with
-a new version. Run these commands from a terminal:
+a new version. Open PowerShell in the application directory:
 
-  AtlasDesk.Cli.exe --list-backups
-  AtlasDesk.Cli.exe --backup-now
-  AtlasDesk.Cli.exe --backup-incremental
-  AtlasDesk.Cli.exe --data-health
-  AtlasDesk.Cli.exe --verify-backup BACKUP_ID
-  AtlasDesk.Cli.exe --restore-backup BACKUP_ID --restore-to "D:\AtlasDesk-Recovered"
+  .\AtlasDesk.Cli.exe --list-backups
+  .\AtlasDesk.Cli.exe --backup-now
+  .\AtlasDesk.Cli.exe --backup-incremental
+  .\AtlasDesk.Cli.exe --data-health
+  .\AtlasDesk.Cli.exe --verify-backup BACKUP_ID
+  .\AtlasDesk.Cli.exe --restore-backup BACKUP_ID --restore-to "D:\AtlasDesk-Recovered"
+
+Keep the action first, then append --backup-root "D:\AtlasDesk Backups" if
+using a separate repository. RECOVERY.txt includes both command templates.
 
 Close the active board before creating a manual recovery point. Restore writes
 AtlasDesk-Data inside the new destination. To roll back, place the old portable

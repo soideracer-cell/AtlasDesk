@@ -16,9 +16,10 @@ export function recoveryIndex(entries: readonly BackupEntry[], incremental: bool
     '标签成员见 labeling.tags[].nodeIds。画布结构见 board.json（nodes、zones、zoneGroups、labeling），名称见 title.json。便签是 UTF-8 Markdown，#atlasdesk/画布ID/卡片ID 指向引用目标。',
     '旧版附件可能以 .bin 存储，请用卡片文件名另存；无原图的旧图片仅有处理后的版本。网页正文见 page-copies 中 article.text，截图见 screenshot.data（Base64）。',
     '回收站和便签历史见 recovery/；收件箱见 Inbox/。缺失的原件不能靠恢复点重建，请查其他恢复点。',
-    '整库恢复：先校验，再恢复到不存在的新目录；不要覆盖活动数据。将下列占位符替换为实际值：',
-    'AtlasDesk.Cli.exe --backup-root "<仓库>" --verify-backup <恢复点ID>',
-    'AtlasDesk.Cli.exe --backup-root "<仓库>" --restore-backup <恢复点ID> --restore-to "<新目录>"',
+    '整库恢复：在 AtlasDesk 程序目录打开 PowerShell，先校验，再恢复到不存在的新目录。不要覆盖活动数据。',
+    '替换下列占位符：仓库是恢复点目录的上一级；恢复点 ID 是该目录名。保留路径两侧的引号。',
+    '.\\AtlasDesk.Cli.exe --verify-backup <恢复点ID> --backup-root "<仓库>"',
+    '.\\AtlasDesk.Cli.exe --restore-backup <恢复点ID> --backup-root "<仓库>" --restore-to "<新目录>"',
   ];
   function locate(path: string) {
     const sha = files.get(path);

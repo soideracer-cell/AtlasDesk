@@ -405,6 +405,11 @@ it.each([false, true])(
       expect(manifest).not.toContain(createHash('sha256').update(temporary).digest('hex'));
       expect(await readFile(item.path, 'utf8')).toBe(temporary);
       const index = await readFile(join(root, 'RECOVERY.txt'), 'utf8');
+      // The native Windows launcher dispatches on argv[0], unlike the Node entry point.
+      expect(index.split(/\r?\n/).filter((line) => line.includes('AtlasDesk.Cli.exe '))).toEqual([
+        '.\\AtlasDesk.Cli.exe --verify-backup <恢复点ID> --backup-root "<仓库>"',
+        '.\\AtlasDesk.Cli.exe --restore-backup <恢复点ID> --backup-root "<仓库>" --restore-to "<新目录>"',
+      ]);
       for (const field of [
         boardId,
         zone.id,

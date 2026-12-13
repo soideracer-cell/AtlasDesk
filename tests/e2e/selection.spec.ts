@@ -91,6 +91,25 @@ test('selects exactly 23 cards across negative-coordinate zones and operates on 
       };
     }
     const selectButton = page.getByRole('button', { name: '框选', exact: true });
+    const background = () =>
+      selectButton.evaluate((button) => getComputedStyle(button).backgroundColor);
+    await selectButton.hover();
+    const hover = await background();
+    await selectButton.click();
+    await expect(selectButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(bar).toHaveCount(0);
+    expect(await background()).not.toBe(hover);
+    await selectButton.click();
+    await expect(selectButton).toHaveAttribute('aria-pressed', 'false');
+    expect(await background()).toBe(hover);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(selectButton).toBeFocused();
+    await expect(selectButton).toHaveCSS('outline-style', 'solid');
+    await page.keyboard.press('Space');
+    await expect(selectButton).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect(selectButton).toHaveAttribute('aria-pressed', 'false');
     await selectButton.click();
     await drag(screen({ x: -597, y: -284 }), screen({ x: 100, y: 95 }));
     const selected = () =>
@@ -98,7 +117,11 @@ test('selects exactly 23 cards across negative-coordinate zones and operates on 
         .locator('[data-selected-card="true"]')
         .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-node-id')).sort());
     await expect(bar).toContainText('已选 23 张卡片');
+    await selectButton.click();
+    await expect(selectButton).toHaveAttribute('aria-pressed', 'false');
+    expect(await background()).toBe(hover);
     expect(await selected()).toEqual([...expectedIds].sort());
+    await selectButton.click();
 
     async function clickCard(card: LinkNode, modifier?: 'Control' | 'Shift') {
       if (modifier) await page.keyboard.down(modifier);

@@ -59,7 +59,15 @@ export function CanvasToolbar({
   return (
     <div className="workspace-toolbar" role="group" aria-label="画布工具栏">
       {children}
-      <button type="button" aria-pressed={selecting} onClick={toggleSelection} disabled={disabled}>
+      <button
+        type="button"
+        aria-pressed={selecting}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && selecting) toggleSelection();
+        }}
+        onClick={toggleSelection}
+        disabled={disabled}
+      >
         框选
       </button>
       <div className="workspace-action" ref={importOpen ? anchor : undefined}>

@@ -379,6 +379,12 @@
   background: var(--surface-raised);
 }
 
+.workspace-header .workspace-toolbar > button[aria-pressed='true'] {
+  background: #193c41;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .desktop button:focus-visible,
 .desktop input:focus-visible,
 .desktop select:focus-visible {

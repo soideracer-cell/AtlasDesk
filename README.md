@@ -329,7 +329,7 @@ Agent 可在 `import_items` 设置 `duplicates: "skip"` 跳过与可见卡片或
 
 ### 备份与恢复
 
-恢复点包含默认画布和附加画布、托管原件、网页留存副本、回收站、便签版本、配置的收件箱及 `external-tools.json`、`backup-settings.json`。运行锁与会话凭据由各次启动生成，备份仓库单独管理。恢复副本保留「允许旧版连接」设置，单独授权需要重新生成。Windows 启动器在已有数据首次用新版本打开时自动创建升级前恢复点，完成后才打开画布。命令行用户可在停服后显式执行 `--backup-before-upgrade`。
+恢复点包含默认画布和附加画布、托管原件、网页留存副本、回收站、便签版本、配置的收件箱及 `external-tools.json`、`backup-settings.json`。运行锁与会话凭据由各次启动生成，备份仓库单独管理。恢复副本保留「允许旧版连接」设置，单独授权需要重新生成。Windows 启动器在已有数据首次用新版本打开时自动创建升级前恢复点，完成后才打开画布。升级检查按版本号记录；如果正式版与体验版的内部版本号相同，或对自动恢复点不确定，退出当前程序后先显式执行 `--backup-before-upgrade`，再用 `--verify-backup` 核对该点，不要仅凭启动成功判断已备份。
 
 在 Windows 终端用 `AtlasDesk.Cli.exe` 管理恢复点。创建手动恢复点前先退出正在使用同一数据的 AtlasDesk。
 
@@ -342,7 +342,7 @@ Agent 可在 `import_items` 设置 `duplicates: "skip"` 跳过与可见卡片或
 .\AtlasDesk.Cli.exe --data-health
 ```
 
-默认仓库位于设置根目录的 `backups/`。开发环境可将上述命令选项传给 `pnpm start`，通过 `--data-dir`、`--import-root`、`--tools-root` 选择来源。仅有备份时，用 `--backup-root` 指定仓库即可列出、校验或恢复恢复点。恢复要求目标目录尚不存在，输出位于目标下的 `AtlasDesk-Data/`。回退时把旧版便携程序放在这份 `AtlasDesk-Data/` 旁启动，或在命令行将 `--data-dir` 和设置、收件箱路径指向副本。
+默认仓库位于设置根目录的 `backups/`。开发环境可将上述命令选项传给 `pnpm start`，通过 `--data-dir`、`--import-root`、`--tools-root` 选择来源。仅有备份时，用 `--backup-root` 指定仓库即可列出、校验或恢复恢复点。恢复要求目标目录尚不存在，输出位于目标下的 `AtlasDesk-Data/`。回退时把旧版便携程序放在这份 `AtlasDesk-Data/` 旁启动，或在命令行将 `--data-dir` 和设置、收件箱路径指向副本。整区有待完成传输时，先用能识别该记录的版本确认操作，必要时选择「保留为复制」，再做恢复点。不要用旧程序打开新版活动目录：回退只恢复当时的内容，升级后的编辑和授权不会自动带回。
 
 新恢复点根目录的 `RECOVERY.txt` 是私密的 UTF-8 取回索引，列出卡片 ID、分区、标签和文件位置及 SHA-256。没有 AtlasDesk 时，完整点从 `data/` 复制所需文件；增量点需保留同一仓库的 `objects/`，将对应哈希的对象复制后以原文件名另存。旧恢复点没有索引时，仍可对照 `manifest.json` 和画布的 `board.json`。索引仅用于查找，不参与恢复或校验，也不能重建备份时已缺失的原件。
 

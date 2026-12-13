@@ -89,6 +89,8 @@ internal sealed class DesktopWindow : Form
         this.import = import;
         this.profile = profile;
         activateMessage = activate;
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Text = "AtlasDesk";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1200, 800);

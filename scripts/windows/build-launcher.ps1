@@ -31,15 +31,17 @@ $loader = Join-Path $webView 'runtimes\win-x64\native\WebView2Loader.dll'
 $launcher = Join-Path $PSScriptRoot 'Launcher.cs'
 $icon = Join-Path $PSScriptRoot 'AtlasDesk.ico'
 $desktop = Join-Path $AppDirectory 'AtlasDesk.exe'
+$manifest = Join-Path $PSScriptRoot 'DesktopEntry.manifest'
 $cli = Join-Path $AppDirectory 'AtlasDesk.Cli.exe'
 
 & $compiler /nologo /target:exe /platform:x64 /main:Launcher "/out:$cli" "/win32icon:$icon" $launcher
 if ($LASTEXITCODE -ne 0) { throw 'Windows command-line launcher compilation failed.' }
-$desktopArgs = @('/nologo', '/target:winexe', '/platform:x64', '/main:DesktopEntry', "/out:$desktop", "/win32icon:$icon",
+$desktopArgs = @('/nologo', '/target:winexe', '/platform:x64', '/main:DesktopEntry', "/out:$desktop", "/win32icon:$icon", "/win32manifest:$manifest",
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$core", "/r:$forms",
     $launcher, (Join-Path $PSScriptRoot 'DesktopEntry.cs'), (Join-Path $PSScriptRoot 'DesktopWindow.cs'))
 & $compiler @desktopArgs
 if ($LASTEXITCODE -ne 0) { throw 'Windows desktop launcher compilation failed.' }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DesktopEntry.config') -Destination ($desktop + '.config')
 
 # Only the small SDK assemblies, loader and required notices ship, not Chromium.
 Copy-Item -LiteralPath @($core, $forms, $loader) -Destination $AppDirectory

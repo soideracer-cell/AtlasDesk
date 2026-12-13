@@ -1,8 +1,8 @@
-param([Parameter(Mandatory)][string]$AppDirectory,[Parameter(Mandatory)][string]$FixedRuntime)
+param([Parameter(Mandatory)][string]$AppDirectory,[Parameter(Mandatory)][string]$FixedRuntime,[ValidatePattern('^AtlasDesk(?:\.[a-z0-9-]+)?\.exe$')][string]$ExecutableName='AtlasDesk.exe')
 $ErrorActionPreference = 'Stop'
 $app = (Resolve-Path -LiteralPath $AppDirectory).Path
 if (!(Test-Path -LiteralPath (Join-Path $app 'portable.flag'))) { throw 'Use an isolated portable package.' }
-$exe = Join-Path $app 'AtlasDesk.exe'
+$exe = Join-Path $app $ExecutableName
 $fixed = (Resolve-Path -LiteralPath $FixedRuntime).Path
 if (!(Test-Path -LiteralPath (Join-Path $fixed 'msedgewebview2.exe'))) { throw 'Fixed Runtime not found.' }
 
@@ -68,8 +68,14 @@ public static class AtlasDeskEvidenceWindow {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
 }
 '@
+    $awareness = [AtlasDeskEvidenceWindow]::GetWindowDpiAwarenessContext($gui.MainWindowHandle)
+    if (![AtlasDeskEvidenceWindow]::AreDpiAwarenessContextsEqual($awareness, [IntPtr](-4))) { throw 'AtlasDesk window is not PerMonitorV2 DPI aware.' }
+    Write-Output ("Native DPI: " + [AtlasDeskEvidenceWindow]::GetDpiForWindow($gui.MainWindowHandle))
     $rect = [AtlasDeskEvidenceWindow+Rect]::new()
     if ([AtlasDeskEvidenceWindow]::GetWindowRect($gui.MainWindowHandle, [ref]$rect)) {
         $bitmap = [Drawing.Bitmap]::new($rect.Right - $rect.Left, $rect.Bottom - $rect.Top)

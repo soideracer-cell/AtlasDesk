@@ -119,6 +119,13 @@ async function main() {
           }
         : undefined,
   });
+  const handoffProtectedRoots = [
+    workspace,
+    source.board,
+    source.settings,
+    backupRoot,
+    ...(inbox ? [inbox] : []),
+  ];
   const slots = new RasterSlots();
   const uiToken = randomBytes(32).toString('base64url');
   const desktopKey =
@@ -156,6 +163,7 @@ async function main() {
           registry,
           library,
           defaultStore: store,
+          handoffProtectedRoots,
         });
         return {
           store: selected,
@@ -202,6 +210,7 @@ async function main() {
     registry: agentRegistry,
     library,
     defaultStore: store,
+    handoffProtectedRoots,
   }).catch(async (error: unknown) => {
     await app.close();
     throw error;

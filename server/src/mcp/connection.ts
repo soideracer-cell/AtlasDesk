@@ -14,6 +14,7 @@ import type { ImportDirectory } from '../storage/import-directory.js';
 import { checkedFile } from '../storage/paths.js';
 import { diagnosticsFor } from './diagnostics.js';
 import { createBoardMcp } from './tools.js';
+import { AttachmentCopies } from './attachment-copies.js';
 import type { AgentRegistry } from './agent-registry.js';
 
 const Connection = z.strictObject({
@@ -46,7 +47,13 @@ export async function listenForMcp(
   store: BoardStore,
   importDirectory?: ImportDirectory,
   rasterSlots?: RasterSlots,
-  options: { registry?: AgentRegistry; library?: BoardLibrary; defaultStore?: BoardStore } = {},
+  options: {
+    registry?: AgentRegistry;
+    library?: BoardLibrary;
+    defaultStore?: BoardStore;
+    handoffProtectedRoots?: string[];
+    handoffRetentionMs?: number;
+  } = {},
 ) {
   const connection = {
     endpoint: randomBytes(16).toString('hex'),
@@ -55,6 +62,13 @@ export async function listenForMcp(
   const capability = Buffer.from(connection.capability, 'hex');
   const organizeKey = organizeCapability(capability);
   const diagnostics = diagnosticsFor(store);
+  const copies =
+    options.registry &&
+    (await AttachmentCopies.open(
+      root,
+      options.handoffProtectedRoots ?? [],
+      options.handoffRetentionMs,
+    ));
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -92,6 +106,7 @@ export async function listenForMcp(
         access: session?.access,
         library: options.library,
         defaultStore: options.defaultStore,
+        attachmentCopies: copies,
       });
       const transport = new StdioServerTransport(socket, socket, {
         maxBufferSize: 2 * 1024 * 1024,
@@ -114,6 +129,7 @@ export async function listenForMcp(
       };
       socket.once('close', () => {
         session?.close();
+        void copies?.sweep();
         meter.close();
         void mcp.close().catch(() => undefined);
       });
@@ -125,17 +141,25 @@ export async function listenForMcp(
     socket.on('readable', authenticate);
   });
   server.maxConnections = 16;
-  const close = () =>
-    new Promise<void>((resolve, reject) => {
-      for (const socket of sockets) socket.destroy();
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
+  const close = async () => {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        for (const socket of sockets) socket.destroy();
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    } finally {
+      await copies?.close();
+    }
+  };
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(endpointPath(connection.endpoint), () => {
       server.off('error', reject);
       resolve();
     });
+  }).catch(async (error: unknown) => {
+    await copies?.close();
+    throw error;
   });
   try {
     await writeFile(join(root, LOCK_NAME, MCP_CONNECTION_FILE), JSON.stringify(connection), {

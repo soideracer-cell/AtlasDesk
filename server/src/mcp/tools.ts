@@ -52,6 +52,7 @@ import {
 } from './spatial.js';
 import { ImportRequest, ListImportFilesRequest } from './import-request.js';
 import { agentContext, denyAgent, roleAllows, visibleBoard, wholeBoard } from './access-context.js';
+import { PrepareFilesInput, type AttachmentCopies } from './attachment-copies.js';
 import type { AgentAccess } from './agent-registry.js';
 import type { BoardLibrary } from '../storage/board-library.js';
 
@@ -131,6 +132,7 @@ export function createBoardMcp(
     access?: AgentAccess;
     library?: BoardLibrary;
     defaultStore?: BoardStore;
+    attachmentCopies?: AttachmentCopies;
   } = {},
 ) {
   const batchKey = randomBytes(32);
@@ -226,6 +228,19 @@ export function createBoardMcp(
         args.compact || args.countOnly,
       ),
   );
+  if (grant?.attachments && options.attachmentCopies) {
+    const copies = options.attachmentCopies;
+    registerTool(
+      'prepare_files',
+      {
+        description:
+          'Copy selected attachment files for same-machine tools. Use nodeIds or shareId and revision. Paths expire; no file bodies.',
+        inputSchema: PrepareFilesInput,
+        annotations: { destructiveHint: false, openWorldHint: false },
+      },
+      (args) => result(() => copies.prepare(store, args), true),
+    );
+  }
   registerTool(
     'get',
     {

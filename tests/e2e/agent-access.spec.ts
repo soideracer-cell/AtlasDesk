@@ -69,6 +69,97 @@ async function grantClient(root: string, token: string) {
   });
 }
 
+test('attachment copies require a separate opt-in for each grant', async ({
+  page,
+  fixtureBoard,
+}) => {
+  const { origin, token } = fixtureBoard.app;
+  await page.goto(origin);
+  await connect(page, token);
+  await page.getByRole('button', { name: '画布菜单' }).click();
+  await page.getByRole('button', { name: '连接 Agent', exact: true }).click();
+  await page.getByRole('button', { name: '授权与连接管理' }).click();
+  const panel = page.getByRole('region', { name: '授权与连接管理' });
+  const copies = panel.getByLabel('允许获取附件副本');
+  const role = panel.getByLabel('权限档位');
+  const summary = panel.getByRole('status');
+  await expect(copies).not.toBeChecked();
+  await role.selectOption('manage');
+  await expect(panel.getByLabel('正文与图片内容')).toBeChecked();
+  await expect(copies).not.toBeChecked();
+  await copies.check();
+  await role.selectOption('read');
+  await expect(copies).toBeChecked();
+  await expect(panel.getByLabel('正文与图片内容')).not.toBeChecked();
+  await expect(panel.getByLabel('收件箱文件导入')).not.toBeChecked();
+  await expect(summary).toContainText('无法收回 Agent 已读或自行复制的内容');
+  const issueGrant = async (label: string) => {
+    await panel.getByLabel('连接名称').fill(label);
+    await panel.getByRole('button', { name: '生成授权配置' }).click();
+    const row = panel.getByRole('listitem').filter({ hasText: label });
+    await expect(row).toBeVisible();
+    return row;
+  };
+  const allowed = await issueGrant('附件审阅');
+  await expect(allowed).toContainText('附件副本');
+  await expect(allowed).not.toContainText('正文与图片');
+  await expect(allowed).not.toContainText('收件箱');
+  await expect(copies).not.toBeChecked();
+  await expect(summary).toContainText('不可获取附件副本');
+  const ordinary = await issueGrant('普通审阅');
+  await expect(ordinary).not.toContainText('附件副本');
+});
+
+test('main server reaps an issued attachment copy after an abrupt restart', async ({ request }) => {
+  test.setTimeout(45_000);
+  const data = await temporaryBoard(false);
+  const inbox = await temporaryBoard(false);
+  const peers: Peer[] = [];
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  try {
+    app = await startBoard(data.root, { init: true, importRoot: inbox.root });
+    const file = 'synthetic-items.csv';
+    const csv = 'category,count\r\npens,5\r\n';
+    await writeFile(join(inbox.root, file), csv);
+    const headers = { Authorization: 'Bearer ' + app.token };
+    const grant = await issue(request, app.origin, headers, {
+      role: 'edit',
+      zoneIds: null,
+      unassigned: true,
+      files: true,
+      attachments: true,
+    });
+    const agent = await grantClient(data.root, grant.token);
+    peers.push(agent);
+    const imported = await tool(agent, 'import_items', {
+      expectedRevision: 0,
+      compact: true,
+      items: [{ kind: 'file', path: file }],
+    });
+    const nodeId = (imported.data!.nodeIds as string[])[0]!;
+    const response = await tool(agent, 'prepare_files', {
+      expectedRevision: imported.data!.revision,
+      nodeIds: [nodeId],
+    });
+    const [{ path, status }] = response.data!.items as [{ path: string; status: string }];
+    expect(status).toBe('ready');
+    expect(await readFile(path, 'utf8')).toBe(csv);
+    const original = join(data.root, 'files', nodeId, file);
+    expect(await readFile(original, 'utf8')).toBe(csv);
+    await app.stop('SIGKILL');
+    app = undefined;
+    await expect(readFile(path, 'utf8')).resolves.toBe(csv);
+    app = await startBoard(data.root, { importRoot: inbox.root });
+    await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(original, 'utf8')).toBe(csv);
+  } finally {
+    await Promise.all(peers.map((peer) => peer.close()));
+    await app?.stop();
+    await inbox.dispose();
+    await data.dispose();
+  }
+});
+
 test('authorized Markdown creation survives restart and undoes separately from replacement', async ({
   request,
   page,

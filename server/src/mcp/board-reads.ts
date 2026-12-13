@@ -534,6 +534,21 @@ const batchPageBytes = 64 * 1024;
 const batchItemBytes = 32 * 1024;
 const noteChunk = 3000;
 
+export function batchSelection(
+  board: BoardState,
+  nodeIds: string[] | undefined,
+  shareId: string | undefined,
+) {
+  const visible = visibleBoard(board);
+  const resolveShare = () =>
+    shareId ? (agentContext.getStore()?.batchShare?.(board, shareId) ?? denyAgent()) : undefined;
+  const share = resolveShare();
+  const ids = [...new Set(share?.nodeIds ?? nodeIds)];
+  const nodes = new Map(visible.nodes.map((n) => [n.id, n]));
+  if (ids.some((id) => !nodes.has(id))) denyAgent();
+  return { share, ids, nodes, resolveShare };
+}
+
 export async function agentGet(store: BoardStore, args: z.infer<typeof GetInput>, key: Buffer) {
   const { nodeId, nodeIds, shareId, cursor, body = false, compact = true } = args;
   if ([nodeId, nodeIds, shareId].filter(Boolean).length !== 1 || (nodeId && cursor !== undefined))
@@ -544,13 +559,7 @@ export async function agentGet(store: BoardStore, args: z.infer<typeof GetInput>
   if (nodeId) return singleGet(store, { nodeId, body });
   if (body) requireContent();
   const board = store.read();
-  const visible = visibleBoard(board);
-  const resolveShare = () =>
-    shareId ? (agentContext.getStore()?.batchShare?.(board, shareId) ?? denyAgent()) : undefined;
-  const share = resolveShare();
-  const ids = [...new Set(share?.nodeIds ?? nodeIds)];
-  const nodes = new Map(visible.nodes.map((n) => [n.id, n]));
-  if (ids.some((id) => !nodes.has(id))) denyAgent();
+  const { share, ids, nodes, resolveShare } = batchSelection(board, nodeIds, shareId);
 
   const scope = JSON.stringify([
     board.boardId,

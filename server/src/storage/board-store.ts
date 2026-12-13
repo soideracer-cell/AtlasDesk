@@ -156,7 +156,7 @@ import {
   writeExternalCopy,
 } from './external-copy.js';
 import type { ReadImportFile } from './import-directory.js';
-import { checkedDirectory, checkedFile, hasCode } from './paths.js';
+import { checkedDirectory, checkedFile, checkedFileInfo, hasCode } from './paths.js';
 import { ChangeLog } from './change-log.js';
 import { regionActivity } from './region-activity.js';
 import {
@@ -2547,6 +2547,16 @@ export class BoardStore {
       }
     });
     return { missing, unreadable };
+  }
+
+  async attachmentSource(board: BoardState, id: string) {
+    assertVisibleNode(board, id);
+    const node = board.nodes.find((entry) => entry.id === id);
+    if (node?.kind !== 'file') return;
+    const path = isManagedFile(node)
+      ? await managedFilePath(this.root, id, node.name)
+      : await this.assetPath(node.asset);
+    return { path, name: node.name, inspect: () => checkedFileInfo(this.root, path) };
   }
 
   managedPath(id: string): Promise<string> {

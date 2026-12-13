@@ -1,8 +1,9 @@
-import { copyFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BoardState } from '@atlasdesk/shared';
 import { temporaryBoard } from '../../../tests/fixtures/temporary-board.js';
 import type { DiskOperations } from '../../src/storage/atomic-write.js';
+import { fileStamp } from '../../src/storage/managed-files.js';
 import { BoardStore } from '../../src/storage/board-store.js';
 import { AgentRegistry } from '../../src/mcp/agent-registry.js';
 import { listenForMcp } from '../../src/mcp/connection.js';
@@ -21,12 +22,17 @@ export async function withSharedCards(
     grantId: string;
     ids: string[];
     shareId: string;
+    stopMcp: () => Promise<void>;
   }) => Promise<void>,
   options: {
     editable?: boolean;
     markdown?: string;
     disk?: DiskOperations;
     editWithoutContent?: boolean;
+    attachments?: { name: string; bytes: Buffer }[];
+    handoffRetentionMs?: number;
+    attachmentsOnly?: boolean;
+    peerCanImport?: boolean;
   } = {},
 ) {
   const { root, dispose } = await temporaryBoard(false);
@@ -36,6 +42,21 @@ export async function withSharedCards(
     const file = board.nodes[10]!;
     if (file.kind !== 'file') throw new Error('Expected file');
     board.nodes[12] = { ...file, id: id(12), asset: { id: id(6203), ext: 'bin' }, x: 3100 };
+    for (const [offset, item] of (options.attachments ?? []).entries()) {
+      const index = 10 + offset;
+      const directory = join(root, 'files', id(index));
+      await mkdir(directory, { recursive: true });
+      const destination = join(directory, item.name);
+      await writeFile(destination, item.bytes);
+      board.nodes[index] = {
+        ...file,
+        id: id(index),
+        name: item.name,
+        bytes: item.bytes.length,
+        asset: { id: id(7400 + offset), ext: 'bin' },
+        managed: { stamp: (await fileStamp(destination)).stamp },
+      };
+    }
     await writeFixture(root, BoardState.parse(board));
     await copyFile(
       join(root, 'assets', id(6201) + '.bin'),
@@ -48,16 +69,24 @@ export async function withSharedCards(
     const store = await BoardStore.open(root, { disk: options.disk });
     try {
       const registry = await AgentRegistry.open(root, board.boardId);
-      const close = await listenForMcp(root, store, undefined, undefined, { registry });
+      const close = await listenForMcp(root, store, undefined, undefined, {
+        registry,
+        handoffRetentionMs: options.handoffRetentionMs,
+      });
+      let stopping: Promise<void> | undefined;
+      const stopMcp = () => (stopping ??= close());
       const clients: Awaited<ReturnType<typeof launchMcp>>[] = [];
       try {
         for (const content of [true, false]) {
           const { token } = await registry.issue({
             label: content ? '甲' : '乙',
-            role: (content ? options.editable : options.editWithoutContent) ? 'edit' : 'read',
+            role: (content ? options.editable : options.editWithoutContent || options.peerCanImport)
+              ? 'edit'
+              : 'read',
             zoneIds: content || options.editWithoutContent ? null : [],
-            content,
-            files: false,
+            content: content && !options.attachmentsOnly,
+            files: !content && (options.peerCanImport ?? false),
+            ...(options.attachments && content ? { attachments: true } : {}),
             targets: [],
             unassigned: true,
             minutes: 60,
@@ -95,10 +124,11 @@ export async function withSharedCards(
           grantId: grantId!,
           ids,
           shareId,
+          stopMcp,
         });
       } finally {
         await Promise.all(clients.map((c) => c.close()));
-        await close();
+        await stopMcp();
       }
     } finally {
       await store.close();

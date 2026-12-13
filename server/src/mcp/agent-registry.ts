@@ -24,8 +24,10 @@ type Journal = z.infer<typeof Journal> & { legacyEnabled: boolean };
 type Session = AgentAccessResponse['connections'][number];
 
 export interface AgentAccess {
+  connectionId?: string;
   grant?: AgentGrant;
   cursorScope?: string;
+  shareGeneration?: (key: string) => string | undefined;
   batchShare?: (
     board: BoardState,
     id: string,
@@ -200,7 +202,9 @@ export class AgentRegistry {
   openConnection(toolSet: Session['toolSet'], grant?: AgentGrant) {
     const id = randomUUID();
     const generation = this.legacyGeneration;
+    let closed = false;
     const access: AgentAccess = {
+      connectionId: id,
       grant,
       cursorScope: grant ? randomBytes(16).toString('hex') : undefined,
       batchShare: (board, key) => {
@@ -208,12 +212,17 @@ export class AgentRegistry {
         const share = this.shares.get(key)!;
         return { nodeIds, initial: share.nodeIds.length, generation: share.generation };
       },
+      shareGeneration: (key) => {
+        const share = this.shares.get(key);
+        return share?.connection === id ? share.generation : undefined;
+      },
       selection: (board, selector) => this.readSelection(id, board, selector),
       assertActive: () => {
         if (
-          grant
+          closed ||
+          (grant
             ? !this.current(grant.id)
-            : !this.state.legacyEnabled || this.legacyGeneration !== generation
+            : !this.state.legacyEnabled || this.legacyGeneration !== generation)
         )
           throw new BoardError(
             'AGENT_ACCESS_DENIED',
@@ -231,6 +240,7 @@ export class AgentRegistry {
     return {
       access,
       close: () => {
+        closed = true;
         this.stopShare(id);
         this.connections.delete(id);
       },

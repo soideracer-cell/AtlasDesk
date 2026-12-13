@@ -20,6 +20,7 @@ export const GrantScope = z.strictObject({
   unassigned: z.boolean(),
   content: z.boolean(),
   files: z.boolean(),
+  attachments: z.boolean().optional(),
   targets: uniqueIds,
 });
 export type GrantScope = z.infer<typeof GrantScope>;

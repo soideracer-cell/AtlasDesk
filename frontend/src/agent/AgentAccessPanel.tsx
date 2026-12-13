@@ -41,6 +41,7 @@ export function AgentAccessPanel({
   const [allZones, setAllZones] = useState(true);
   const [unassigned, setUnassigned] = useState(true);
   const [choice, setContent] = useState<boolean>();
+  const [attachments, setAttachments] = useState(false);
   const [files, setFiles] = useState(false);
   const [targets, setTargets] = useState<string[]>([]);
   const [minutes, setMinutes] = useState('60');
@@ -104,6 +105,7 @@ export function AgentAccessPanel({
       if (!response.ok) throw new Error('Could not change Agent grants');
       if (method === 'POST') {
         setIssued(IssueAgentGrant.parse(await response.json()));
+        setAttachments(false);
         setCopied(false);
       }
       if (method === 'DELETE' && path === `/${issued?.grant.id}`) setIssued(undefined);
@@ -123,6 +125,7 @@ export function AgentAccessPanel({
       zoneIds: allZones ? null : zones,
       unassigned,
       content,
+      ...(attachments && { attachments: true }),
       files: Boolean(canImport && files),
       targets: canTransfer ? targets : [],
       minutes: minutes === 'permanent' ? null : Number(minutes),
@@ -247,6 +250,15 @@ export function AgentAccessPanel({
             <label>
               <input
                 type="checkbox"
+                checked={attachments}
+                disabled={pending}
+                onChange={(event) => setAttachments(event.target.checked)}
+              />{' '}
+              允许获取附件副本
+            </label>
+            <label>
+              <input
+                type="checkbox"
                 checked={Boolean(canImport && files)}
                 disabled={!canImport}
                 onChange={(event) => setFiles(event.target.checked)}
@@ -287,6 +299,15 @@ export function AgentAccessPanel({
                   : '不可读正文与图片，不能读写正文或新建便签'}
               </div>
               {role === 'manage' && <strong>可删除卡片</strong>}
+              {attachments ? (
+                <div>
+                  <strong>可获取授权范围内的附件副本。</strong>
+                  修改副本不会改动原件。停止共享不等于撤销授权，二者都无法收回 Agent
+                  已读或自行复制的内容。
+                </div>
+              ) : (
+                <div>不可获取附件副本</div>
+              )}
               {canImport && files && <div>允许导入收件箱文件</div>}
               {canTransfer && targets.length > 0 && (
                 <div>
@@ -344,6 +365,7 @@ export function AgentAccessPanel({
                           .join('、') || '未选分区'}
                     {grant.unassigned && ' · 未分区卡片'}
                     {grant.content && ' · 正文与图片'}
+                    {grant.attachments && ' · 附件副本'}
                     {grant.files && ' · 收件箱'}
                   </p>
                 </div>

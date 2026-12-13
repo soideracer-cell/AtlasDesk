@@ -26,6 +26,28 @@ export const UpdateMarkdownRequest = RevisionRequest.extend({
 });
 export type UpdateMarkdownRequest = z.infer<typeof UpdateMarkdownRequest>;
 
+export type IncrementalMarkdownRequest = {
+  expectedRevision: number;
+  expectedContentId: string;
+  markdown: string;
+  find?: string;
+};
+
+export const WriteMarkdownInput = UpdateMarkdownRequest.extend({
+  nodeId: Id,
+  operation: z.enum(['append', 'replace']).optional(),
+  expectedContentId: Id.optional(),
+  find: MarkdownText.optional(),
+}).refine(
+  ({ operation, expectedContentId, find, appearance }) =>
+    operation === undefined
+      ? expectedContentId === undefined && find === undefined
+      : expectedContentId !== undefined &&
+        appearance === undefined &&
+        (operation === 'append' ? find === undefined : !!find),
+  'Append/replace require expectedContentId, replace requires non-empty find; omit appearance for incremental edits',
+);
+
 export const CreateMarkdownRequest = UpdateMarkdownRequest.extend({
   id: Id,
   x: Axis,

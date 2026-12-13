@@ -8,7 +8,7 @@ import {
   LinkTitle,
   Revision,
   CreateMarkdownRequest,
-  UpdateMarkdownRequest,
+  WriteMarkdownInput,
   type AgentGrant,
   type AgentRole,
 } from '@atlasdesk/shared';
@@ -479,14 +479,29 @@ export function createBoardMcp(
       'write_markdown',
       {
         description:
-          'Replace the Markdown of one authorized note. Use its board revision and preserve the paper style unless specified.',
-        inputSchema: UpdateMarkdownRequest.extend({ nodeId: Id }),
+          'Without operation, replace all. For append/replace use get({nodeIds:[id],compact:false}) for revision/contentId. Pass expectedContentId and markdown (new text); replace requires one literal find. No appearance for incremental edits.',
+        inputSchema: WriteMarkdownInput,
         annotations: { destructiveHint: true, openWorldHint: false },
       },
-      ({ nodeId, ...request }) =>
+      ({ nodeId, operation, expectedContentId, find, expectedRevision, markdown, appearance }) =>
         result(async () => {
-          const { revision, changed } = await store.updateMarkdown(nodeId, request);
-          return { revision, changed };
+          if (operation === undefined) {
+            const { revision, changed } = await store.updateMarkdown(nodeId, {
+              expectedRevision,
+              markdown,
+              appearance,
+            });
+            return { revision, changed };
+          }
+          if (!expectedContentId)
+            throw new BoardError('VALIDATION_ERROR', 'Expected content version');
+          const { revision, changed, node } = await store.updateMarkdown(nodeId, {
+            expectedRevision,
+            expectedContentId,
+            find,
+            markdown,
+          });
+          return { revision, contentId: node.contentId, changed };
         }, true),
     );
   }

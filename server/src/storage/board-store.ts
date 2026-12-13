@@ -98,6 +98,7 @@ import {
   type UpdateLinkTitleRequest,
   type UpdateFileDisplayNameRequest,
   type UpdateMarkdownRequest,
+  type IncrementalMarkdownRequest,
   type TrashActionRequest,
   type ZoneGroupRequest,
   type RegionSettings,
@@ -1956,26 +1957,35 @@ export class BoardStore {
     });
   }
 
-  updateMarkdown(id: string, { expectedRevision, markdown, appearance }: UpdateMarkdownRequest) {
-    checkMarkdownLength(markdown);
+  updateMarkdown(id: string, request: UpdateMarkdownRequest | IncrementalMarkdownRequest) {
+    checkMarkdownLength(request.markdown);
     return this.enqueueWrite(async () => {
       const board = this.read();
       assertVisibleNode(board, id);
-      assertRevision(board, expectedRevision);
-      return this.saveMarkdown(board, id, markdown, appearance);
+      requireContent();
+      assertRevision(board, request.expectedRevision);
+      return 'expectedContentId' in request
+        ? this.saveMarkdown(board, id, request, undefined)
+        : this.saveMarkdown(board, id, request.markdown, request.appearance);
     });
   }
 
   private async saveMarkdown(
     board: BoardState,
     id: string,
-    markdown: string,
+    input: string | IncrementalMarkdownRequest,
     appearance: UpdateMarkdownRequest['appearance'],
     reverse?: { expected: MarkdownHistory['before']; change: HistoryChange },
   ) {
     const current = findMarkdown(board, id);
     if (!isManagedFile(current))
       throw new BoardError('STORAGE_UNAVAILABLE', 'Markdown has not been migrated');
+    if (typeof input !== 'string' && input.expectedContentId !== current.contentId)
+      throw new BoardError(
+        'REVISION_CONFLICT',
+        'Markdown content version has changed',
+        board.revision,
+      );
     const { path, stamp } = await managedFilePath(this.root, id, current.name)
       .then(async (path) => ({ path, ...(await fileStamp(path)) }))
       .catch((cause: unknown) => {
@@ -1992,6 +2002,30 @@ export class BoardStore {
         board.revision + 1,
       );
     const previous = await this.readMarkdownVersion(current.contentId);
+    let markdown: string;
+    if (typeof input === 'string') {
+      markdown = input;
+    } else {
+      if ((await fileStamp(path)).stamp !== stamp)
+        throw new BoardError(
+          'REVISION_CONFLICT',
+          'Markdown was changed outside the canvas',
+          board.revision + 1,
+        );
+      const { find } = input;
+      if (find === undefined) {
+        markdown = previous.markdown + input.markdown;
+      } else {
+        const at = previous.markdown.indexOf(find);
+        if (!find || at < 0 || previous.markdown.indexOf(find, at + 1) !== -1)
+          throw new BoardError('VALIDATION_ERROR', 'Expected exactly one literal Markdown match');
+        markdown =
+          previous.markdown.slice(0, at) +
+          input.markdown +
+          previous.markdown.slice(at + find.length);
+      }
+      checkMarkdownLength(markdown);
+    }
     const contentChanged = markdown !== previous.markdown;
     const currentAppearance = current.appearance ?? 'paper';
     if (
@@ -2011,6 +2045,7 @@ export class BoardStore {
     let saved: MutationResult;
     try {
       if (contentChanged) {
+        assertAgentActive();
         this.markdownBeingSaved.set(current.contentId, previous);
         pending = await startManagedOperation(
           this.root,
@@ -2018,6 +2053,7 @@ export class BoardStore {
           { before: current.name, after: null, replaceWithContentId: contentId },
           this.disk,
         );
+        assertAgentActive();
         await atomicWrite(path, markdown, this.disk);
         node.managed = { stamp: (await fileStamp(path)).stamp };
       }

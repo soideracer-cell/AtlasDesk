@@ -137,6 +137,7 @@ AtlasDesk-Portable/
 - MCP 在初始化说明及工具描述中指引按需读取。连接提示调用 `revision({overview:true})`，按节点类型统计并返回未分区数量。可用 `zones:true` 同时获取分区目录，均只读取内存状态。轻量查询（`overview`、`zones`、`countOnly`、`compact` 为真或便签分页）只发一份 JSON 文本。未传新参数的旧客户端保持原协议。
 - `search/list` 的紧凑页默认返回 10 个 ID 和名称、总数、版本及游标，可覆盖字段和页长。`snapshot({compact:true})` 等价于显式关闭四个开关，指定字段时按需开启相关元数据，明确传入的开关优先。`read_markdown` 的 `limit` 按 Unicode 码点计，游标绑定内容版本，版本变化后重新读取。
 - MCP 的 `search` 和 `list` 返回轻量卡片索引，按稳定 ID 顺序分页。三个读接口均可通过 `fields` 投影卡片字段，游标绑定画布、revision、筛选条件和字段投影。`get` 读取单卡元数据，可同时读取 Markdown 原文。`read_markdown` 和 `read_image` 保留逐节点读取方式。无参 `snapshot` 保持 v0.4.4 投影，带参数时可按分区与页读取，默认跳过摘要和相关文件 I/O。显式关闭坐标、摘要、描述和图标并省略 `fields` 时，紧凑布局索引只通过 MCP 文本返回一份 JSON，卡片 ID 保持原样。
+- `write_markdown` 的旧全文替换和 HTTP 编辑契约不变。增量写入共用同一写队列和 Markdown 提交机制：先核对可见节点、正文权限、画布 revision、内容 ID 和托管文件签名，再按现有正文拼接或唯一字面匹配替换（重叠也视为多次匹配）。合并后按 UTF-8 检查 128 KiB。空操作不创建历史版本，成功回执仅含新版本与变更状态。
 - `import_items` 从授权目录读取并移动文件，支持同时创建网址卡片。每批最多 200 项和 100 MiB 原始文件，Markdown 单个最多 128 KiB，图片最多 10 MiB，普通附件最多 25 MiB，PDF 可使用剩余批次额度。检查 `fileMoves` 中的 `moved`、`source-changed`、`source-missing`、`source-unavailable` 或 `managed-file-unavailable`。后几种状态表示卡片已保存而来源未被正常移走。
 - `batch_arrange` 接收显式 `zoneOps` 和 `moves`，也可自动追加卡片和网格排版。计算在写入队列内进行，按最终状态校验成员归属。坐标为 World 坐标。显式移动省略 `zoneId` 保持归属，`null` 清除归属。`revision` 提供写入所需版本，冲突响应提供 `currentRevision`。`update_node` 和 `delete_node` 复用浏览器的节点写操作。编组由浏览器接口发起，跨画布操作也可由具备单独授权的完整管理连接发起。
 - 导入校验真实路径、类型和链接数，拒绝范围外资源。网页预览只请求通过公网地址检查的站点，代理、限时和重定向规则在 [preview-network.ts](../server/src/media/preview-network.ts)。给 Agent 的网页和文件内容按数据处理。

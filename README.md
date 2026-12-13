@@ -245,6 +245,8 @@ pnpm start --data-dir $atlasData --import-root $atlasInbox
 | `batch_arrange`               | 用 `expectedRevision` 提交。可用 `zoneOps` 更新或删除分区，用 `moves` 指定 World 坐标或用 `{ "nodeId": "…", "placeInZone": "…" }` 追加到分区并按需扩容。可用 `{ "layout": "grid", "zoneId": "…" }` 重排单个分区。分区可设 `color` 为 `#RRGGBB`。                                   |
 | `update_node` / `delete_node` | 都需要 `nodeId` 和 `expectedRevision`。`update_node` 用 `name` 改托管文件名，需保留原扩展名。用 `title` 改网页标题，传 `null` 恢复页面标题。`delete_node` 将卡片及其托管文件移入回收站。                                                                                           |
 
+授权的 `write_markdown` 保留旧用法：`{nodeId, expectedRevision, markdown}` 按全文替换。增量编辑先用 `get({nodeIds:[nodeId], compact:false})` 取得 `revision` 和便签的 `contentId`，无需读取全文。写入时传 `expectedRevision`、`expectedContentId`、`markdown` 和 `operation`：`append` 原样追加（包括换行和空白）；`replace` 还需提供恰好匹配一次的非空字面量 `find`，`markdown` 为替换文本（可为空）。增量编辑不接受 `appearance`，回执只含 `{revision, contentId, changed}`。遇到冲突先核对当前版本和内容，不要自动重试追加。
+
 `snapshot`、`search` 和 `list` 可用 `fields` 选择卡片字段，例如 `{"fields":["id","kind","title","url","zoneId"]}`。该选项只影响卡片返回值，分页继续使用同样的筛选和字段。`snapshot` 的 `includeDescriptions: false` 和 `includeFavicons: false` 可分别去掉链接描述和图标引用。需要看某张卡片的完整元数据时调用 `get`。
 
 只需卡片 ID 和分区归属时，调用 `snapshot` 并显式设置四个开关。

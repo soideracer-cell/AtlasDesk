@@ -15,11 +15,13 @@ export async function withSharedCards(
     b: Awaited<ReturnType<typeof launchMcp>>;
     registry: AgentRegistry;
     store: BoardStore;
+    root: string;
     connection: string;
     grantId: string;
     ids: string[];
     shareId: string;
   }) => Promise<void>,
+  options: { editable?: boolean; markdown?: string } = {},
 ) {
   const { root, dispose } = await temporaryBoard(false);
   try {
@@ -33,7 +35,10 @@ export async function withSharedCards(
       join(root, 'assets', id(6201) + '.bin'),
       join(root, 'assets', id(6203) + '.bin'),
     );
-    await writeFile(join(root, 'notes', id(6200) + '.md'), long ? noteText : '短便签🧪');
+    await writeFile(
+      join(root, 'notes', id(6200) + '.md'),
+      options.markdown ?? (long ? noteText : '短便签🧪'),
+    );
     const store = await BoardStore.open(root);
     try {
       const registry = await AgentRegistry.open(root, board.boardId);
@@ -43,7 +48,7 @@ export async function withSharedCards(
         for (const content of [true, false]) {
           const { token } = await registry.issue({
             label: content ? '甲' : '乙',
-            role: 'read',
+            role: content && options.editable ? 'edit' : 'read',
             zoneIds: content ? null : [],
             content,
             files: false,
@@ -79,6 +84,7 @@ export async function withSharedCards(
           b: clients[1]!,
           registry,
           store,
+          root,
           connection,
           grantId: grantId!,
           ids,

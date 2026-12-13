@@ -1,4 +1,4 @@
-param([string]$OutputDirectory, [switch]$Portable)
+param([string]$OutputDirectory, [switch]$Portable, [string]$WebViewSdkPackage)
 
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -13,8 +13,6 @@ if ($nodePlatform -ne 'win32-x64' -or $nodeVersion -notmatch '^v24\.\d+\.\d+$') 
 if ((Get-AuthenticodeSignature -LiteralPath $node).Status -ne 'Valid') {
     throw 'The Node.js binary must have a valid Windows signature for redistribution.'
 }
-$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (!(Test-Path -LiteralPath $compiler)) { throw 'The Windows C# compiler was not found.' }
 $version = (Get-Content -LiteralPath (Join-Path $project 'package.json') -Raw | ConvertFrom-Json).version
 $name = "AtlasDesk-$version-windows-x64"
 if ($Portable) { $name += '-portable' }
@@ -76,9 +74,7 @@ try {
     if (Test-Path -LiteralPath $releaseNotes -PathType Leaf) {
         Copy-Item -LiteralPath $releaseNotes -Destination $app
     }
-    $launcher = Join-Path $app 'AtlasDesk.exe'
-    & $compiler /nologo /target:exe /platform:x64 "/out:$launcher" (Join-Path $PSScriptRoot 'windows/Launcher.cs')
-    if ($LASTEXITCODE -ne 0) { throw 'Windows launcher compilation failed.' }
+    & (Join-Path $PSScriptRoot 'windows/build-launcher.ps1') -AppDirectory $app -ScratchDirectory $stage -WebViewSdkPackage $WebViewSdkPackage
     if ($Portable) {
         New-Item -ItemType File -Path (Join-Path $app 'portable.flag') | Out-Null
     }

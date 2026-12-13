@@ -13,7 +13,7 @@ internal static class Launcher
     private const string Locked = "The board is locked. Close the other AtlasDesk instance before reopening it.";
 
     [STAThread]
-    private static int Main(string[] args)
+    internal static int Main(string[] args)
     {
         try
         {
@@ -205,7 +205,7 @@ internal static class Launcher
         }
     }
 
-    private static string GetStorageRoot(string app)
+    internal static string GetStorageRoot(string app)
     {
         if (File.Exists(Path.Combine(app, "portable.flag")))
             return Path.GetFullPath(Path.Combine(app, "..", "AtlasDesk-Data"));
@@ -218,16 +218,24 @@ internal static class Launcher
 
     private static bool OpenBoard(string data)
     {
+        Uri ticket = IssueDesktopTicket(data);
+        if (ticket == null) return false;
+        OpenBrowser(ticket.AbsoluteUri);
+        return true;
+    }
+
+    internal static Uri IssueDesktopTicket(string data)
+    {
         try
         {
             string descriptor = Path.Combine(data, ".atlasdesk.lock", "desktop.txt");
-            if (!File.Exists(descriptor) || new FileInfo(descriptor).Length > 256) return false;
+            if (!File.Exists(descriptor) || new FileInfo(descriptor).Length > 256) return null;
             string[] lines = File.ReadAllLines(descriptor);
             Uri origin;
             if (lines.Length != 2 || !Uri.TryCreate(lines[0], UriKind.Absolute, out origin) ||
                 origin.Scheme != "http" || origin.Host != "127.0.0.1" || origin.AbsolutePath != "/" ||
                 origin.UserInfo != "" || origin.Query != "" || origin.Fragment != "" ||
-                !Regex.IsMatch(lines[1], "^[A-Za-z0-9_-]{43}$")) return false;
+                !Regex.IsMatch(lines[1], "^[A-Za-z0-9_-]{43}$")) return null;
             var request = (HttpWebRequest)WebRequest.Create(new Uri(origin, "/api/v1/ui-session/issue"));
             request.Proxy = null;
             request.AllowAutoRedirect = false;
@@ -242,16 +250,15 @@ internal static class Launcher
                 var ticket = new char[44];
                 int read = reader.ReadBlock(ticket, 0, ticket.Length);
                 string value = new string(ticket, 0, read);
-                if (response.StatusCode != HttpStatusCode.OK || !Regex.IsMatch(value, "^[A-Za-z0-9_-]{43}$")) return false;
-                OpenBrowser(origin.AbsoluteUri + "#launch=" + value);
-                return true;
+                if (response.StatusCode != HttpStatusCode.OK || !Regex.IsMatch(value, "^[A-Za-z0-9_-]{43}$")) return null;
+                return new Uri(origin.AbsoluteUri + "#launch=" + value);
             }
         }
-        catch (WebException) { return false; }
-        catch (IOException) { return false; }
+        catch (WebException) { return null; }
+        catch (IOException) { return null; }
     }
 
-    private static string Quote(string argument)
+    internal static string Quote(string argument)
     {
         if (argument.IndexOf('"') >= 0)
             throw new ArgumentException("A Windows launch argument cannot contain a quotation mark.");
@@ -265,10 +272,9 @@ internal static class Launcher
         {
             Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
         }
-        catch (Exception error)
+        catch (Exception)
         {
             Console.Error.WriteLine("Could not launch the default browser. Restart AtlasDesk to try again.");
-            Console.Error.WriteLine(error.Message);
         }
     }
 }

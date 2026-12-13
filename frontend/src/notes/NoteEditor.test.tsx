@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { BoardState } from '@atlasdesk/shared';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { NoteActions } from '../api/use-board.js';
+import { beginWrite, installDesktopCloseStatus } from '../desktop-close.js';
 import { MarkdownPreview } from './MarkdownPreview.js';
 import { NoteEditor, type EditorTarget } from './NoteEditor.js';
 
@@ -88,6 +89,52 @@ it('renders Markdown without raw HTML, images or non-HTTP links', () => {
   expect(screen.getByRole('link', { name: '网页' }).getAttribute('href')).toBe(
     'https://example.test/note',
   );
+});
+
+it('reports native close safety without saving or discarding a draft', async () => {
+  const uninstall = installDesktopCloseStatus();
+  const status = () => window.atlasDeskCloseStatus?.();
+  const close = vi.fn();
+  const target: EditorTarget = {
+    kind: 'create',
+    id: node.id,
+    position: { x: 30, y: 20 },
+    revision: 0,
+  };
+  let conflict!: () => void;
+  const actions = boardActions({
+    createMarkdown: () =>
+      new Promise((resolve) => {
+        conflict = () => resolve({ kind: 'conflict', revision: 1 });
+      }),
+  });
+  try {
+    expect(status()).toBe('ready');
+    const view = render(
+      <NoteEditor target={target} board={board} actions={actions} close={close} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '分栏' }));
+    const source = screen.getByLabelText<HTMLTextAreaElement>('Markdown 原文');
+    fireEvent.change(source, { target: { value: '草稿' } });
+    expect(status()).toBe('editing');
+    fireEvent.click(screen.getByRole('button', { name: '保存便签' }));
+    expect(status()).toBe('busy');
+    conflict();
+    await screen.findByRole('alert');
+    expect(status()).toBe('editing');
+    expect(source.value).toBe('草稿');
+    expect(close).not.toHaveBeenCalled();
+    const finishImport = beginWrite();
+    const finishUpload = beginWrite();
+    view.unmount();
+    finishUpload();
+    expect(status()).toBe('busy');
+    finishImport();
+    expect(status()).toBe('ready');
+  } finally {
+    uninstall();
+  }
+  expect(status()).toBeUndefined();
 });
 
 it('updates preview while typing and persists only after explicit Save', async () => {

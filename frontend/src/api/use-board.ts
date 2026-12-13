@@ -59,6 +59,7 @@ import {
 } from '@atlasdesk/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localHeaders } from './local-headers.js';
+import { beginWrite } from '../desktop-close.js';
 import { PreviewImageCache } from './preview-image-cache.js';
 
 export type SaveResult =
@@ -400,6 +401,7 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
   ): Promise<SaveResult> {
     if (writing.current) return { kind: 'failed', message: '已有写入正在保存，请稍后重试。' };
     writing.current = true;
+    const finish = beginWrite();
     try {
       const multipart = body instanceof FormData;
       const headers = localHeaders(token, selectedBoardId);
@@ -489,6 +491,7 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
       return { kind: 'failed', message: '与本机服务通信失败，请核对画布后再试。' };
     } finally {
       writing.current = false;
+      finish();
       refresh.current();
     }
   }

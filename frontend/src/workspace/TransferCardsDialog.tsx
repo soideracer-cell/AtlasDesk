@@ -23,6 +23,7 @@ import {
 } from '@atlasdesk/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { localHeaders } from '../api/local-headers.js';
+import { beginWrite } from '../desktop-close.js';
 
 function cardLabel(node: CanvasNode) {
   if (node.kind === 'markdown') return markdownFileName(node);
@@ -372,6 +373,7 @@ export default function TransferCardsDialog({
     };
     updateRetry();
     setPending(true);
+    const finish = beginWrite();
     setProblem('');
     try {
       const response = await post(path, request);
@@ -397,6 +399,7 @@ export default function TransferCardsDialog({
       );
     } finally {
       setPending(false);
+      finish();
     }
   }
 

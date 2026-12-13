@@ -1,5 +1,7 @@
 # AtlasDesk 技术规范
 
+Windows 独立窗口使用 x64 WinForms 与 WebView2：优先使用系统 Evergreen，缺失时可手动配置独立的 Fixed Version，默认便携包只附带 SDK DLL、Loader 和许可证。窗口独占自己的本机 Node 子进程，用 stdin EOF 请求关闭；重复打开通过同一数据目录的互斥量唤醒已有窗口。接入已运行服务时不取得其关闭权。关窗先在受信回环页面查询编辑或写入状态；Node 等待写入、结束共享流并释放锁。页面无本机宿主对象或 Web 消息桥，顶层只允许当前白板，外链交给默认浏览器。浏览器兼容方式与原有数据目录、票据兑换和 STDIO 配置不变。
+
 本文记录 AtlasDesk 的存储、接口和开发边界。字段以共享 Zod 契约为准，运行行为由对应的集成与浏览器测试覆盖。[v0.4.6 更新说明](RELEASE_v0.4.6.md) · [v0.2.1 技术文档快照](https://github.com/soideracer-cell/AtlasDesk/blob/bdab575/docs/TECH_SPEC.md)
 
 ## 启动与代码入口

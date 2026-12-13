@@ -8,6 +8,7 @@ import {
 } from '@atlasdesk/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { localHeaders } from '../api/local-headers.js';
+import { beginWrite } from '../desktop-close.js';
 import { connectionText, type AgentClient } from './connection-text.js';
 
 const roles = { read: '只读', organize: '整理', edit: '编辑', manage: '完整管理' };
@@ -91,6 +92,7 @@ export function AgentAccessPanel({
   async function mutate(path: string, method: 'POST' | 'PUT' | 'DELETE', data?: object) {
     if (pending) return;
     setPending(true);
+    const finish = beginWrite();
     setProblem('');
     try {
       const headers = localHeaders(token, boardId);
@@ -114,6 +116,7 @@ export function AgentAccessPanel({
       setProblem('无法保存 Agent 授权，请核对当前状态后再试。');
     } finally {
       setPending(false);
+      finish();
     }
   }
 

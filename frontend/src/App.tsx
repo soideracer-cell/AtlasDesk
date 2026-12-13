@@ -10,12 +10,14 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useState,
   type FormEvent,
   type ReactNode,
 } from 'react';
 import { AgentConnection } from './agent/AgentConnection.js';
 import { localHeaders } from './api/local-headers.js';
+import { beginWrite, installDesktopCloseStatus } from './desktop-close.js';
 import { useBoard } from './api/use-board.js';
 import { Canvas } from './canvas/Canvas.js';
 import { usePopupDismissal } from './workspace/use-popup-dismissal.js';
@@ -49,6 +51,7 @@ const startup = (async () => {
 })();
 
 export function App() {
+  useLayoutEffect(installDesktopCloseStatus, []);
   const [token, setToken] = useState<string | null | undefined>(undefined);
   const [expired, setExpired] = useState(false);
   useEffect(() => {
@@ -189,6 +192,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
     const title = name?.trim();
     if (!title || creating) return;
     setCreating(true);
+    const finish = beginWrite();
     setProblem('');
     try {
       const headers = localHeaders(token);
@@ -209,6 +213,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       setAttempt((value) => value + 1);
     } finally {
       setCreating(false);
+      finish();
     }
   }
 
@@ -228,6 +233,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
     const title = draft.title.trim();
     if (!title || title === draft.expectedTitle) return;
     setRenaming(true);
+    const finish = beginWrite();
     setBoardMenu({ ...draft, problem: '' });
     try {
       const headers = localHeaders(token);
@@ -256,6 +262,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       setAttempt((value) => value + 1);
     } finally {
       setRenaming(false);
+      finish();
     }
   }
 
@@ -319,7 +326,11 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
         openTrash,
         openHealth,
       ) => (
-        <div className="workspace-identity" ref={controls}>
+        <div
+          className="workspace-identity"
+          ref={controls}
+          data-desktop-editing={name !== null || !!draft}
+        >
           <h1 className="workspace-brand">
             <span className="workspace-brand-mark" aria-hidden="true" />
             AtlasDesk

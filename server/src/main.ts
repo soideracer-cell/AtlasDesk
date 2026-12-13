@@ -33,6 +33,7 @@ async function main() {
       port: { type: 'string', default: String(DEFAULT_API_PORT) },
       dev: { type: 'boolean', default: false },
       desktop: { type: 'boolean', default: false },
+      'desktop-host': { type: 'boolean', default: false },
       'data-dir': { type: 'string' },
       'tools-root': { type: 'string' },
       'import-root': { type: 'string' },
@@ -43,6 +44,21 @@ async function main() {
       ...backupOptions,
     },
   });
+
+  const hosted = values['desktop-host'];
+  if (hosted && (!values.desktop || values.dev || process.stdin.isTTY))
+    throw new Error('--desktop-host requires --desktop and a private stdin pipe.');
+  const host: { gone: boolean; requestShutdown?: () => void } = { gone: false };
+  if (hosted) {
+    // Install before the first await so closing the host during startup also cleans up.
+    const ownerLost = () => {
+      host.gone = true;
+      host.requestShutdown?.();
+    };
+    process.stdin.once('end', ownerLost);
+    process.stdin.once('error', ownerLost);
+    process.stdin.resume();
+  }
 
   const port = Number(values.port);
   if (!/^\d+$/.test(values.port) || !Number.isInteger(port) || port < 1 || port > 65_535) {
@@ -268,15 +284,18 @@ async function main() {
   }
   let stopping: Promise<void> | undefined;
   const onSignal = () => {
+    if (hosted) process.stdin.pause();
     stopping ??= stop().catch(reportError);
   };
 
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
   if (process.platform === 'win32') process.once('SIGHUP', onSignal);
+  host.requestShutdown = onSignal;
+  if (host.gone) return onSignal();
   console.log(`AtlasDesk listening at ${address}`);
   // Only the interactive startup terminal receives the credentials.
-  console.log(`UI token: ${uiToken}`);
+  if (!hosted) console.log(`UI token: ${uiToken}`);
 }
 
 function reportError(error: unknown) {

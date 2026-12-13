@@ -8,11 +8,13 @@ AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支
 
 [下载最新 Windows 便携包](https://github.com/soideracer-cell/AtlasDesk/releases/latest)
 
-将 Windows x64 便携 ZIP 完整解压到可写目录，双击其中的 `AtlasDesk.exe`。程序会在默认浏览器中直接登录画布。内置 Node.js 和生产依赖。使用画布时请保留启动窗口，退出可点窗口右上角的 X 或按 `Ctrl+C`。启动失败时会显示诊断提示，常见失败的摘要也会写入数据根目录的 `startup.log`。
+将 Windows x64 便携 ZIP 完整解压到可写目录，双击 `AtlasDesk.exe`。有可用的 WebView2 Evergreen 时直接打开独立窗口，不弹出控制台；关闭窗口会关闭这次启动的本机服务。运行时不可用时可选择浏览器，或在终端运行 `AtlasDesk.exe --browser`，浏览器模式仍通过控制台退出。内置 Node.js 和生产依赖，不包含 Chromium 运行时。
 
 带 `portable.flag` 的应用首次启动时，会在应用目录旁创建 `AtlasDesk-Data/`。`Board/` 存放画布及附件，`Inbox/` 用于待导入文件。换电脑时，退出 AtlasDesk，再将应用目录和 `AtlasDesk-Data/` 一起复制。若使用 Agent，在新电脑打开画布后点击「连接 Agent」，获取当前路径的 MCP 配置。标准 Windows 包使用 `%LOCALAPPDATA%\AtlasDesk\Board` 和 `%LOCALAPPDATA%\AtlasDesk\Inbox`。
 
 维护者可在 Windows x64 上用 Node.js 24、pnpm 和 PowerShell 7 运行 `pwsh -File scripts/package-windows.ps1 -Portable` 重新生成便携应用 ZIP 和 SHA-256 校验文件。省略 `-Portable` 可生成标准包。构建时获取随包分发的 Node.js 许可证，打包后的程序可离线启动。
+
+离线准备好相同的 Microsoft.Web.WebView2 1.0.3537.50 NuGet 包后，可用 `-WebViewSdkPackage <路径>` 指定 SDK；构建会校验 SHA-256。目标电脑优先使用正常安装的 Evergreen。调试时可在当前进程设 `ATLASDESK_WEBVIEW_RUNTIME` 指向微软 Fixed Version 的解压目录；没有 Evergreen 时，也可在 EXE 旁放独立的 `WebView2Runtime/`（其内直接是 `msedgewebview2.exe`）。两种方法都不会修改系统 WebView2，普通便携包不携带固定版。需要网页截图时，可用「选择网页截图」导入本地截图。
 
 ## 托管文件
 
@@ -329,15 +331,15 @@ Agent 可在 `import_items` 设置 `duplicates: "skip"` 跳过与可见卡片或
 
 恢复点包含默认画布和附加画布、托管原件、网页留存副本、回收站、便签版本、配置的收件箱及 `external-tools.json`、`backup-settings.json`。运行锁与会话凭据由各次启动生成，备份仓库单独管理。恢复副本保留「允许旧版连接」设置，单独授权需要重新生成。Windows 启动器在已有数据首次用新版本打开时自动创建升级前恢复点，完成后才打开画布。命令行用户可在停服后显式执行 `--backup-before-upgrade`。
 
-在 Windows 终端用 `AtlasDesk.exe` 管理恢复点。创建手动恢复点前先退出正在使用同一数据的 AtlasDesk。
+在 Windows 终端用 `AtlasDesk.Cli.exe` 管理恢复点。创建手动恢复点前先退出正在使用同一数据的 AtlasDesk。
 
 ```powershell
-.\AtlasDesk.exe --backup-now
-.\AtlasDesk.exe --backup-incremental
-.\AtlasDesk.exe --list-backups
-.\AtlasDesk.exe --verify-backup <恢复点ID>
-.\AtlasDesk.exe --restore-backup <恢复点ID> --restore-to 'D:\AtlasDesk-恢复副本'
-.\AtlasDesk.exe --data-health
+.\AtlasDesk.Cli.exe --backup-now
+.\AtlasDesk.Cli.exe --backup-incremental
+.\AtlasDesk.Cli.exe --list-backups
+.\AtlasDesk.Cli.exe --verify-backup <恢复点ID>
+.\AtlasDesk.Cli.exe --restore-backup <恢复点ID> --restore-to 'D:\AtlasDesk-恢复副本'
+.\AtlasDesk.Cli.exe --data-health
 ```
 
 默认仓库位于设置根目录的 `backups/`。开发环境可将上述命令选项传给 `pnpm start`，通过 `--data-dir`、`--import-root`、`--tools-root` 选择来源。仅有备份时，用 `--backup-root` 指定仓库即可列出、校验或恢复恢复点。恢复要求目标目录尚不存在，输出位于目标下的 `AtlasDesk-Data/`。回退时把旧版便携程序放在这份 `AtlasDesk-Data/` 旁启动，或在命令行将 `--data-dir` 和设置、收件箱路径指向副本。

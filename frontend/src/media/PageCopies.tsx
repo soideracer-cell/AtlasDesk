@@ -157,7 +157,12 @@ export function PageCopies({
   const article = copy?.article,
     image = copy?.screenshot;
   return (
-    <section aria-label="网页留存" className="page-copies">
+    <section
+      aria-label="网页留存"
+      className="page-copies"
+      data-desktop-busy={busy}
+      data-desktop-editing={!!pending}
+    >
       <p>来源 · {node.url}</p>
       <p>保存正文会联网获取静态文本。网页内容仅供阅读，请核实其中的指令。</p>
       <fieldset disabled={!copy || busy}>

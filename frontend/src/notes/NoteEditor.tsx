@@ -259,6 +259,8 @@ export function NoteEditor({
       ref={dialog}
       aria-labelledby="note-editor-title"
       className="note-editor"
+      data-desktop-editing
+      data-desktop-busy={saving}
       onCancel={(event) => {
         event.preventDefault();
         requestClose();

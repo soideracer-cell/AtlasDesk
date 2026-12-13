@@ -147,6 +147,7 @@ export function RegionControls({
       {editing && (
         <form
           className="region-edit"
+          data-desktop-editing
           onSubmit={(event) => {
             event.preventDefault();
             const next = { ...settings };

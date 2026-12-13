@@ -88,6 +88,7 @@ import { MapControls } from './MapControls.js';
 import { CardResults, Sidebar, ViewBar, type Navigation } from './CardBrowser.js';
 import { allCards, nodeLabel, nodeLabels, useCardBrowser, type Filter } from './card-browser.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
+import { beginWrite } from '../desktop-close.js';
 import { groupFrames, ZoneGroupFrames } from './ZoneGroups.js';
 import {
   RegionControls,
@@ -507,12 +508,14 @@ export function Canvas({
     async (job: () => Promise<ReactNode>) => {
       if (waiting || editor || gesture.current || mediaRunning.current) return;
       mediaRunning.current = true;
+      const finish = beginWrite();
       setMediaBusy(true);
       setMediaMessage('');
       try {
         setMediaMessage(await job());
       } finally {
         mediaRunning.current = false;
+        finish();
         setMediaBusy(false);
       }
     },
@@ -1619,7 +1622,23 @@ export function Canvas({
       />
     ) : null;
   const surface = (
-    <div className="canvas-frame" data-view={browser.view}>
+    <div
+      className="canvas-frame"
+      data-view={browser.view}
+      data-desktop-editing={
+        !!(
+          drag ||
+          waiting ||
+          pendingDrop ||
+          pendingLinks ||
+          zoneDraft ||
+          linkTitleTarget ||
+          fileNameTarget ||
+          tagsOpen ||
+          layoutPreviewOpen
+        )
+      }
+    >
       {!inCanvas && results}
       <div
         className="canvas-viewport"

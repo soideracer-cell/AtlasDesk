@@ -398,6 +398,13 @@ export function boardRoutes(
       add: (connection: string, id: string, nodeIds: string[]) => () => void;
     };
     const windows = new Map<string, WindowStream>();
+    const shareStreams = new Set<PassThrough>();
+    // End long-lived feeds before Fastify waits for HTTP connections to close.
+    // Normal mutations and rollback still finish through the existing queue.
+    app.addHook('preClose', (done) => {
+      for (const stream of shareStreams) stream.end();
+      done();
+    });
     app.post(SHARE_SELECTION_PATH + '/:id', { onRequest: requireToken }, async (request, reply) => {
       const params = ShareWindow.safeParse(request.params);
       if (!params.success || windows.has(params.data.id))
@@ -407,6 +414,8 @@ export function boardRoutes(
       if (reply.raw.destroyed) return reply;
       if (windows.has(owner)) throw new BoardError('ID_EXISTS', 'Window already exists');
       const stream = new PassThrough();
+      shareStreams.add(stream);
+      reply.raw.once('close', () => shareStreams.delete(stream));
       const active = new Map<string, { connection: string; nodeIds: string[] }>();
       let revision = store.read().revision;
       windows.set(owner, {
@@ -486,6 +495,8 @@ export function boardRoutes(
       }
       // Older browser clients own one share per response.
       const stream = new PassThrough();
+      shareStreams.add(stream);
+      reply.raw.once('close', () => shareStreams.delete(stream));
       const ids = registry.share(
         connection,
         id,

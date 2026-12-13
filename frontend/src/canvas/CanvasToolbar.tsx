@@ -140,7 +140,11 @@ export function CanvasToolbar({
           </div>
         )}
         {menu === 'link' && (
-          <form className="workspace-popup workspace-form" onSubmit={submitLink}>
+          <form
+            className="workspace-popup workspace-form"
+            onSubmit={submitLink}
+            data-desktop-editing
+          >
             <label>
               网址
               <input

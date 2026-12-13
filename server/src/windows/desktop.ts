@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const launcher = fileURLToPath(new URL('../../../AtlasDesk.exe', import.meta.url));
+const cli = fileURLToPath(new URL('../../../AtlasDesk.Cli.exe', import.meta.url));
+const launcher = existsSync(cli)
+  ? cli
+  : fileURLToPath(new URL('../../../AtlasDesk.exe', import.meta.url));
 const bundled = process.platform === 'win32' && existsSync(launcher);
 const windows = process.env.SystemRoot ?? 'C:\\Windows';
 const powershell = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');

@@ -7,6 +7,7 @@ import {
 } from '@atlasdesk/shared';
 import { useEffect, useRef, useState } from 'react';
 import { localHeaders } from '../api/local-headers.js';
+import { beginWrite } from '../desktop-close.js';
 
 export default function TransferUndoDialog({
   boardId,
@@ -59,6 +60,7 @@ export default function TransferUndoDialog({
   async function undo() {
     if (!operation || pending) return;
     setPending(true);
+    const finish = beginWrite();
     setProblem('');
     try {
       const headers = localHeaders(token, boardId);
@@ -80,6 +82,7 @@ export default function TransferUndoDialog({
       setProblem('暂未确认撤销结果，可以关闭窗口重新核对，或重试同一操作。');
     } finally {
       setPending(false);
+      finish();
     }
   }
 

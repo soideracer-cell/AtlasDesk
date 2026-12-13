@@ -229,6 +229,7 @@ export function ShareSelection({
         </button>
       )}
       <dialog
+        data-desktop-busy={busy}
         className="selection-dialog share-dialog"
         ref={dialog}
         aria-label="共享选区"

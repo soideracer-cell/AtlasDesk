@@ -1,23 +1,29 @@
 AtlasDesk for Windows x64
 
 Extract the entire ZIP to a local directory and run AtlasDesk.exe.
-Keep its console open while using AtlasDesk or its MCP tools.
-The launcher opens and signs in to your board in the default browser.
-Close the console window or press Ctrl+C to stop AtlasDesk. If startup fails,
-the launcher shows a dialog and writes a summary to startup.log where possible.
+When Microsoft Edge WebView2 Evergreen is installed, AtlasDesk opens a
+separate desktop window with no extra console. Closing the window stops
+the board server started by that window. If WebView2 is missing, use the
+offered browser fallback or run AtlasDesk.exe --browser from a terminal.
+The fallback starts the old console/browser workflow; use Ctrl+C to stop it.
 
-The Node.js runtime and production dependencies are included.
+The Node.js runtime, production dependencies and small WebView2 SDK loader
+are included. The full WebView2 Runtime is not bundled. For isolated testing,
+ATLASDESK_WEBVIEW_RUNTIME may point to an unpacked Microsoft Fixed Version.
+When Evergreen is missing, the app also recognizes a manually provisioned
+WebView2Runtime folder next to the EXE. The folder must directly contain
+msedgewebview2.exe.
 Read the versioned RELEASE_v*.md file for changes and data upgrade steps.
 
 AtlasDesk creates a verified recovery point before opening existing data with
 a new version. Run these commands from a terminal:
 
-  AtlasDesk.exe --list-backups
-  AtlasDesk.exe --backup-now
-  AtlasDesk.exe --backup-incremental
-  AtlasDesk.exe --data-health
-  AtlasDesk.exe --verify-backup BACKUP_ID
-  AtlasDesk.exe --restore-backup BACKUP_ID --restore-to "D:\AtlasDesk-Recovered"
+  AtlasDesk.Cli.exe --list-backups
+  AtlasDesk.Cli.exe --backup-now
+  AtlasDesk.Cli.exe --backup-incremental
+  AtlasDesk.Cli.exe --data-health
+  AtlasDesk.Cli.exe --verify-backup BACKUP_ID
+  AtlasDesk.Cli.exe --restore-backup BACKUP_ID --restore-to "D:\AtlasDesk-Recovered"
 
 Close the active board before creating a manual recovery point. Restore writes
 AtlasDesk-Data inside the new destination. To roll back, place the old portable

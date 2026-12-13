@@ -13,5 +13,8 @@ if (!('AtlasDeskArchiveCheck' -as [type])) {
 $archivePath = (Resolve-Path -LiteralPath $Archive).Path
 $stage = if ($StageDirectory) { (Resolve-Path -LiteralPath $StageDirectory).Path } else { $null }
 $roots = @($BuildRoots) + @($env:USERPROFILE, $env:TEMP)
-$count = [AtlasDeskArchiveCheck]::Check($archivePath, $Portable.IsPresent, $stage, $roots)
-[pscustomobject]@{ Files = $count; SHA256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant() }
+$guard = [IO.File]::Open($archivePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+try {
+    $count = [AtlasDeskArchiveCheck]::Check($archivePath, $Portable.IsPresent, $stage, $roots)
+    [pscustomobject]@{ Files = $count; SHA256 = (Get-FileHash -InputStream $guard -Algorithm SHA256).Hash.ToLowerInvariant() }
+} finally { $guard.Dispose() }

@@ -44,7 +44,7 @@ try {
     Reject @{'node_modules/.modules.yaml' = [byte[]]@(5)} '' 'Disallowed ZIP member'
     Reject @{'node_modules/example/node_modules/.bin/katex' = [byte[]]@(5)} '' 'Disallowed ZIP member'
     Reject @{'node_modules/example/no-extension' = [Text.Encoding]::UTF8.GetBytes('load Q:/fictional-build/store/index')} '' 'Possible private content'
-    Reject @{'node_modules/example/binary.dat' = [Text.Encoding]::Unicode.GetBytes('Z:\Users\fictional-person\work')} '' 'Possible private content'
+    Reject @{'node_modules/example/binary.dat' = [Text.Encoding]::Unicode.GetBytes('Z:\Users\fictional person\work')} '' 'Possible private content'
     Reject @{'node_modules/example/opaque' = [Text.Encoding]::UTF8.GetBytes("Z:\\Users\\fictional-person\\work")} '' 'Possible private content'
     Reject @{'server/dist/AtlasDesk-Data/Board/board.json' = [byte[]]@(5)} '' 'Disallowed ZIP member'
     Reject @{'server/dist/agent-attachments/copy.csv' = [byte[]]@(5)} '' 'Disallowed ZIP member'

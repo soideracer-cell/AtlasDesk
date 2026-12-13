@@ -25,7 +25,7 @@ public static class AtlasDeskArchiveCheck
     static readonly Regex Notes = new Regex(@"^RELEASE_v[0-9A-Za-z.+-]+\.md$");
     static readonly string[] Trees = { "node_modules/", "frontend/dist/", "server/dist/" };
     static readonly Regex UserPath = new Regex(
-        @"[a-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+[^\\/\s""'<>:\x00]+[\\/]|/(?:home|Users)/[^/\s""'<>\x00]+/|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{24}",
+        @"[a-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+[^\\/""'<>:\r\n\x00]{1,128}[\\/]|/(?:home|Users)/[^/\s""'<>\x00]+/|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{24}",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i => {
         uint c = (uint)i;

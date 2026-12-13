@@ -1787,6 +1787,7 @@ a.web-card-title:hover {
 }
 
 .region-description {
+  order: 1;
   max-height: 6em;
   overflow: auto;
 }
@@ -2361,4 +2362,80 @@ a.web-card-title:hover {
 }
 .zone-group-form fieldset {
   min-width: 0;
+}
+
+.region-icon,
+.emoji-options button,
+.emoji-input output {
+  font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+  font-weight: 400;
+}
+.region-icon {
+  margin-right: 0.35em;
+}
+.zone-selection {
+  max-height: calc(100% - 2rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.zone-selection:has(.region-edit) {
+  width: min(36rem, calc(100% - 2rem));
+}
+.region-edit {
+  order: 1;
+  min-width: 0;
+  white-space: normal;
+}
+.region-edit :is(input, textarea) {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--surface-raised);
+  color: inherit;
+  padding: 0.4rem 0.55rem;
+}
+.region-edit label {
+  align-items: center;
+}
+.emoji-picker {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.emoji-input,
+.emoji-categories {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+.emoji-input label {
+  flex: 1;
+  min-width: 10rem;
+}
+.emoji-input output {
+  font-size: 1.4rem;
+  max-width: 7rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+.emoji-options {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.15rem;
+  background: var(--surface-raised);
+  border-radius: 0.5rem;
+  padding: 0.3rem;
+}
+.emoji-options button {
+  justify-self: stretch;
+  min-width: 0;
+  padding: 0.28rem 0;
+  font-size: 1.25rem;
+}
+.desktop .zone-selection .emoji-picker button[aria-pressed='true'] {
+  background: var(--accent);
+  color: #10232c;
 }

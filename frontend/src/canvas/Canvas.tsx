@@ -89,7 +89,13 @@ import { CardResults, Sidebar, ViewBar, type Navigation } from './CardBrowser.js
 import { allCards, nodeLabel, nodeLabels, useCardBrowser, type Filter } from './card-browser.js';
 import { CanvasToolbar } from './CanvasToolbar.js';
 import { groupFrames, ZoneGroupFrames } from './ZoneGroups.js';
-import { RegionControls, RegionDetails, RegionTitle, regionSummaries } from './RegionControls.js';
+import {
+  RegionControls,
+  RegionDetails,
+  RegionIcon,
+  RegionTitle,
+  regionSummaries,
+} from './RegionControls.js';
 import { notePosition } from '../notes/note-placement.js';
 import { SelectionToolbar, type SelectionCommand } from './SelectionToolbar.js';
 import { drawZone, resizeZone, zoneHandles, type ZoneEdge } from './zone-geometry.js';
@@ -1968,7 +1974,12 @@ export function Canvas({
             }
           }}
         >
-          {focusedRegion && <strong>{focusedRegion.title}</strong>}
+          {focusedRegion && (
+            <strong>
+              <RegionIcon settings={focusedRegion.settings} />
+              {focusedRegion.title}
+            </strong>
+          )}
           {focusedRegion && (
             <label>
               <input
@@ -2002,7 +2013,10 @@ export function Canvas({
       )}
       {selectedGroup && !drawingZone && !zoneDraft && !layoutPreviewOpen && (
         <div className="zone-selection" role="group" aria-label={`编组设置 ${selectedGroup.title}`}>
-          <strong>{selectedGroup.title}</strong>
+          <strong>
+            <RegionIcon settings={selectedGroup.settings} />
+            {selectedGroup.title}
+          </strong>
           <span>{selectedGroup.zoneIds.length} 个分区</span>
           {selectedGroupSummary && <RegionDetails summary={selectedGroupSummary} />}
           <RegionControls
@@ -2026,7 +2040,10 @@ export function Canvas({
       )}
       {selectedZone && !drawingZone && !zoneDraft && !layoutPreviewOpen && (
         <div className="zone-selection" role="group" aria-label={`分区设置 ${selectedZone.title}`}>
-          <strong>{selectedZone.title}</strong>
+          <strong>
+            <RegionIcon settings={selectedZone.settings} />
+            {selectedZone.title}
+          </strong>
           {selectedSummary && (
             <RegionDetails
               summary={selectedSummary}

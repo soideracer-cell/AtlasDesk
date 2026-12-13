@@ -1,4 +1,5 @@
 import type { BoardState, CanvasNode, RegionSettings, Zone, ZoneGroup } from '@atlasdesk/shared';
+import EmojiPicker from './EmojiPicker.js';
 import { useState } from 'react';
 
 type RegionSummary = {
@@ -65,6 +66,14 @@ export function RegionDetails({
   );
 }
 
+export function RegionIcon({ settings }: { settings?: RegionSettings }) {
+  return settings?.icon ? (
+    <span className="region-icon" aria-hidden="true">
+      {settings.icon}
+    </span>
+  ) : null;
+}
+
 export function RegionTitle({
   region,
   summary,
@@ -77,7 +86,7 @@ export function RegionTitle({
   return (
     <>
       <span className="region-title">
-        {region.settings?.icon && <span aria-hidden="true">{region.settings.icon} </span>}
+        <RegionIcon settings={region.settings} />
         {region.title}
         {locked && <span aria-label="已锁定"> 🔒</span>}
       </span>
@@ -132,7 +141,9 @@ export function RegionControls({
       >
         编辑图标和说明
       </button>
-      {settings.description && <p className="region-description">{settings.description}</p>}
+      {!editing && settings.description && (
+        <p className="region-description">{settings.description}</p>
+      )}
       {editing && (
         <form
           className="region-edit"
@@ -146,14 +157,7 @@ export function RegionControls({
             save(next, () => setEditing(false));
           }}
         >
-          <label>
-            图标{' '}
-            <input
-              value={icon}
-              maxLength={16}
-              onChange={(event) => setIcon(event.currentTarget.value)}
-            />
-          </label>
+          <EmojiPicker value={icon} change={setIcon} />
           <label>
             说明{' '}
             <textarea
@@ -162,7 +166,7 @@ export function RegionControls({
               onChange={(event) => setDescription(event.currentTarget.value)}
             />
           </label>
-          <button type="submit" disabled={busy}>
+          <button className="note-primary" type="submit" disabled={busy}>
             保存图标和说明
           </button>
         </form>

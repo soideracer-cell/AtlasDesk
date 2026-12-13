@@ -22,9 +22,18 @@ export async function seedRegions(root: string) {
       zoneId: owner?.id ?? null,
     };
   }
-  const research = zone('研究区', 90);
+  const research = {
+    ...zone('研究区', 90),
+    color: '#3590af',
+    settings: { icon: '旧', description: '保留说明' },
+  };
   const library = zone('资料区', 430);
-  const group = { id: randomUUID(), title: '项目资料', zoneIds: [research.id, library.id] };
+  const group = {
+    id: randomUUID(),
+    title: '项目资料',
+    settings: { description: '组说明' },
+    zoneIds: [research.id, library.id],
+  };
   const reading = card('研究卡片', research);
   const reference = card('参考卡片', library);
   const loose = card('未分区卡片', null);

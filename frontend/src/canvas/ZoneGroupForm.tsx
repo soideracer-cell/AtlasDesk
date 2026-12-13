@@ -1,3 +1,4 @@
+import { RegionIcon } from './RegionControls.js';
 import type { BoardState, ZoneGroup } from '@atlasdesk/shared';
 import { useState } from 'react';
 
@@ -43,7 +44,10 @@ export default function ZoneGroupForm(props: Props) {
             {groups.map((group) => (
               <li key={group.id}>
                 <div>
-                  <strong>{group.title}</strong>
+                  <strong>
+                    <RegionIcon settings={group.settings} />
+                    {group.title}
+                  </strong>
                   <p>{group.zoneIds.length} 个分区</p>
                 </div>
                 <button type="button" disabled={busy} onClick={() => locate(group.id)}>
@@ -126,7 +130,7 @@ function GroupEditor({
       <fieldset className="board-layout-locks" disabled={disabled}>
         <legend>{group ? '分区成员 · 已选 ' + selected.length : '选择至少两个未编组的分区'}</legend>
         <div>
-          {available.map(({ id, title }) => (
+          {available.map(({ id, title, settings }) => (
             <label key={id}>
               <input
                 type="checkbox"
@@ -140,6 +144,7 @@ function GroupEditor({
                 }}
               />
               <span>
+                <RegionIcon settings={settings} />
                 {title}
                 {locked.has(id) ? ' · 已锁定' : ''}
               </span>

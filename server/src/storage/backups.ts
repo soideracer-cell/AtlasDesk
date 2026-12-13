@@ -16,6 +16,7 @@ import {
   storedInventory,
   type BackupSource,
 } from './backup-files.js';
+import { recoveryIndex } from './backup-index.js';
 import { BackupObjects, fileEntries } from './backup-objects.js';
 import { inspectStoredBoard } from './board-store.js';
 import { BoardRecovery } from './board-recovery.js';
@@ -287,17 +288,20 @@ export class BackupRepository {
         if (Buffer.byteLength(text) > maxManifestBytes)
           throw new Error('Backup manifest exceeds its limit');
         await atomicWrite(join(staging, manifestName), text, this.disk);
+        const index = recoveryIndex(entries, useObjects);
         if (useObjects) {
-          await objects.verify(entries, boardId);
+          await objects.verify(entries, boardId, undefined, index.addBoard);
           await this.disk.syncDirectory(await checkedDirectory(root, 'objects'));
         } else {
-          await this.checkEntries(staging, manifest);
+          for (const { prefix, board } of await this.checkEntries(staging, manifest))
+            index.addBoard(prefix, board);
           for (const entry of [...entries].reverse()) {
             if (entry.kind === 'directory')
               await this.disk.syncDirectory(localBackupPath(data, entry.path));
           }
           await this.disk.syncDirectory(data);
         }
+        await atomicWrite(join(staging, 'RECOVERY.txt'), index.text(), this.disk);
         await this.disk.rename(staging, join(root, id));
         await this.disk.syncDirectory(root);
         await this.prune(root, manifest);

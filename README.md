@@ -344,6 +344,10 @@ Agent 可在 `import_items` 设置 `duplicates: "skip"` 跳过与可见卡片或
 
 默认仓库位于设置根目录的 `backups/`。开发环境可将上述命令选项传给 `pnpm start`，通过 `--data-dir`、`--import-root`、`--tools-root` 选择来源。仅有备份时，用 `--backup-root` 指定仓库即可列出、校验或恢复恢复点。恢复要求目标目录尚不存在，输出位于目标下的 `AtlasDesk-Data/`。回退时把旧版便携程序放在这份 `AtlasDesk-Data/` 旁启动，或在命令行将 `--data-dir` 和设置、收件箱路径指向副本。
 
+新恢复点根目录的 `RECOVERY.txt` 是私密的 UTF-8 取回索引，列出卡片 ID、分区、标签和文件位置及 SHA-256。没有 AtlasDesk 时，完整点从 `data/` 复制所需文件；增量点需保留同一仓库的 `objects/`，将对应哈希的对象复制后以原文件名另存。旧恢复点没有索引时，仍可对照 `manifest.json` 和画布的 `board.json`。索引仅用于查找，不参与恢复或校验，也不能重建备份时已缺失的原件。
+
+完整恢复点含私密数据和本机设置，不能当作分享包。运行凭据、Agent 临时附件副本和选区导出不进入恢复点。分享请用「导出选区」，发出前核对原文、附件及网址是否适合分享。
+
 定期备份通过设置根目录的 `backup-settings.json` 启用。设置示例如下。
 
 ```json

@@ -1,15 +1,23 @@
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
+import { referenceHref } from '@atlasdesk/shared';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { fixturePng } from '../../tests/fixtures/raster-fixture.js';
 import { temporaryBoard } from '../../tests/fixtures/temporary-board.js';
+import { agentContext } from '../src/mcp/access-context.js';
 import { AgentRegistry } from '../src/mcp/agent-registry.js';
+import { AttachmentCopies } from '../src/mcp/attachment-copies.js';
 import { diskOperations } from '../src/storage/atomic-write.js';
 import { BackupRepository, BackupSettings, offlineCapture } from '../src/storage/backups.js';
 import { BoardLibrary } from '../src/storage/board-library.js';
 import { BoardStore } from '../src/storage/board-store.js';
+import { referenceIndex } from '../src/storage/references.js';
 
 let folder: Awaited<ReturnType<typeof temporaryBoard>>;
 let source: { board: string; inbox: string; settings: string };
@@ -190,19 +198,19 @@ it('restores two boards, membership, exact file bytes, settings, Inbox, trash an
   }
 });
 
-it.each(['ENOSPC', 'EIO'])(
-  'keeps source and the previous verified point when publication fails with %s',
-  async (code) => {
+it.each([
+  ['ENOSPC', 'manifest.json'],
+  ['ENOSPC', 'RECOVERY.txt'],
+  ['EIO', 'point'],
+])(
+  'keeps source and the previous verified point when publication fails with %s at %s',
+  async (code, stage) => {
     const previous = await capture();
     const before = await readFile(join(source.board, 'board.json'));
     const faulty = new BackupRepository(repo.root, BackupSettings.parse({ keep: 1 }), {
       ...diskOperations,
       rename: (from, to) =>
-        (
-          code === 'ENOSPC'
-            ? basename(to) === 'manifest.json'
-            : basename(from).startsWith('.capture-')
-        )
+        (code === 'ENOSPC' ? basename(to) === stage : basename(from).startsWith('.capture-'))
           ? Promise.reject(Object.assign(new Error('Injected filesystem failure'), { code }))
           : diskOperations.rename(from, to),
     });
@@ -309,4 +317,221 @@ it('finds a damaged shared object and leaves the restore destination untouched',
   expect(await readdir(folder.root)).not.toContain('bad');
   await writeFile(join(repo.root, 'objects', `${id}.bin`), 'too short or long');
   expect((await incremental.status()).missing).toContain(`objects/${id}.bin`);
+});
+
+it.each([false, true])(
+  'recovers tagged references and original bytes without leaking temporary copies (incremental=%s)',
+  async (incremental) => {
+    const store = await BoardStore.open(source.board);
+    const copies = await AttachmentCopies.open(source.board, [
+      source.settings,
+      source.inbox,
+      repo.root,
+    ]);
+    const id = randomUUID(),
+      note = randomUUID(),
+      privateNote = randomUUID();
+    const zone = { id: randomUUID(), title: '资料', x: 0, y: 0, width: 1200, height: 700 };
+    const markdown = '[资料](' + referenceHref(boardId, id) + ')\r\n';
+    const original = Buffer.from('id,value\r\n7,13\r\n');
+    const digest = createHash('sha256').update(original).digest('hex');
+    const isolated = new BackupRepository(repo.root, BackupSettings.parse({ incremental }));
+    try {
+      await store.arrange({ expectedRevision: 0, moves: [], zoneOps: [{ op: 'upsert', zone }] });
+      await store.importManagedFile(
+        { id, name: '资料.csv', expectedRevision: 1, x: 100, y: 100, zoneId: zone.id },
+        Readable.from([original]),
+      );
+      await store.createManagedMarkdown({
+        id: note,
+        name: '链接.md',
+        markdown,
+        x: 550,
+        y: 100,
+        zoneId: zone.id,
+        expectedRevision: 2,
+      });
+      await store.createManagedMarkdown({
+        id: privateNote,
+        name: '未选.md',
+        markdown: '私密内容',
+        x: 1500,
+        y: 100,
+        expectedRevision: 3,
+      });
+      await store.updateTags({
+        action: 'add',
+        expectedRevision: 4,
+        nodeIds: [note, id],
+        names: ['研究'],
+        color: '#228877',
+      });
+      const before = store.read();
+      const registry = await AgentRegistry.open(source.board, boardId);
+      const { grant, token } = await registry.issue({
+        label: '仅授权附件',
+        role: 'read',
+        zoneIds: [zone.id],
+        unassigned: false,
+        content: false,
+        files: false,
+        attachments: true,
+        targets: [],
+        minutes: null,
+      });
+      const session = registry.openConnection('scoped', grant);
+      const result = await agentContext.run(session.access, () =>
+        copies.prepare(store, { expectedRevision: before.revision, nodeIds: [id] }),
+      );
+      const item = result.items[0];
+      if (!item || !('path' in item) || !item.path) throw new Error('Missing attachment copy');
+      expect(await hash(item.path)).toBe(digest);
+      const temporary = 'agent-only-' + randomUUID();
+      await writeFile(item.path, temporary);
+      const exported = await store.exportCardSelection({
+        expectedRevision: before.revision,
+        nodeIds: [id],
+      });
+      const location = join(source.board, exported.directory);
+      expect(await readdir(location)).toEqual(['资料.csv']);
+      expect(await readFile(join(location, '资料.csv'))).toEqual(original);
+      const point = await BoardStore.withStableBoards([store], () =>
+        isolated.create(source, boardId, 'test', 'manual'),
+      );
+      const root = join(repo.root, point.id);
+      const manifest = await readFile(join(root, 'manifest.json'), 'utf8');
+      expect(manifest).not.toContain('agent-access.json');
+      expect(manifest).not.toContain('atlasdesk-agent-');
+      expect(manifest).not.toContain(createHash('sha256').update(temporary).digest('hex'));
+      expect(await readFile(item.path, 'utf8')).toBe(temporary);
+      const index = await readFile(join(root, 'RECOVERY.txt'), 'utf8');
+      for (const field of [
+        boardId,
+        zone.id,
+        zone.title,
+        note,
+        '研究',
+        'Board/files/' + id + '/资料.csv',
+        digest,
+        'manifest.json',
+      ])
+        expect(index).toContain(field);
+      expect(index).not.toContain(token);
+      expect(index).not.toContain(temporary);
+      expect(index).not.toContain('私密内容');
+      if (incremental) expect(index).toContain('../objects/' + digest + '.bin');
+      const originalPath = incremental
+        ? join(repo.root, 'objects', digest + '.bin')
+        : join(root, 'data', 'Board', 'files', id, '资料.csv');
+      expect(await readFile(originalPath)).toEqual(original);
+      expect(await isolated.verify(point.id)).toMatchObject({ id: point.id });
+      const { data } = await isolated.restore(point.id, join(folder.root, '空目录恢复'), source);
+      const restored = await BoardStore.open(join(data, 'Board'));
+      try {
+        expect(restored.read().boardId).toBe(boardId);
+        expect(restored.read().zones).toEqual(before.zones);
+        expect(restored.read().labeling).toEqual(before.labeling);
+        expect(restored.read().nodes.map((n) => [n.id, n.zoneId])).toEqual(
+          before.nodes.map((n) => [n.id, n.zoneId]),
+        );
+        expect((await restored.readMarkdown(note)).markdown).toBe(markdown);
+        expect((await referenceIndex(restored, new AbortController().signal)).links).toEqual([
+          { source: note, boardId, id, description: '资料' },
+        ]);
+        expect(await hash(await restored.managedPath(id))).toBe(digest);
+        expect((await restored.readMarkdown(privateNote)).markdown).toBe('私密内容');
+      } finally {
+        await restored.close();
+      }
+    } finally {
+      await copies.close();
+      await store.close();
+    }
+  },
+);
+
+it('rejects a truncated manifest, cleans interrupted staging and recovers only a verifiably stale local lock', async () => {
+  const point = await capture();
+  const lock = join(repo.root, '.atlasdesk.lock');
+  await mkdir(lock);
+  const owner = join(lock, 'owner.json');
+  await writeFile(owner, '{');
+  await expect(repo.list()).rejects.toThrow(/locked/);
+  const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
+  await once(child, 'close');
+  await writeFile(owner, JSON.stringify({ host: hostname(), id: randomUUID(), pid: child.pid }));
+  const interrupted = join(repo.root, '.capture-aB3456');
+  await mkdir(interrupted);
+  await writeFile(join(interrupted, 'partial'), 'uncommitted');
+  const second = await capture();
+  expect(await readdir(repo.root)).not.toContain('.capture-aB3456');
+  await writeFile(join(repo.root, second.id, 'manifest.json'), '{"entries":[');
+  expect((await repo.status()).invalid).toContain(second.id);
+  await expect(repo.verify(second.id)).rejects.toThrow();
+  await expect(repo.restore(second.id, join(folder.root, 'bad'))).rejects.toThrow();
+  expect(await readdir(folder.root)).not.toContain('bad');
+  expect(await repo.verify(point.id)).toMatchObject({ id: point.id });
+});
+
+it.runIf(process.platform === 'win32')(
+  'fails safely when Windows exclusively locks a source file',
+  async () => {
+    const path = join(source.inbox, 'lock.txt');
+    await writeFile(path, 'unchanged');
+    const point = await capture();
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "$ErrorActionPreference='Stop'; $f=[IO.File]::Open($env:ATLASDESK_LOCK_TEST_FILE,'Open','Read','None'); try { [Console]::WriteLine('ready'); [void][Console]::ReadLine() } finally { $f.Dispose() }",
+      ],
+      { env: { ...process.env, ATLASDESK_LOCK_TEST_FILE: path }, windowsHide: true },
+    );
+    const closed = once(child, 'close');
+    const reader = createInterface({ input: child.stdout });
+    try {
+      expect(await Promise.race([once(reader, 'line'), closed.then(() => [])])).toEqual(['ready']);
+      await expect(capture()).rejects.toMatchObject({
+        code: expect.stringMatching(/EBUSY|EACCES|EPERM/),
+      });
+    } finally {
+      child.stdin.end();
+      await closed;
+      reader.close();
+    }
+    expect(await readFile(path, 'utf8')).toBe('unchanged');
+    expect(await repo.list()).toEqual([point]);
+    expect(await repo.verify(point.id)).toMatchObject({ id: point.id });
+  },
+  20000,
+);
+
+it('flags a missing managed original, preserves old points without the index and never trusts it for restore', async () => {
+  const store = await BoardStore.open(source.board);
+  const id = randomUUID();
+  try {
+    await store.createManagedMarkdown({
+      id,
+      markdown: 'old note',
+      name: 'old.md',
+      x: 100,
+      y: 100,
+      expectedRevision: 0,
+    });
+  } finally {
+    await store.close();
+  }
+  const first = await capture();
+  const sidecar = join(repo.root, first.id, 'RECOVERY.txt');
+  await writeFile(sidecar, 'invalid guidance');
+  expect(await repo.verify(first.id)).toMatchObject({ id: first.id });
+  await unlink(sidecar);
+  await unlink(join(source.board, 'files', id, 'old.md'));
+  const second = await capture();
+  const index = await readFile(join(repo.root, second.id, 'RECOVERY.txt'), 'utf8');
+  expect(index).toContain('原件缺失');
+  const { data } = await repo.restore(first.id, join(folder.root, '旧恢复点'), source);
+  expect(await readFile(join(data, 'Board', 'files', id, 'old.md'), 'utf8')).toBe('old note');
 });

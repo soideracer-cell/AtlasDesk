@@ -1,6 +1,6 @@
 import { lstat, mkdir, readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Id } from '@atlasdesk/shared';
+import { Id, type BoardState } from '@atlasdesk/shared';
 import { writeImmutableFile, type DiskOperations } from './atomic-write.js';
 import {
   backupFileInfo,
@@ -85,7 +85,12 @@ export class BackupObjects {
     return { fingerprint, written: true };
   }
 
-  async verify(entries: readonly BackupEntry[], boardId: string, destination?: string) {
+  async verify(
+    entries: readonly BackupEntry[],
+    boardId: string,
+    destination?: string,
+    onBoard?: (prefix: string, board: BoardState) => void,
+  ) {
     const ordered = parentsFirst(entries);
     const directory = await this.directory();
     const versions = new Map<string, { absolute: string; bytes: number }>();
@@ -125,6 +130,7 @@ export class BackupObjects {
       const board = await readBoardManifest(versions.get(manifest.sha256)!.absolute);
       if (board.boardId !== (prefix === 'Board' ? boardId : prefix.split('/').at(-1)))
         throw new Error('Backup board identifier mismatch');
+      onBoard?.(prefix, board);
       for (const { paths, optional } of board.nodes.flatMap(nodeReferences)) {
         if (!optional && !paths.some((path) => byPath.get(`${prefix}/${path}`)?.kind === 'file'))
           throw new Error(`Backup is missing a board reference: ${prefix}/${paths[0]}`);

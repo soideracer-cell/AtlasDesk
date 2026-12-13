@@ -40,12 +40,24 @@ export function AgentAccessPanel({
   const [zones, setZones] = useState<string[]>([]);
   const [allZones, setAllZones] = useState(true);
   const [unassigned, setUnassigned] = useState(true);
-  const [content, setContent] = useState(false);
+  const [choice, setContent] = useState<boolean>();
   const [files, setFiles] = useState(false);
   const [targets, setTargets] = useState<string[]>([]);
   const [minutes, setMinutes] = useState('60');
   const field = useRef<HTMLTextAreaElement>(null);
   const edit = role === 'edit' || role === 'manage';
+  const content = choice ?? edit;
+  const scope = [
+    allZones
+      ? '所有分区'
+      : status?.zones
+          .filter((z) => zones.includes(z.id))
+          .map((z) => z.title)
+          .join('、'),
+    unassigned && '未分区卡片',
+  ]
+    .filter(Boolean)
+    .join('、');
   const canImport = edit && unassigned && status?.fileImportAvailable;
   const canTransfer = role === 'manage' && allZones && unassigned && content;
 
@@ -152,7 +164,15 @@ export function AgentAccessPanel({
               权限档位{' '}
               <select
                 value={role}
-                onChange={(event) => setRole(AgentRole.parse(event.target.value))}
+                onChange={(event) => {
+                  const next = AgentRole.parse(event.target.value);
+                  if (AgentRole.options.indexOf(next) < AgentRole.options.indexOf(role)) {
+                    setContent(choice === false ? false : undefined);
+                    setFiles(false);
+                    setTargets([]);
+                  }
+                  setRole(next);
+                }}
               >
                 {AgentRole.options.map((value) => (
                   <option key={value} value={value}>
@@ -161,13 +181,31 @@ export function AgentAccessPanel({
                 ))}
               </select>
             </label>
+            <div className="agent-levels">
+              {AgentRole.options.map((key) => (
+                <div key={key} aria-current={key === role}>
+                  <b>{roles[key]}</b>
+                  {
+                    {
+                      read: '查看卡片信息、搜索',
+                      organize: '另可移动卡片、整理分区',
+                      edit: '另可修改卡片信息，开启正文后可写便签',
+                      manage: '另可删除卡片（移入回收站）',
+                    }[key]
+                  }
+                </div>
+              ))}
+            </div>
             <fieldset>
               <legend>可访问的分区</legend>
               <label>
                 <input
                   type="checkbox"
                   checked={allZones}
-                  onChange={(event) => setAllZones(event.target.checked)}
+                  onChange={(event) => {
+                    setAllZones(event.target.checked);
+                    setTargets([]);
+                  }}
                 />{' '}
                 所有分区
               </label>
@@ -186,7 +224,11 @@ export function AgentAccessPanel({
                 <input
                   type="checkbox"
                   checked={unassigned}
-                  onChange={(event) => setUnassigned(event.target.checked)}
+                  onChange={(event) => {
+                    setUnassigned(event.target.checked);
+                    setFiles(false);
+                    setTargets([]);
+                  }}
                 />{' '}
                 未分区的卡片
               </label>
@@ -195,7 +237,10 @@ export function AgentAccessPanel({
               <input
                 type="checkbox"
                 checked={content}
-                onChange={(event) => setContent(event.target.checked)}
+                onChange={(event) => {
+                  setContent(event.target.checked);
+                  setTargets([]);
+                }}
               />{' '}
               正文与图片内容
             </label>
@@ -232,6 +277,27 @@ export function AgentAccessPanel({
                 <option value="permanent">直到手动撤销</option>
               </select>
             </label>
+            <div role="status" className="agent-summary">
+              <strong>
+                {roles[role]} · {scope || '请选择范围'}
+              </strong>
+              <div>
+                {content
+                  ? '可读正文与图片' + (edit ? '，可改写正文和新建便签' : '')
+                  : '不可读正文与图片，不能读写正文或新建便签'}
+              </div>
+              {role === 'manage' && <strong>可删除卡片</strong>}
+              {canImport && files && <div>允许导入收件箱文件</div>}
+              {canTransfer && targets.length > 0 && (
+                <div>
+                  可转移到{' '}
+                  {status.targets
+                    .filter((t) => targets.includes(t.id))
+                    .map((t) => t.title)
+                    .join('、')}
+                </div>
+              )}
+            </div>
             <button
               type="submit"
               disabled={pending || !label.trim() || (!allZones && !unassigned && !zones.length)}

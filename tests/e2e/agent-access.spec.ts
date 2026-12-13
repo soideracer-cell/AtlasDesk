@@ -297,6 +297,22 @@ test('two live MCP clients see only authorized objects and cannot reuse cursors 
     await page.getByRole('button', { name: '连接 Agent', exact: true }).click();
     await page.getByRole('button', { name: '授权与连接管理' }).click();
     const panel = page.getByRole('region', { name: '授权与连接管理' });
+    const level = panel.getByLabel('权限档位');
+    const content = panel.getByLabel('正文与图片内容');
+    await expect(content).not.toBeChecked();
+    await level.selectOption('manage');
+    await expect(content).toBeChecked();
+    await expect(panel.getByRole('status')).toContainText('可删除卡片');
+    await panel.locator('form').screenshot({ path: 'test-results/access.png' });
+    await level.selectOption('organize');
+    await expect(content).not.toBeChecked();
+    await level.selectOption('edit');
+    await expect(content).toBeChecked();
+    await content.uncheck();
+    await level.selectOption('manage');
+    await expect(content).not.toBeChecked();
+    await expect(panel.getByRole('status')).toContainText('不能读写正文或新建便签');
+    await level.selectOption('read');
     await panel.getByLabel('连接名称').fill('审阅连接');
     await panel.getByRole('checkbox', { name: '所有分区' }).uncheck();
     await panel.getByRole('checkbox', { name: visible.title }).check();
@@ -317,6 +333,12 @@ test('two live MCP clients see only authorized objects and cannot reuse cursors 
     });
     const high = await grantClient(folder.root, edit.token);
     peers.push(high);
+    const tools = (await high.client.listTools()).tools.map((t) => t.name);
+    expect(tools).toContain('create_markdown');
+    expect(tools).not.toContain('delete_node');
+    expect(
+      await tool(high, 'delete_node', { nodeId: sharedNote, expectedRevision: 6 }),
+    ).toHaveProperty('error');
     const response = await request.get(origin + AGENT_ACCESS_PATH, { headers });
     expect(await response.text()).not.toContain(edit.token);
     await expect(panel.getByRole('listitem').filter({ hasText: '编辑连接' }).last()).toBeVisible();
@@ -561,6 +583,7 @@ test('only an explicitly listed destination accepts Agent cross-board moves', as
       targets: [destination],
     });
     peer = await grantClient(folder.root, grant.token);
+    expect((await peer.client.listTools()).tools.map((t) => t.name)).toContain('delete_node');
     const selection = {
       targetBoardId: destination,
       targetZoneId: null,

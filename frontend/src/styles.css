@@ -542,6 +542,26 @@
   border-radius: 0.5rem;
 }
 
+.agent-levels,
+.agent-summary {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.agent-levels div {
+  display: grid;
+  grid-template-columns: 5rem auto;
+  padding: 0.18rem 0.5rem;
+}
+.agent-levels [aria-current='true'],
+.agent-summary {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-radius: 0.4rem;
+}
+.agent-summary {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid currentColor;
+}
 .agent-access fieldset {
   padding: 0.5rem;
 }

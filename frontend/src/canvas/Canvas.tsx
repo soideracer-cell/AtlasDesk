@@ -207,7 +207,7 @@ const importSizes = { markdown: MARKDOWN_NODE_SIZE, image: IMAGE_NODE_SIZE, file
 const fileLimitLabels = { markdown: '128 KiB', image: '10 MiB', file: '25 MiB' };
 
 interface CanvasProps {
-  openTransfer?: (mode: 'copy' | 'move', ids: readonly string[]) => void;
+  openTransfer?: (mode: 'copy' | 'move', ids: readonly string[], sourceZoneId?: string) => void;
   token: string;
   board: BoardState;
   actions: BoardActions;
@@ -2095,6 +2095,13 @@ export function Canvas({
                 (['copy', 'move'] as const).map((mode) => (
                   <button
                     key={mode}
+                    title={
+                      !selectedMembers
+                        ? '空分区没有可传输的卡片'
+                        : mode === 'move' && selectedZoneLocked
+                          ? '请先解锁分区'
+                          : '可选择仅传卡片或包含整个分区'
+                    }
                     type="button"
                     disabled={
                       !selectedMembers || reflowBusy || (mode === 'move' && selectedZoneLocked)
@@ -2105,6 +2112,7 @@ export function Canvas({
                         board.nodes
                           .filter((node) => node.zoneId === selectedZone.id)
                           .map((node) => node.id),
+                        selectedZone.id,
                       )
                     }
                   >

@@ -37,6 +37,8 @@ import {
   MAX_MARKDOWN_BYTES,
   MAX_IMAGE_BYTES,
   MAX_NODES,
+  MAX_ZONES,
+  enclosingRect,
   IMPORT_FILE_LIMITS,
   fitsZoneContent,
   intersects,
@@ -494,6 +496,36 @@ function prepareCopy(source: BoardState, target: BoardState, request: BoardCopyS
     if (!node) throw new BoardError('NOT_FOUND', 'Source card not found');
     return node;
   });
+  if (request.sourceZoneId) {
+    const original = source.zones.find((z) => z.id === request.sourceZoneId);
+    if (
+      !original ||
+      zone ||
+      originals.some((n) => n.zoneId !== original.id) ||
+      source.nodes.filter((n) => n.zoneId === original.id).length !== originals.length
+    )
+      throw new BoardError('VALIDATION_ERROR', 'Select one complete zone');
+    if (lockedZoneIds(source).has(original.id)) rejectLockedRegion();
+    if (target.zones.length >= MAX_ZONES)
+      throw new BoardError('BOARD_LIMIT_EXCEEDED', 'No more zones');
+    const bounds = enclosingRect(original, originals);
+    const point = importPositions([...target.zones, ...target.nodes], bounds).next().value;
+    if (!point || point.y + bounds.height > MAX_AXIS || point.x + bounds.width > MAX_AXIS)
+      throw new BoardError('ZONE_NO_SPACE', 'No space for zone');
+    const dx = point.x - bounds.x,
+      dy = point.y - bounds.y;
+    return {
+      originals,
+      zone: { ...original, x: original.x + dx, y: original.y + dy },
+      placements: originals.map(({ id, x, y, width, height }) => ({
+        sourceNodeId: id,
+        x: x + dx,
+        y: y + dy,
+        width,
+        height,
+      })),
+    };
+  }
   const occupied = [...target.nodes];
   const positions = importPositions([...target.zones, ...occupied], {
     width: Math.max(...originals.map(({ width }) => width)),
@@ -514,6 +546,13 @@ function prepareCopy(source: BoardState, target: BoardState, request: BoardCopyS
 function prepareMoveSource(board: BoardState, request: BoardMoveSelection) {
   if (board.revision !== request.sourceRevision)
     throw new BoardError('MOVE_SOURCE_CHANGED', 'The source board has changed', board.revision);
+  const { sourceZoneId } = request;
+  if (
+    sourceZoneId &&
+    (request.sourceLayout !== 'keep' ||
+      board.zoneGroups?.some((g) => g.zoneIds.includes(sourceZoneId)))
+  )
+    throw new BoardError('VALIDATION_ERROR', 'Ungroup the zone before moving it');
   const selected = new Set(request.nodeIds);
   const removed = board.nodes.filter(({ id }) => selected.has(id));
   if (removed.length !== selected.size)
@@ -766,6 +805,10 @@ export class BoardStore {
       assertRevision(board, request.targetRevision);
       const origin = source.read();
       const { originals, placements, zone } = prepareCopy(origin, board, request);
+      // The reserved operation ID also identifies the new zone across retries.
+      const newZone = request.sourceZoneId && zone ? { ...zone, id: operationId } : undefined;
+      if (newZone && board.zones.some((z) => z.id === operationId))
+        throw new BoardError('COPY_CONFLICT', 'Zone ID already used');
       if ('sourceLayout' in request) prepareMoveSource(origin, request);
       if (!request.savedOnly && (await this.pendingCopyEdits(source)))
         throw new BoardError(
@@ -795,7 +838,13 @@ export class BoardStore {
       const copies: CanvasNode[] = [];
       for (const [index, node] of originals.entries()) {
         const { x, y } = placements[index]!;
-        const copy = { ...node, id: mappings[index]!.targetNodeId, x, y, zoneId: zone?.id ?? null };
+        const copy = {
+          ...node,
+          id: mappings[index]!.targetNodeId,
+          x,
+          y,
+          zoneId: newZone?.id ?? zone?.id ?? null,
+        };
         assertNewNode(board, copy.id);
         if (isManagedFile(node) && isManagedFile(copy)) {
           if (copy.kind === 'markdown') copy.contentId = randomUUID();
@@ -846,6 +895,7 @@ export class BoardStore {
       const revision = board.revision + 1;
       const candidate: BoardState = {
         ...board,
+        zones: newZone ? [...board.zones, newZone] : board.zones,
         nodes: [...board.nodes, ...copies],
         copyReceipts: [
           ...(board.copyReceipts ?? []),
@@ -910,6 +960,8 @@ export class BoardStore {
       let nodes = board.nodes;
       let undoDigest: string | undefined;
       if (disposition === 'move') {
+        if (request.sourceZoneId && !persisted.zones.some((z) => z.id === operationId))
+          throw new BoardError('MOVE_TARGET_CHANGED', 'Missing destination zone');
         nodes = prepareMoveSource(board, request).nodes;
         const sourceIds = new Set(request.nodeIds);
         if (!(await this.managedFilesCurrent(board.nodes.filter(({ id }) => sourceIds.has(id)))))
@@ -948,6 +1000,10 @@ export class BoardStore {
         {
           ...board,
           nodes,
+          zones:
+            outcome === 'moved' && request.sourceZoneId
+              ? board.zones.filter((z) => z.id !== request.sourceZoneId)
+              : board.zones,
           moveReceipts: [
             ...(board.moveReceipts ?? []),
             {
@@ -992,6 +1048,12 @@ export class BoardStore {
 
       const targetIds = new Set(mappings.map(({ targetNodeId }) => targetNodeId));
       const copies = destination.nodes.filter(({ id }) => targetIds.has(id));
+      if (
+        request.sourceZoneId &&
+        (destination.revision !== copied.revision ||
+          !destination.zones.some((z) => z.id === operationId))
+      )
+        throw new BoardError('UNDO_CONFLICT', 'Destination changed after zone transfer');
       const targetLocks = lockedZoneIds(destination);
       if (copies.some(({ zoneId }) => zoneId !== null && targetLocks.has(zoneId)))
         rejectLockedRegion();
@@ -1044,7 +1106,19 @@ export class BoardStore {
               'UNDO_UNAVAILABLE',
               'The original source record does not match the operation',
             );
-          const nodes = restoreMoveNodes(board, original);
+          const zone = original.zones.find((z) => z.id === request.sourceZoneId);
+          if (
+            request.sourceZoneId &&
+            (!zone ||
+              board.zones.length >= MAX_ZONES ||
+              board.zones.some(
+                (z) =>
+                  z.id === zone.id || (board.revision !== moved.revision && intersects(z, zone)),
+              ))
+          )
+            throw new BoardError('UNDO_CONFLICT', 'Source zone space unavailable');
+          const zones = zone ? [...board.zones, zone] : board.zones;
+          const nodes = restoreMoveNodes({ ...board, zones }, original, zone);
           if (!nodes)
             throw new BoardError('UNDO_CONFLICT', 'A source position, zone or card has changed');
           if (changesLockedLayout(board, { ...board, nodes })) rejectLockedRegion();
@@ -1071,6 +1145,7 @@ export class BoardStore {
             const restored = nodes.map((node) => byId.get(node.id) ?? node);
             await this.commit(board, {
               ...board,
+              zones,
               nodes: restored,
               undoReceipts: [
                 ...(board.undoReceipts ?? []),
@@ -1102,6 +1177,7 @@ export class BoardStore {
         if (
           persisted.boardId !== board.boardId ||
           proof?.phase !== 'restored' ||
+          (request.sourceZoneId && persisted.revision !== proof.revision) ||
           restoredNodes.length !== sourceIds.size ||
           !(await this.matchesTransferDigest(restoredNodes, proof.digest)) ||
           !(await this.managedFilesCurrent(restoredNodes))
@@ -1113,6 +1189,9 @@ export class BoardStore {
         destination,
         {
           ...destination,
+          zones: request.sourceZoneId
+            ? destination.zones.filter((z) => z.id !== operationId)
+            : destination.zones,
           nodes: destination.nodes.filter(({ id }) => !targetIds.has(id)),
           undoReceipts: [
             ...(destination.undoReceipts ?? []),

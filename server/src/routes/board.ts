@@ -216,6 +216,7 @@ export function boardRoutes(
           targetBoardId,
           createdAt: new Date(modified).toISOString(),
           count: mappings.length,
+          ...(transfer.sourceZoneId && { wholeZone: true }),
           sourceRestored:
             origin.undoReceipts?.some(
               (receipt) => receipt.operationId === operationId && receipt.phase === 'restored',

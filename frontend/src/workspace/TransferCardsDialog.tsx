@@ -15,6 +15,7 @@ import {
   intersects,
   markdownFileName,
   MAX_COPY_CARDS,
+  lockedZoneIds,
   type BoardCopySelection,
   type BoardMoveSelection,
   type BoardSummary,
@@ -158,6 +159,7 @@ function PlacementPreview({
 export default function TransferCardsDialog({
   mode,
   initialIds,
+  sourceZoneId,
   board,
   boards,
   token,
@@ -167,6 +169,7 @@ export default function TransferCardsDialog({
 }: {
   mode: 'copy' | 'move';
   initialIds: readonly string[];
+  sourceZoneId: string | undefined;
   board: BoardState;
   boards: readonly BoardSummary[];
   token: string;
@@ -221,7 +224,23 @@ export default function TransferCardsDialog({
     setSelected(next);
     resetPreview();
   }
-  const nodeIds = board.nodes.filter(({ id }) => selected.has(id)).map(({ id }) => id);
+  const [whole, setWhole] = useState(false);
+  const origin = board.zones.find((z) => z.id === sourceZoneId);
+  const group = board.zoneGroups?.find((g) => origin && g.zoneIds.includes(origin.id));
+  const nodeIds = board.nodes
+    .filter(({ id, zoneId }) => (whole ? zoneId === sourceZoneId : selected.has(id)))
+    .map(({ id }) => id);
+  const blocked =
+    whole &&
+    (!origin
+      ? '来源分区已移除，请重新选择。'
+      : lockedZoneIds(board).has(origin.id)
+        ? '请先解锁分区或编组。'
+        : moving && group
+          ? '请先解除来源编组，或选择仅传输卡片。'
+          : !nodeIds.length
+            ? '空分区没有可传输的卡片。'
+            : '');
   const availableTarget = target?.boardId === targetId ? target : null;
 
   useEffect(() => {
@@ -315,10 +334,11 @@ export default function TransferCardsDialog({
     if (!nodeIds.length || nodeIds.length > MAX_COPY_CARDS || !availableTarget) return;
     const request = {
       targetBoardId: targetId,
-      targetZoneId: zoneId || null,
+      targetZoneId: whole ? null : zoneId || null,
+      ...(whole && origin && { sourceZoneId: origin.id }),
       sourceRevision: board.revision,
       nodeIds,
-      ...(moving && { sourceLayout }),
+      ...(moving && { sourceLayout: whole ? ('keep' as const) : sourceLayout }),
     };
     setPending(true);
     resetPreview();
@@ -363,6 +383,7 @@ export default function TransferCardsDialog({
           setResult(BoardMoveResult.parse(await post(`${path}/finish`, { request, disposition })));
         } else setResult(staged);
       } else setResult(BoardCopyResult.parse(response));
+      setWhole(Boolean(request.sourceZoneId));
       setRetry(null);
       rememberRequest(key, null);
     } catch (error) {
@@ -399,6 +420,7 @@ export default function TransferCardsDialog({
         <>
           <p role="status">
             已{'outcome' in result && result.outcome === 'moved' ? '移动' : '复制'}{' '}
+            {whole && '分区及 '}
             {result.mappings.length} 张卡片。
           </p>
           <button type="button" onClick={() => openBoard(result.targetBoardId)}>
@@ -410,6 +432,7 @@ export default function TransferCardsDialog({
       ) : retry ? (
         <>
           <p>
+            {retry.request.sourceZoneId && '完整分区及全部卡片。'}
             {retry.targetSaved
               ? '目标已保存，源侧结果待核对。'
               : `有一笔${transferLabel}等待确认，重试会核对原操作。`}
@@ -427,60 +450,96 @@ export default function TransferCardsDialog({
         </>
       ) : (
         <>
-          <fieldset className="copy-card-options" disabled={pending}>
-            <legend>仅卡片 · 已选 {nodeIds.length} 张</legend>
-            {groups.map(({ id, title, ids }) => {
-              const count = ids.reduce((sum, key) => sum + Number(selected.has(key)), 0);
-              return (
-                <div key={id ?? 'outside'}>
-                  <div className="copy-group">
-                    <label>
-                      <input
-                        type="checkbox"
-                        aria-label={`全选 ${title}`}
-                        checked={count === ids.length}
-                        ref={(input) => {
-                          if (input) input.indeterminate = count > 0 && count < ids.length;
-                        }}
-                        onChange={(event) => changeSelection(ids, event.currentTarget.checked)}
-                      />
-                      <strong>{title}</strong>{' '}
-                      <span>
-                        {count}/{ids.length}
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      aria-expanded={expanded.has(id)}
-                      aria-label={`${expanded.has(id) ? '收起' : '展开'} ${title}`}
-                      onClick={() => {
-                        const next = new Set(expanded);
-                        if (next.has(id)) next.delete(id);
-                        else next.add(id);
-                        setExpanded(next);
-                      }}
-                    >
-                      {expanded.has(id) ? '收起' : '展开'}
-                    </button>
-                  </div>
-                  {expanded.has(id) &&
-                    ids.map((key) => (
-                      <label key={key} className="copy-member">
+          {sourceZoneId && (
+            <label className="copy-source-layout">
+              传输范围
+              <select
+                disabled={pending}
+                value={whole ? 'zone' : 'cards'}
+                onChange={(event) => {
+                  setWhole(event.target.value === 'zone');
+                  resetPreview();
+                }}
+              >
+                <option value="cards">仅传输卡片</option>
+                <option value="zone">包含分区及其全部内容</option>
+              </select>
+            </label>
+          )}
+          {whole ? (
+            <div>
+              <strong>
+                {origin?.title} · {nodeIds.length} 张卡片
+              </strong>
+              <p>
+                目标画布将新建同名分区，保留原布局。{moving && '移动成功后移除来源分区及成员。'}
+                {group && '不携带来源编组。'}
+              </p>
+              <p>
+                便签引用保留原画布和卡片 ID，不会指向同名副本。
+                {moving && '指向被移动卡片的引用将失效。'}网页链接不含离线副本。
+              </p>
+              {blocked && <p role="alert">{blocked}</p>}
+            </div>
+          ) : (
+            <fieldset className="copy-card-options" disabled={pending}>
+              <legend>仅卡片 · 已选 {nodeIds.length} 张</legend>
+              {groups.map(({ id, title, ids }) => {
+                const count = ids.reduce((sum, key) => sum + Number(selected.has(key)), 0);
+                return (
+                  <div key={id ?? 'outside'}>
+                    <div className="copy-group">
+                      <label>
                         <input
                           type="checkbox"
-                          checked={selected.has(key)}
-                          onChange={(event) => changeSelection([key], event.currentTarget.checked)}
+                          aria-label={`全选 ${title}`}
+                          checked={count === ids.length}
+                          ref={(input) => {
+                            if (input) input.indeterminate = count > 0 && count < ids.length;
+                          }}
+                          onChange={(event) => changeSelection(ids, event.currentTarget.checked)}
                         />
-                        <span>{labels.get(key)}</span>
+                        <strong>{title}</strong>{' '}
+                        <span>
+                          {count}/{ids.length}
+                        </span>
                       </label>
-                    ))}
-                </div>
-              );
-            })}
-          </fieldset>
+                      <button
+                        type="button"
+                        aria-expanded={expanded.has(id)}
+                        aria-label={`${expanded.has(id) ? '收起' : '展开'} ${title}`}
+                        onClick={() => {
+                          const next = new Set(expanded);
+                          if (next.has(id)) next.delete(id);
+                          else next.add(id);
+                          setExpanded(next);
+                        }}
+                      >
+                        {expanded.has(id) ? '收起' : '展开'}
+                      </button>
+                    </div>
+                    {expanded.has(id) &&
+                      ids.map((key) => (
+                        <label key={key} className="copy-member">
+                          <input
+                            type="checkbox"
+                            checked={selected.has(key)}
+                            onChange={(event) =>
+                              changeSelection([key], event.currentTarget.checked)
+                            }
+                          />
+                          <span>{labels.get(key)}</span>
+                        </label>
+                      ))}
+                  </div>
+                );
+              })}
+            </fieldset>
+          )}
           {nodeIds.length > MAX_COPY_CARDS && (
             <p role="alert">
-              已选 {nodeIds.length} 张，每次最多 {MAX_COPY_CARDS} 张。请取消部分卡片后分批操作。
+              已选 {nodeIds.length} 张，每次最多 {MAX_COPY_CARDS} 张。
+              {whole ? '请改用仅传输卡片分批操作。' : '请取消部分卡片后分批操作。'}
             </p>
           )}
           <div className="copy-destination">
@@ -502,26 +561,28 @@ export default function TransferCardsDialog({
                 ))}
               </select>
             </label>
-            <label>
-              目标分区
-              <select
-                value={zoneId}
-                disabled={pending || !availableTarget}
-                onChange={(event) => {
-                  setZoneId(event.target.value);
-                  resetPreview();
-                }}
-              >
-                <option value="">画布空白处</option>
-                {availableTarget?.zones.map(({ id, title }) => (
-                  <option key={id} value={id}>
-                    {title}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!whole && (
+              <label>
+                目标分区
+                <select
+                  value={zoneId}
+                  disabled={pending || !availableTarget}
+                  onChange={(event) => {
+                    setZoneId(event.target.value);
+                    resetPreview();
+                  }}
+                >
+                  <option value="">画布空白处</option>
+                  {availableTarget?.zones.map(({ id, title }) => (
+                    <option key={id} value={id}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-          {moving && (
+          {moving && !whole && (
             <label className="copy-source-layout">
               源分区处理
               <select
@@ -540,7 +601,12 @@ export default function TransferCardsDialog({
           {preview && (
             <>
               <PlacementPreview plan={preview.plan} target={availableTarget} labels={labels} />
-              {'compactedCards' in preview.plan && sourceLayout === 'compact' && (
+              {whole && preview.plan.targetZone && (
+                <span>
+                  新分区落点（{preview.plan.targetZone.x}，{preview.plan.targetZone.y}）
+                </span>
+              )}
+              {!whole && 'compactedCards' in preview.plan && sourceLayout === 'compact' && (
                 <p>源分区将重新排放 {preview.plan.compactedCards} 张剩余卡片。</p>
               )}
               {preview.plan.pendingEdits && (
@@ -559,7 +625,11 @@ export default function TransferCardsDialog({
             <button
               type="button"
               disabled={
-                pending || !availableTarget || !nodeIds.length || nodeIds.length > MAX_COPY_CARDS
+                pending ||
+                !!blocked ||
+                !availableTarget ||
+                !nodeIds.length ||
+                nodeIds.length > MAX_COPY_CARDS
               }
               onClick={() => void showPreview()}
             >

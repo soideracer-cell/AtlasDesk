@@ -7,6 +7,7 @@ export const BOARD_TRANSFER_UNDO_PATH = '/api/v1/board/transfer-undo';
 export const MAX_COPY_CARDS = 200;
 
 export const BoardCopySelection = z.strictObject({
+  sourceZoneId: Id.optional(),
   targetBoardId: Id,
   targetZoneId: Id.nullable(),
   sourceRevision: Revision,
@@ -74,6 +75,7 @@ export const BoardTransferUndoItem = BoardTransferUndoRequest.extend({
   sourceBoardId: Id,
   targetBoardId: Id,
   createdAt: z.iso.datetime(),
+  wholeZone: z.boolean().optional(),
   count: z.int().positive(),
   sourceRestored: z.boolean(),
 });

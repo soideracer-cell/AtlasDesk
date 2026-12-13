@@ -504,7 +504,7 @@ export function createBoardMcp(
       {
         description:
           'Preview a cross-board copy or move to an explicitly authorized target. Use the returned target revision for transfer_cards.',
-        inputSchema: BoardMoveSelection,
+        inputSchema: BoardMoveSelection.omit({ sourceZoneId: true }),
         annotations: readOnly,
       },
       (request) =>
@@ -518,7 +518,9 @@ export function createBoardMcp(
       {
         description:
           'Copy or move cards to an authorized board after preview. Reuse operationId when retrying the same transfer.',
-        inputSchema: BoardMoveRequest.extend({ mode: z.enum(['copy', 'move']) }),
+        inputSchema: BoardMoveRequest.omit({ sourceZoneId: true }).extend({
+          mode: z.enum(['copy', 'move']),
+        }),
         annotations: { destructiveHint: true, openWorldHint: false },
       },
       ({ mode, ...request }) =>

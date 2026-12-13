@@ -114,10 +114,19 @@ export default function TransferUndoDialog({
               }}
             >
               {history.map(
-                ({ operationId, kind, count, sourceBoardId, targetBoardId, createdAt }) => (
+                ({
+                  operationId,
+                  kind,
+                  count,
+                  wholeZone,
+                  sourceBoardId,
+                  targetBoardId,
+                  createdAt,
+                }) => (
                   <option key={operationId} value={operationId}>
-                    {kind === 'move' ? '移动' : '复制'} {count} 张卡片 · {title(sourceBoardId)} →{' '}
-                    {title(targetBoardId)} · {new Date(createdAt).toLocaleString()}
+                    {kind === 'move' ? '移动' : '复制'} {wholeZone && '分区及 '}
+                    {count} 张卡片 · {title(sourceBoardId)} → {title(targetBoardId)} ·{' '}
+                    {new Date(createdAt).toLocaleString()}
                   </option>
                 ),
               )}

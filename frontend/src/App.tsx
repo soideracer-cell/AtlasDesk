@@ -546,9 +546,10 @@ function BoardSession({
   const [transfer, setTransfer] = useState<{
     mode: 'copy' | 'move';
     ids: readonly string[];
+    sourceZoneId?: string;
   } | null>(null);
-  function openTransfer(mode: 'copy' | 'move', ids: readonly string[]) {
-    setTransfer({ mode, ids });
+  function openTransfer(mode: 'copy' | 'move', ids: readonly string[], sourceZoneId?: string) {
+    setTransfer({ mode, ids, ...(sourceZoneId && { sourceZoneId }) });
   }
   const [showTransferUndo, setShowTransferUndo] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -677,6 +678,7 @@ function BoardSession({
           <TransferCardsDialog
             mode={transfer.mode}
             initialIds={transfer.ids}
+            sourceZoneId={transfer.sourceZoneId}
             board={board}
             boards={copyTargets}
             token={token}

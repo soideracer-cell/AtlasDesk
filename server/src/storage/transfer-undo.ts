@@ -112,7 +112,7 @@ export async function loadMoveUndo(root: string, id: string, expected: string) {
   return Snapshot.parse(JSON.parse(text));
 }
 
-export function restoreMoveNodes(board: BoardState, original: Snapshot) {
+export function restoreMoveNodes(board: BoardState, original: Snapshot, restoredZone?: Zone) {
   const byId = new Map(board.nodes.map((node) => [node.id, node]));
   if (
     board.nodes.length + original.nodes.length > MAX_NODES ||
@@ -146,6 +146,7 @@ export function restoreMoveNodes(board: BoardState, original: Snapshot) {
     const before = originalPositions.get(node.id);
     return !before || !samePosition(node, before);
   });
+  if (restoredZone && newObstacles.some((node) => intersects(restoredZone, node))) return;
   for (const node of restored.values()) {
     if (newObstacles.some((other) => intersects(node, other))) return;
     byId.set(node.id, node);

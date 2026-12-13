@@ -12,7 +12,7 @@ if (!('AtlasDeskArchiveCheck' -as [type])) {
 }
 $archivePath = (Resolve-Path -LiteralPath $Archive).Path
 $stage = if ($StageDirectory) { (Resolve-Path -LiteralPath $StageDirectory).Path } else { $null }
-$roots = @($BuildRoots) + @($env:USERPROFILE, $env:TEMP)
+$roots = @($BuildRoots) + @($env:USERPROFILE, $env:TEMP, $env:HOME)
 $guard = [IO.File]::Open($archivePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
 try {
     $count = [AtlasDeskArchiveCheck]::Check($archivePath, $Portable.IsPresent, $stage, $roots)

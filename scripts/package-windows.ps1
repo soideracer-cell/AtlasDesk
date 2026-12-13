@@ -48,7 +48,7 @@ try {
     git -C $project archive --format=zip "--output=$trackedSource" $commit
     if ($LASTEXITCODE -ne 0) { throw 'Cannot isolate tracked source for the build.' }
     [IO.Compression.ZipFile]::ExtractToDirectory($trackedSource, $source)
-    $buildInstall = @('install','--frozen-lockfile')
+    $buildInstall = @('--config.package-import-method=copy','install','--frozen-lockfile')
     if ($OfflineDependencies) { $buildInstall += '--offline' }
     pnpm --dir $source @buildInstall
     if ($LASTEXITCODE -ne 0) { throw 'Isolated build dependency install failed.' }
@@ -80,7 +80,8 @@ try {
         throw 'The portable archive requires physical production dependencies.'
     }
     $packagedModules = Join-Path $app 'node_modules'
-    Copy-Item -LiteralPath $dependencies -Destination $packagedModules -Recurse
+    & $node (Join-Path $source 'scripts/windows/stage-runtime-dependencies.mjs') $work $packagedModules
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot stage the production dependency closure.' }
     # Hoisted pnpm installs generate launch shims and metadata for the build
     # workspace. The packaged launchers resolve modules directly with Node.
     $stagedRoot = (Resolve-Path -LiteralPath $packagedModules).Path
@@ -166,8 +167,12 @@ try {
     Write-Output $zip
 }
 finally {
-    $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
-    if ($resolvedStage -eq $stage -and (Split-Path -Leaf $stage) -match '^atlasdesk-package-[a-f0-9-]+$') {
-        Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+    try {
+        $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+        if ($resolvedStage -eq $stage -and (Split-Path -Leaf $stage) -match '^atlasdesk-package-[a-f0-9-]+$') {
+            Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+        }
+    } catch {
+        Write-Warning "Could not completely remove the isolated package scratch directory: $stage"
     }
 }

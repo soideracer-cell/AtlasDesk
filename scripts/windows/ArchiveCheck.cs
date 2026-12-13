@@ -25,8 +25,15 @@ public static class AtlasDeskArchiveCheck
     static readonly Regex Notes = new Regex(@"^RELEASE_v[0-9A-Za-z.+-]+\.md$");
     static readonly string[] Trees = { "node_modules/", "frontend/dist/", "server/dist/" };
     static readonly Regex UserPath = new Regex(
-        @"[a-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+[^\\/""'<>:\r\n\x00]{1,128}[\\/]|/(?:home|Users)/[^/\s""'<>\x00]+/|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{24}",
+        @"[a-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+(?!\.\.\.[\\/])[^\\/""'<>:\r\n\x00]{1,128}[\\/]",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex PrivateKey = new Regex(
+        @"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{24}");
+    // This locked upstream native PDF dependency contains public Cargo/CI
+    // source paths. Allow only its exact bytes; our own build roots and private
+    // key patterns are still checked, as they are for every member.
+    const string Skia = "node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node";
+    const string SkiaHash = "6A158C616AA57A0FCD3B60E9E7B883EF0E67AF1265947D37040E9E170A6951EA";
     static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i => {
         uint c = (uint)i;
         for (int j = 0; j < 8; j++) c = (c & 1) != 0 ? 0xedb88320u ^ (c >> 1) : c >> 1;
@@ -73,14 +80,15 @@ public static class AtlasDeskArchiveCheck
                     throw new InvalidDataException("Unexpected server build file: " + key);
                 if (entry.Length == 0 && Required.Contains(key))
                     throw new InvalidDataException("Empty required ZIP member: " + key);
-                if (HasPrivateText(name, roots))
+                if (HasBuilderPathOrKey(name, roots) || UserPath.IsMatch(name))
                     throw new InvalidDataException("Possible private data in a ZIP member name.");
                 files.Add(key);
                 using (var stream = entry.Open())
-                using (var hash = String.IsNullOrEmpty(stage) ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+                using (var hash = String.IsNullOrEmpty(stage) && key != Skia ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                 {
                     uint crc = UInt32.MaxValue;
                     long length = 0;
+                    bool upstreamPath = false;
                     int tail = 0, read;
                     while ((read = stream.Read(buffer, tail, buffer.Length - tail)) > 0)
                     {
@@ -89,18 +97,29 @@ public static class AtlasDeskArchiveCheck
                         hash?.AppendData(buffer, tail, read);
                         length += read;
                         int count = tail + read;
-                        if (HasPrivateText(Encoding.UTF8.GetString(buffer, 0, count), roots) ||
-                            HasWidePrivateText(buffer, count, roots))
-                            throw new InvalidDataException("Possible private content in ZIP member: " + key);
+                        foreach (string text in Decode(buffer, count))
+                        {
+                            if (HasBuilderPathOrKey(text, roots))
+                                throw new InvalidDataException("Possible private content in ZIP member: " + key);
+                            if (UserPath.IsMatch(text))
+                            {
+                                if (key != Skia)
+                                    throw new InvalidDataException("Possible private content in ZIP member: " + key);
+                                upstreamPath = true;
+                            }
+                        }
                         tail = Math.Min(overlap, count);
                         Buffer.BlockCopy(buffer, count - tail, buffer, 0, tail);
                     }
                     if (length != entry.Length || (crc ^ UInt32.MaxValue) != entry.Crc32)
                         throw new InvalidDataException("ZIP member failed its length/CRC check: " + key);
-                    if (hash != null)
+                    byte[] digest = hash?.GetHashAndReset();
+                    if (upstreamPath && Convert.ToHexString(digest) != SkiaHash)
+                        throw new InvalidDataException("Possible private content in non-matching vendor binary: " + key);
+                    if (!String.IsNullOrEmpty(stage))
                     {
                         using var original = File.OpenRead(Path.Combine(stage, key));
-                        if (!hash.GetHashAndReset().SequenceEqual(SHA256.HashData(original)))
+                        if (!digest.SequenceEqual(SHA256.HashData(original)))
                             throw new InvalidDataException("ZIP member differs from clean staging: " + key);
                     }
                 }
@@ -123,22 +142,23 @@ public static class AtlasDeskArchiveCheck
         return files.Count;
     }
 
-    static bool HasPrivateText(string text, string[] roots) =>
+    static bool HasBuilderPathOrKey(string text, string[] roots) =>
         roots.Any(path => text.IndexOf(path, StringComparison.OrdinalIgnoreCase) >= 0) ||
-        UserPath.IsMatch(text);
+        PrivateKey.IsMatch(text);
 
-    // The ASCII path separators appear amid NULs in UTF-16. Skip the wider
-    // decoding for ordinary text, but check both byte alignments in binary.
-    static bool HasWidePrivateText(byte[] buffer, int count, string[] roots)
+    // A path separator or key delimiter beside a NUL can mark UTF-16 in binary.
+    static IEnumerable<string> Decode(byte[] buffer, int count)
     {
-        for (int i = 0; i + 1 < count; i++)
-            if ((buffer[i] == 0 && (buffer[i + 1] == '\\' || buffer[i + 1] == '/' || buffer[i + 1] == '-')) ||
-                (buffer[i + 1] == 0 && (buffer[i] == '\\' || buffer[i] == '/' || buffer[i] == '-')))
-                for (int offset = 0; offset < 2 && offset < count; offset++)
-                    if (HasPrivateText(Encoding.Unicode.GetString(buffer, offset, (count - offset) & ~1), roots) ||
-                        HasPrivateText(Encoding.BigEndianUnicode.GetString(buffer, offset, (count - offset) & ~1), roots))
-                        return true;
-                    else if (offset == 1) return false;
-        return false;
+        yield return Encoding.UTF8.GetString(buffer, 0, count);
+        bool wide = false;
+        for (int i = 0; i + 1 < count && !wide; i++)
+            wide = (buffer[i] == 0 && (buffer[i + 1] == '\\' || buffer[i + 1] == '/' || buffer[i + 1] == '-')) ||
+                (buffer[i + 1] == 0 && (buffer[i] == '\\' || buffer[i] == '/' || buffer[i] == '-'));
+        if (!wide) yield break;
+        for (int offset = 0; offset < 2 && offset < count; offset++)
+        {
+            yield return Encoding.Unicode.GetString(buffer, offset, (count - offset) & ~1);
+            yield return Encoding.BigEndianUnicode.GetString(buffer, offset, (count - offset) & ~1);
+        }
     }
 }

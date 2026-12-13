@@ -53,6 +53,7 @@ try {
     Reject @{'server/dist/../outside' = [byte[]]@(5)} '' 'Unsafe or duplicate ZIP member'
     Reject @{'atlasdesk.exe' = [byte[]]@(5)} '' 'Unsafe or duplicate ZIP member'
     Reject @{} 'AtlasDesk.exe.config' 'Missing ZIP member'
+    Reject @{'node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node' = [Text.Encoding]::UTF8.GetBytes('Z:\Users\fictional person\work')} '' 'non-matching vendor binary'
     Reject @{} 'portable.flag' 'Missing portable flag'
     Reject @{} 'RELEASE_v1.0.0-rc.1.md' 'Missing versioned package notes'
     $damaged = New-TestArchive @{} ''
@@ -69,7 +70,7 @@ try {
     try { & $verify -Archive $damaged -Portable | Out-Null }
     catch { $failure = $_.Exception.Message }
     if ($failure -notlike '*CRC*') { throw "Expected CRC rejection, got '$failure'." }
-    Write-Output 'ZIP guard: 16 focused tests passed.'
+    Write-Output 'ZIP guard: 17 focused tests passed.'
 } finally {
     $resolved = (Resolve-Path -LiteralPath $root).Path
     if ($resolved -eq $root -and (Split-Path -Leaf $root) -match '^atlasdesk-zip-test-[a-f0-9]+$') {

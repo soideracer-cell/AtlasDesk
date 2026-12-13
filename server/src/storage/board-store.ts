@@ -1,4 +1,4 @@
-import { readPageCopy, writePageCopy } from './page-copy.js';
+import { hasPageCopy, readPageCopy, writePageCopy } from './page-copy.js';
 import type { PageCopy, PageCopyRequest } from '@atlasdesk/shared';
 import { randomUUID } from 'node:crypto';
 import { applyTags, forgetTags } from './board-tags.js';
@@ -203,6 +203,7 @@ type BoardErrorCode =
   | 'COPY_CONFLICT'
   | 'COPY_EDITS_PENDING'
   | 'MOVE_COMPACTION_BLOCKED'
+  | 'MOVE_PAGE_COPY_BLOCKED'
   | 'MOVE_SOURCE_CHANGED'
   | 'MOVE_TARGET_CHANGED'
   | 'MOVE_TARGET_NOT_SAVED'
@@ -578,7 +579,7 @@ function prepareMoveSource(board: BoardState, request: BoardMoveSelection) {
       compactedCards += movements.size;
     }
   }
-  return { nodes, compactedCards };
+  return { nodes, compactedCards, removed };
 }
 
 type StoredExternalSession = Awaited<ReturnType<typeof readExternalSession>>;
@@ -792,8 +793,31 @@ export class BoardStore {
     };
   }
 
-  async previewMove(source: BoardStore, request: BoardMoveSelection): Promise<BoardMovePreview> {
-    const { compactedCards } = prepareMoveSource(source.read(), request);
+  private async protectPageCopies(nodes: readonly CanvasNode[], undo = false) {
+    const blocked = () =>
+      undo
+        ? new BoardError('UNDO_CONFLICT', 'A target card has an offline page copy; keep the card')
+        : new BoardError(
+            'MOVE_PAGE_COPY_BLOCKED',
+            'Offline page copies do not transfer. Keep the source cards and choose Copy.',
+          );
+    for (const node of nodes) {
+      if (node.kind !== 'link') continue;
+      const present = await hasPageCopy(this.root, node.id).catch(() => {
+        throw blocked();
+      });
+      if (present) throw blocked();
+    }
+  }
+
+  async previewMove(
+    source: BoardStore,
+    request: BoardMoveSelection,
+    checkPageCopies = true,
+  ): Promise<BoardMovePreview> {
+    const origin = source.read();
+    const { compactedCards, removed } = prepareMoveSource(origin, request);
+    if (checkPageCopies) await source.protectPageCopies(removed);
     return { ...(await this.previewCopy(source, request)), compactedCards };
   }
 
@@ -814,7 +838,10 @@ export class BoardStore {
       const newZone = request.sourceZoneId && zone ? { ...zone, id: operationId } : undefined;
       if (newZone && board.zones.some((z) => z.id === operationId))
         throw new BoardError('COPY_CONFLICT', 'Zone ID already used');
-      if ('sourceLayout' in request) prepareMoveSource(origin, request);
+      if ('sourceLayout' in request) {
+        prepareMoveSource(origin, request);
+        await source.protectPageCopies(originals);
+      }
       if (!request.savedOnly && (await this.pendingCopyEdits(source)))
         throw new BoardError(
           'COPY_EDITS_PENDING',
@@ -963,13 +990,15 @@ export class BoardStore {
         );
 
       let nodes = board.nodes;
+      let removed: CanvasNode[] = [];
       let undoDigest: string | undefined;
       if (disposition === 'move') {
         if (request.sourceZoneId && !persisted.zones.some((z) => z.id === operationId))
           throw new BoardError('MOVE_TARGET_CHANGED', 'Missing destination zone');
-        nodes = prepareMoveSource(board, request).nodes;
-        const sourceIds = new Set(request.nodeIds);
-        if (!(await this.managedFilesCurrent(board.nodes.filter(({ id }) => sourceIds.has(id)))))
+        ({ nodes, removed } = prepareMoveSource(board, request));
+        // Page writes use the source queue too, but don't advance the board revision.
+        await this.protectPageCopies(removed);
+        if (!(await this.managedFilesCurrent(removed)))
           throw new BoardError(
             'MOVE_SOURCE_CHANGED',
             'A source file was edited outside the canvas',
@@ -1019,7 +1048,7 @@ export class BoardStore {
             },
           ],
         },
-        disposition === 'move' ? board.nodes.filter(({ id }) => request.nodeIds.includes(id)) : [],
+        removed,
       );
       return { ...result, outcome };
     });
@@ -1059,6 +1088,7 @@ export class BoardStore {
           !destination.zones.some((z) => z.id === operationId))
       )
         throw new BoardError('UNDO_CONFLICT', 'Destination changed after zone transfer');
+      await target.protectPageCopies(copies, true);
       const targetLocks = lockedZoneIds(destination);
       if (copies.some(({ zoneId }) => zoneId !== null && targetLocks.has(zoneId)))
         rejectLockedRegion();

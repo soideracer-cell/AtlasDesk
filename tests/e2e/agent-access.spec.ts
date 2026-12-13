@@ -13,9 +13,12 @@ import {
   CREATE_MARKDOWN_PATH,
   IssueAgentGrant,
   NODES_PATH,
+  PAGE_COPY_SUFFIX,
   type CreateAgentGrant,
 } from '../../shared/src/index.js';
 import { connectMcp, launchMcp } from '../../server/test/mcp-client.js';
+import { jsonMeasure } from '../../server/test/tokens/measure.js';
+import { fixturePng } from '../fixtures/raster-fixture.js';
 import { temporaryBoard } from '../fixtures/temporary-board.js';
 import { connect, startBoard, test } from './board-fixture.js';
 
@@ -717,6 +720,128 @@ test('only an explicitly listed destination accepts Agent cross-board moves', as
     await expect(
       grantClient(join(folder.root, 'boards', destination), grant.token),
     ).rejects.toThrow();
+  } finally {
+    await peer?.close();
+    await app?.stop();
+    await folder.dispose();
+  }
+});
+
+test('protects a saved page through the Windows browser UI and MCP stdio transfer', async ({
+  page,
+  request,
+}) => {
+  const folder = await temporaryBoard(false);
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  let peer: Peer | undefined;
+  try {
+    app = await startBoard(folder.root, { init: true, offline: true });
+    const { origin, token } = app;
+    const headers = { Authorization: `Bearer ${token}` };
+    const nodeId = randomUUID();
+    const url = 'https://example.com/offline';
+    const pagePath = `${NODES_PATH}/${nodeId}${PAGE_COPY_SUFFIX}`;
+    const post = async (path: string, data: object) => {
+      const result = await request.post(origin + path, { headers, data });
+      expect(result.ok(), await result.text()).toBe(true);
+      return result.json();
+    };
+    const { id: targetBoardId } = await post(BOARDS_PATH, { title: '资料副本' });
+    await post(CREATE_LINK_PATH, { id: nodeId, expectedRevision: 0, url, x: 100, y: 100 });
+    const saved = await post(pagePath, {
+      action: 'upload',
+      data: fixturePng.toString('base64'),
+      version: null,
+      expectedRevision: 1,
+    });
+    const sourceBefore = await readFile(join(folder.root, 'board.json'));
+    const targetFile = join(folder.root, 'boards', targetBoardId, 'board.json');
+    const targetBefore = await readFile(targetFile);
+    await page.goto(origin);
+    await connect(page, token);
+    await page.getByRole('button', { name: '画布菜单' }).click();
+    await page.getByRole('button', { name: '移动到画布', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '移动到画布' });
+    await expect(dialog).toContainText('网页链接的离线正文和截图不会随行');
+    await dialog.getByRole('checkbox', { name: /example\.com/ }).check();
+    await dialog.getByRole('button', { name: '预览落位' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('请保留源卡');
+    expect(await readFile(targetFile)).toEqual(targetBefore);
+    await dialog.getByRole('button', { name: '关闭' }).click();
+    await page.getByRole('button', { name: '画布菜单' }).click();
+    await page.getByRole('button', { name: '复制到画布', exact: true }).click();
+    const copyDialog = page.getByRole('dialog', { name: '复制到画布' });
+    await expect(copyDialog).toContainText('请保留源卡，以便继续访问');
+
+    const grant = await issue(request, origin, headers, {
+      role: 'manage',
+      zoneIds: null,
+      unassigned: true,
+      content: true,
+      targets: [targetBoardId],
+    });
+    peer = await grantClient(folder.root, grant.token);
+    const selection = {
+      targetBoardId,
+      targetZoneId: null,
+      nodeIds: [nodeId],
+      sourceRevision: 1,
+      sourceLayout: 'keep',
+    };
+    expect(await tool(peer, 'preview_transfer', selection)).toMatchObject({
+      data: { targetRevision: 0 },
+    });
+    const input = {
+      ...selection,
+      targetRevision: 0,
+      savedOnly: false,
+      operationId: randomUUID(),
+      mode: 'move',
+    };
+    const blocked = await peer.client.callTool({ name: 'transfer_cards', arguments: input });
+    expect(blocked.isError).toBe(true);
+    expect(blocked.content).toEqual([
+      { type: 'text', text: expect.stringContaining('MOVE_PAGE_COPY_BLOCKED') },
+    ]);
+    expect(jsonMeasure(blocked).tokens).toBeLessThan(80);
+    expect(await readFile(targetFile)).toEqual(targetBefore);
+    const copied = await tool(peer, 'transfer_cards', {
+      ...input,
+      operationId: randomUUID(),
+      mode: 'copy',
+    });
+    expect(copied).toMatchObject({ data: { outcome: 'copied' } });
+    const { mappings } = copied.data as { mappings: { targetNodeId: string }[] };
+    const destination = await request.get(
+      `${origin}${NODES_PATH}/${mappings[0]!.targetNodeId}${PAGE_COPY_SUFFIX}`,
+      {
+        headers: { ...headers, [BOARD_HEADER]: targetBoardId },
+      },
+    );
+    expect(await destination.json()).toEqual({ source: url, version: null });
+    expect(await readFile(join(folder.root, 'board.json'))).toEqual(sourceBefore);
+    expect(await (await request.get(origin + pagePath, { headers })).json()).toEqual(saved);
+    const catalog = await peer.client.listTools();
+    const baselineLauncher = process.env.ATLASDESK_E2E_MCP_BASELINE;
+    if (baselineLauncher) {
+      const baseline = await launchMcp({
+        command: process.execPath,
+        args: [baselineLauncher, '--data-dir', folder.root, '--grant-token', grant.token],
+      });
+      try {
+        expect(JSON.stringify(catalog)).toBe(JSON.stringify(await baseline.client.listTools()));
+      } finally {
+        await baseline.close();
+      }
+    }
+    test.info().annotations.push({
+      type: 'MCP o200k_base',
+      description: JSON.stringify({
+        catalog: jsonMeasure(catalog),
+        blocked: jsonMeasure(blocked),
+        baselineCompared: Boolean(baselineLauncher),
+      }),
+    });
   } finally {
     await peer?.close();
     await app?.stop();

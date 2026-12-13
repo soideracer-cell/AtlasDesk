@@ -5,6 +5,19 @@ import { checkedDirectory, checkedFile, checkedFileInfo, hasCode } from './paths
 import { atomicWrite, type DiskOperations } from './atomic-write.js';
 
 const folder = 'page-copies';
+
+// Don't parse or load the attachment to decide whether it could be lost.
+// An unreadable, malformed or unsafe copy must be treated as present.
+export async function hasPageCopy(root: string, id: string) {
+  try {
+    const directory = await checkedDirectory(root, folder);
+    await checkedFile(root, directory, id + '.json');
+    return true;
+  } catch (error) {
+    if (hasCode(error, 'ENOENT')) return false;
+    throw error;
+  }
+}
 export async function readPageCopy(root: string, node: LinkNode): Promise<PageCopy> {
   try {
     const directory = await checkedDirectory(root, folder);

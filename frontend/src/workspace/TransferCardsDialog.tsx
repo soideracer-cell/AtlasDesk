@@ -40,6 +40,7 @@ const errors: Record<string, string> = {
   COPY_EDITS_PENDING: '有尚未回存的编辑副本，请处理后重试，或在预览时确认使用已保存版本。',
   COPY_CONFLICT: '该操作已绑定到另一份请求，请重新预览。',
   PAYLOAD_TOO_LARGE: '本次涉及的文件超过 100 MiB，可分批处理。',
+  MOVE_PAGE_COPY_BLOCKED: '离线正文和截图不会随卡片转移。请保留源卡，改用「复制到画布」。',
   MOVE_COMPACTION_BLOCKED: '源分区暂时无法收紧。可先整理源分区，或选择保留空位。',
   MOVE_SOURCE_CHANGED: '源画布已更新，请核对卡片。',
   MOVE_TARGET_CHANGED: '目标画布已更新。请核对两边卡片。',
@@ -480,7 +481,7 @@ export default function TransferCardsDialog({
               </p>
               <p>
                 便签引用保留原画布和卡片 ID，不会指向同名副本。
-                {moving && '指向被移动卡片的引用将失效。'}网页链接不含离线副本。
+                {moving && '指向被移动卡片的引用将失效。'}
               </p>
               {blocked && <p role="alert">{blocked}</p>}
             </div>
@@ -545,6 +546,12 @@ export default function TransferCardsDialog({
               {whole ? '请改用仅传输卡片分批操作。' : '请取消部分卡片后分批操作。'}
             </p>
           )}
+          <p>
+            网页链接的离线正文和截图不会随行。
+            {moving
+              ? '包含离线副本的卡片不能移动；请保留源卡，改用复制。'
+              : '请保留源卡，以便继续访问。'}
+          </p>
           <div className="copy-destination">
             <label>
               目标画布

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MAX_ZONES, type BoardMoveRequest } from '@atlasdesk/shared';
 import { expect, it } from 'vitest';
+import { fixturePng } from '../../tests/fixtures/raster-fixture.js';
 import { demoNodeId, temporaryBoard } from '../../tests/fixtures/temporary-board.js';
 import { BoardLibrary } from '../src/storage/board-library.js';
 import { BoardStore } from '../src/storage/board-store.js';
@@ -174,3 +175,134 @@ it('guards whole-zone membership, locks, grouping, staging and undo against late
     await other.dispose();
   }
 });
+
+it.each(['single', 'batch', 'zone'] as const)(
+  'protects offline page copies during a %s transfer, retry, restart and undo',
+  async (scope) => {
+    const folder = await temporaryBoard();
+    const other = await temporaryBoard(false);
+    let source = await BoardStore.open(folder.root);
+    let target = await BoardStore.open(other.root, { init: true });
+    const id = randomUUID();
+    const url = 'https://example.com/offline';
+    const zone = { id: randomUUID(), title: 'Archive', x: 500, y: 500, width: 940, height: 550 };
+    const savedAt = '2026-12-13T00:00:00Z';
+    try {
+      await source.createLink({ id, url, expectedRevision: 0, x: 50, y: 400 });
+      if (scope === 'zone') {
+        await source.arrange({
+          expectedRevision: 1,
+          zoneOps: [{ op: 'upsert', zone }],
+          moves: [
+            { nodeId: id, zoneId: zone.id, x: 560, y: 565 },
+            { nodeId: demoNodeId, zoneId: zone.id, x: 960, y: 565 },
+          ],
+        });
+      }
+      const { boardId: targetBoardId } = target.read();
+      const move: BoardMoveRequest = {
+        operationId: randomUUID(),
+        targetBoardId,
+        targetZoneId: null,
+        ...(scope === 'zone' && { sourceZoneId: zone.id }),
+        sourceRevision: source.read().revision,
+        targetRevision: 0,
+        savedOnly: false,
+        sourceLayout: 'keep',
+        nodeIds: scope === 'single' ? [id] : [id, demoNodeId],
+      };
+      const mappings = move.nodeIds.map((sourceNodeId) => ({
+        sourceNodeId,
+        targetNodeId: randomUUID(),
+      }));
+      const targetId = mappings[0]!.targetNodeId;
+      await target.previewMove(source, move);
+      // A legacy/staged move can already have committed its target. A page save doesn't bump
+      // the board revision, so checking only revisions at finish is insufficient.
+      await target.copyCards(source, move, mappings);
+      const article = { text: 'Offline content', url, savedAt };
+      const screenshot = { ext: 'png' as const, data: fixturePng.toString('base64'), url, savedAt };
+      const saved =
+        scope === 'batch'
+          ? await source.updatePageCopy(
+              id,
+              {
+                action: 'upload',
+                data: screenshot.data,
+                version: null,
+                expectedRevision: move.sourceRevision,
+              },
+              url,
+              { screenshot },
+            )
+          : await source.updatePageCopy(
+              id,
+              { action: 'capture', version: null, expectedRevision: move.sourceRevision },
+              url,
+              { article },
+            );
+      expect(source.read().revision).toBe(move.sourceRevision);
+      const initial = source.read();
+      expect(await target.pageCopy(targetId)).toEqual({ source: url, version: null });
+      const state = { code: 'MOVE_PAGE_COPY_BLOCKED' };
+      await source.close();
+      await target.close();
+      source = await BoardStore.open(folder.root);
+      target = await BoardStore.open(other.root);
+      await expect(source.finishMove(target, move, mappings, 'move')).rejects.toMatchObject(state);
+      expect(source.read()).toEqual(initial);
+      expect(await source.pageCopy(id)).toEqual(saved);
+      await expect(target.previewMove(source, move)).rejects.toMatchObject(state);
+      await expect(
+        target.copyCards(
+          source,
+          { ...move, targetRevision: 1, operationId: randomUUID() },
+          mappings,
+        ),
+      ).rejects.toMatchObject(state);
+      // If the archived JSON is damaged, don't silently treat it as absence.
+      const pagePath = join(folder.root, 'page-copies', id + '.json');
+      const original = await readFile(pagePath);
+      if (scope === 'single') {
+        await writeFile(pagePath, '{broken');
+        await expect(source.finishMove(target, move, mappings, 'move')).rejects.toMatchObject(
+          state,
+        );
+        expect(await readFile(pagePath, 'utf8')).toBe('{broken');
+        await writeFile(pagePath, original);
+      }
+      const kept = await source.finishMove(target, move, mappings, 'copy');
+      expect(kept.outcome).toBe('copied');
+      const targetSaved = await target.updatePageCopy(
+        targetId,
+        { action: 'capture', version: null, expectedRevision: 1 },
+        url,
+        { article },
+      );
+      await expect(source.undoTransfer(target, move, mappings)).rejects.toMatchObject({
+        code: 'UNDO_CONFLICT',
+      });
+      expect(await target.pageCopy(targetId)).toEqual(targetSaved);
+      await target.updatePageCopy(
+        targetId,
+        { action: 'remove', part: 'article', version: targetSaved.version, expectedRevision: 1 },
+        url,
+        {},
+      );
+      await source.undoTransfer(target, move, mappings);
+      expect(await source.pageCopy(id)).toEqual(saved);
+      expect(target.read().nodes).toHaveLength(0);
+      await expect(
+        readFile(join(other.root, 'page-copies', targetId + '.json')),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(await readFile(pagePath)).toEqual(original);
+    } finally {
+      await source.close();
+      await target.close();
+      await folder.dispose();
+      await other.dispose();
+    }
+  },
+);

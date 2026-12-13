@@ -537,7 +537,8 @@ export function createBoardMcp(
       },
       (request) =>
         result(
-          async () => (await targetBoard(request.targetBoardId)).previewMove(store, request),
+          // The legacy preview has no mode and also serves copies. Only move execution blocks.
+          async () => (await targetBoard(request.targetBoardId)).previewMove(store, request, false),
           true,
         ),
     );

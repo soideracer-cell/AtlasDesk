@@ -1,14 +1,18 @@
+/* global URL, window, document, DataTransfer, File, ClipboardEvent, fetch, AbortController */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, access } from 'node:fs/promises';
 import { join, basename } from 'node:path';
+import process from 'node:process';
+import console from 'node:console';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from '@playwright/test';
 import { launchMcp } from '../../server/test/mcp-client.ts';
 
-const [fixture, app, port] = process.argv.slice(2);
+const [fixture, app, port, mode] = process.argv.slice(2);
+const noteHeading = 'Candidate save after restart';
 assert(
   fixture && app && /^\d+$/.test(port ?? '') && /^atlasdesk-desktop-check-/.test(basename(fixture)),
 );
@@ -26,11 +30,39 @@ try {
   assert.equal(new URL(page.url()).origin, boardUrl);
   assert.equal(new URL(page.url()).hash, '');
   assert.equal(await page.evaluate(() => window.atlasDeskCloseStatus?.()), 'ready');
+  if (mode === 'reopen') {
+    await page.getByRole('heading', { name: noteHeading, exact: true }).waitFor();
+    await page.getByText('fixture.csv', { exact: true }).first().waitFor();
+    await writeFile(
+      join(fixture, 'evidence', 'saved-after-restart'),
+      'Saved note and CSV visible after restart.\n',
+    );
+    console.log('Saved note and CSV visible in the reopened desktop window.');
+    process.exit(0);
+  }
 
   const csv = 'category,amount\npaper,12\nink,8\n';
   const source = join(fixture, 'fixture.csv');
   await writeFile(source, csv);
   const toolbar = page.getByRole('group', { name: '画布工具栏' });
+  const { version } = JSON.parse(await readFile(join(app, 'frontend', 'package.json'), 'utf8'));
+  const boardMenu = page.getByRole('button', { name: '画布菜单' });
+  await boardMenu.click();
+  await page.getByText('AtlasDesk v' + version, { exact: true }).waitFor();
+  await boardMenu.click();
+  await toolbar.getByRole('button', { name: '新建便签' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByRole('button', { name: '源码', exact: true }).click();
+  await editor.getByRole('textbox', { name: 'Markdown 原文' }).fill('# Candidate initial note');
+  await editor.getByRole('button', { name: '保存便签' }).click();
+  const note = page.locator('article.canvas-node-markdown').filter({
+    has: page.getByRole('heading', { name: 'Candidate initial note', exact: true }),
+  });
+  await note.getByRole('button', { name: '编辑', exact: true }).click();
+  await editor.getByRole('button', { name: '源码', exact: true }).click();
+  await editor.getByRole('textbox', { name: 'Markdown 原文' }).fill('# ' + noteHeading);
+  await editor.getByRole('button', { name: '保存便签' }).click();
+  await page.getByRole('heading', { name: noteHeading, exact: true }).waitFor();
   await toolbar.getByRole('button', { name: '导入', exact: true }).click();
   const chooser = page.waitForEvent('filechooser');
   await toolbar.getByRole('button', { name: '导入文件', exact: true }).click();

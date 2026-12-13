@@ -96,6 +96,12 @@ public static class AtlasDeskEvidenceWindow {
     $restarted = Start-Process -FilePath $exe -PassThru
     $started += $restarted
     Wait-Until { Test-Url $health } 'The desktop host could not reopen the saved board.'
+    Wait-Until { Test-Url "http://127.0.0.1:$debugPort/json/list" } 'The reopened WebView did not start.'
+    $recheck = Start-Process -FilePath $node -ArgumentList ($args + 'reopen') -WorkingDirectory (Join-Path $PSScriptRoot '..\..') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $evidence 'restart.log') -RedirectStandardError (Join-Path $evidence 'restart-error.log') -PassThru
+    $started += $recheck
+    if (!$recheck.WaitForExit(20000) -or $recheck.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $evidence 'saved-after-restart'))) {
+        throw 'The actual reopened window did not confirm the saved data.'
+    }
     $restarted.Kill()
     $restarted.WaitForExit()
     Wait-Until { !(Test-Path -LiteralPath $lock) -and !(Test-Url $health) } 'The abrupt close left its service or lock alive.'

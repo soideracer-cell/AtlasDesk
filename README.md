@@ -12,7 +12,9 @@ AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支
 
 带 `portable.flag` 的应用首次启动时，会在应用目录旁创建 `AtlasDesk-Data/`。`Board/` 存放画布及附件，`Inbox/` 用于待导入文件。换电脑时，退出 AtlasDesk，再将应用目录和 `AtlasDesk-Data/` 一起复制。若使用 Agent，在新电脑打开画布后点击「连接 Agent」，获取当前路径的 MCP 配置。标准 Windows 包使用 `%LOCALAPPDATA%\AtlasDesk\Board` 和 `%LOCALAPPDATA%\AtlasDesk\Inbox`。
 
-维护者可在 Windows x64 上用 Node.js 24、pnpm 和 PowerShell 7 运行 `pwsh -File scripts/package-windows.ps1 -Portable` 重新生成便携应用 ZIP 和 SHA-256 校验文件。省略 `-Portable` 可生成标准包。构建时获取随包分发的 Node.js 许可证，打包后的程序可离线启动。
+维护者可在 Windows x64 上用 Node.js 24、pnpm 和 PowerShell 7 运行 `pwsh -File scripts/package-windows.ps1 -Portable` 重新生成便携应用 ZIP 和 SHA-256 校验文件。省略 `-Portable` 可生成标准包。构建从已提交的 Git 源码归档开始，不读取工作区旧 `dist/` 或未跟踪文件。可用 `-OfflineDependencies` 复用现有 pnpm 缓存、用 `-OutputDirectory` 选择独立输出目录。构建会获取随包分发的 Node.js 许可证；包内 Node 和生产依赖已自带，程序本身可离线启动。
+
+打包脚本在公开输出前逐项核对实际 ZIP 的 CRC、哈希和必需文件，并扫描无扩展名和二进制成员中的构建机路径。可用 `pwsh -File scripts/windows/verify-archive.ps1 -Archive <ZIP> -Portable` 复核，`scripts/windows/test-package-privacy.ps1` 跑合成回归。从包内 `BUILD-INFO.json` 核对源码提交；应用版本显示在「画布菜单」。候选包并不代表正式发布。
 
 离线准备好相同的 Microsoft.Web.WebView2 1.0.3537.50 NuGet 包后，可用 `-WebViewSdkPackage <路径>` 指定 SDK；构建会校验 SHA-256。目标电脑优先使用正常安装的 Evergreen。调试时可在当前进程设 `ATLASDESK_WEBVIEW_RUNTIME` 指向微软 Fixed Version 的解压目录；没有 Evergreen 时，也可在 EXE 旁放独立的 `WebView2Runtime/`（其内直接是 `msedgewebview2.exe`）。两种方法都不会修改系统 WebView2，普通便携包不携带固定版。需要网页截图时，可用「选择网页截图」导入本地截图。
 

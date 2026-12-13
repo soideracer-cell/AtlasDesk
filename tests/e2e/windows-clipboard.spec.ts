@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { expect } from '@playwright/test';
+import { CREATE_MANAGED_FILE_PATH } from '../../shared/src/index.js';
 import { fixturePng } from '../fixtures/raster-fixture.js';
 import { connect, test } from './board-fixture.js';
 
@@ -64,14 +65,22 @@ test('pastes a real Windows clipboard bitmap using Ctrl+V', async ({ page, fixtu
     expect(ready, errors).toEqual(['ready']);
     const saved = page.waitForResponse(
       (response) =>
-        response.request().method() === 'POST' && response.url().endsWith('/nodes/image'),
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === CREATE_MANAGED_FILE_PATH,
     );
     await page.keyboard.press('Control+V');
-    expect((await saved).status()).toBe(201);
+    const result = await saved;
+    expect(result.status(), await result.text()).toBe(201);
+    expect(await result.json()).toMatchObject({ revision: 1, node: { kind: 'image' } });
     const image = page.getByRole('img', { name: '画布图片' });
     await expect
-      .poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth))
-      .toBe(16);
+      .poll(() =>
+        image.evaluate((element: HTMLImageElement) => [
+          element.naturalWidth,
+          element.naturalHeight,
+        ]),
+      )
+      .toEqual([16, 12]);
     await expect(image).toHaveAttribute('src', /^blob:/);
   } finally {
     clipboard.stdin.end();

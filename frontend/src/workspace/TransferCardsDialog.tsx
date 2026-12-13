@@ -20,7 +20,7 @@ import {
   type BoardSummary,
   type CanvasNode,
 } from '@atlasdesk/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { localHeaders } from '../api/local-headers.js';
 
 function cardLabel(node: CanvasNode) {
@@ -30,6 +30,7 @@ function cardLabel(node: CanvasNode) {
 }
 
 const errors: Record<string, string> = {
+  REGION_LOCKED: '分区已锁定，请先解锁或调整选择。',
   REVISION_CONFLICT: '源或目标画布已更新，请重新预览。',
   BOARD_LIMIT_EXCEEDED: '目标画布容量不足。',
   ZONE_NO_SPACE: '目标位置没有足够空位，可选择另一个分区或画布空白处。',
@@ -156,6 +157,7 @@ function PlacementPreview({
 
 export default function TransferCardsDialog({
   mode,
+  initialIds,
   board,
   boards,
   token,
@@ -164,6 +166,7 @@ export default function TransferCardsDialog({
   openBoard,
 }: {
   mode: 'copy' | 'move';
+  initialIds: readonly string[];
   board: BoardState;
   boards: readonly BoardSummary[];
   token: string;
@@ -178,12 +181,12 @@ export default function TransferCardsDialog({
   const key = `atlasdesk.pending-${mode}.${board.boardId}`;
   const [retry, setRetry] = useState(() => pendingRequest(key, mode));
   const [loadingMoves, setLoadingMoves] = useState(moving);
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(initialIds));
   const [targetId, setTargetId] = useState(() => boards[0]?.id ?? '');
   const [zoneId, setZoneId] = useState('');
   const [sourceLayout, setSourceLayout] = useState<BoardMoveSelection['sourceLayout']>('keep');
   const [target, setTarget] = useState<BoardState | null>(null);
-  const [preview, setPreview] = useState<{
+  const [lastPreview, setPreview] = useState<{
     request: BoardCopySelection | BoardMoveSelection;
     plan: BoardCopyPreview | BoardMovePreview;
   } | null>(null);
@@ -191,7 +194,33 @@ export default function TransferCardsDialog({
   const [result, setResult] = useState<BoardCopyResult | BoardMoveResult | null>(null);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState('');
-  const labels = new Map(board.nodes.map((node) => [node.id, cardLabel(node)]));
+  const preview = lastPreview?.request.sourceRevision === board.revision ? lastPreview : null;
+  const { labels, groups } = useMemo(() => {
+    const labels = new Map<string, string>();
+    const members = new Map<string | null, string[]>();
+    for (const node of board.nodes) {
+      labels.set(node.id, cardLabel(node));
+      const ids = members.get(node.zoneId) ?? [];
+      ids.push(node.id);
+      members.set(node.zoneId, ids);
+    }
+    const groups = [...board.zones, { id: null, title: '未分区' }]
+      .map(({ id, title }) => ({ id, title, ids: members.get(id) ?? [] }))
+      .filter((group) => group.ids.length);
+    return { labels, groups };
+  }, [board.nodes, board.zones]);
+  const [expanded, setExpanded] = useState(
+    () => new Set(groups.filter(({ ids }) => ids.length <= 20).map(({ id }) => id)),
+  );
+  function changeSelection(ids: readonly string[], checked: boolean) {
+    const next = new Set(selected);
+    for (const id of ids) {
+      if (checked) next.add(id);
+      else next.delete(id);
+    }
+    setSelected(next);
+    resetPreview();
+  }
   const nodeIds = board.nodes.filter(({ id }) => selected.has(id)).map(({ id }) => id);
   const availableTarget = target?.boardId === targetId ? target : null;
 
@@ -283,7 +312,7 @@ export default function TransferCardsDialog({
   }
 
   async function showPreview() {
-    if (!nodeIds.length || !availableTarget) return;
+    if (!nodeIds.length || nodeIds.length > MAX_COPY_CARDS || !availableTarget) return;
     const request = {
       targetBoardId: targetId,
       targetZoneId: zoneId || null,
@@ -399,25 +428,61 @@ export default function TransferCardsDialog({
       ) : (
         <>
           <fieldset className="copy-card-options" disabled={pending}>
-            <legend>选择卡片{nodeIds.length > 0 && `（${nodeIds.length}）`}</legend>
-            {board.nodes.map(({ id }) => (
-              <label key={id}>
-                <input
-                  type="checkbox"
-                  checked={selected.has(id)}
-                  disabled={!selected.has(id) && selected.size >= MAX_COPY_CARDS}
-                  onChange={(event) => {
-                    const next = new Set(selected);
-                    if (event.currentTarget.checked) next.add(id);
-                    else next.delete(id);
-                    setSelected(next);
-                    resetPreview();
-                  }}
-                />
-                <span>{labels.get(id)}</span>
-              </label>
-            ))}
+            <legend>仅卡片 · 已选 {nodeIds.length} 张</legend>
+            {groups.map(({ id, title, ids }) => {
+              const count = ids.reduce((sum, key) => sum + Number(selected.has(key)), 0);
+              return (
+                <div key={id ?? 'outside'}>
+                  <div className="copy-group">
+                    <label>
+                      <input
+                        type="checkbox"
+                        aria-label={`全选 ${title}`}
+                        checked={count === ids.length}
+                        ref={(input) => {
+                          if (input) input.indeterminate = count > 0 && count < ids.length;
+                        }}
+                        onChange={(event) => changeSelection(ids, event.currentTarget.checked)}
+                      />
+                      <strong>{title}</strong>{' '}
+                      <span>
+                        {count}/{ids.length}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      aria-expanded={expanded.has(id)}
+                      aria-label={`${expanded.has(id) ? '收起' : '展开'} ${title}`}
+                      onClick={() => {
+                        const next = new Set(expanded);
+                        if (next.has(id)) next.delete(id);
+                        else next.add(id);
+                        setExpanded(next);
+                      }}
+                    >
+                      {expanded.has(id) ? '收起' : '展开'}
+                    </button>
+                  </div>
+                  {expanded.has(id) &&
+                    ids.map((key) => (
+                      <label key={key} className="copy-member">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(key)}
+                          onChange={(event) => changeSelection([key], event.currentTarget.checked)}
+                        />
+                        <span>{labels.get(key)}</span>
+                      </label>
+                    ))}
+                </div>
+              );
+            })}
           </fieldset>
+          {nodeIds.length > MAX_COPY_CARDS && (
+            <p role="alert">
+              已选 {nodeIds.length} 张，每次最多 {MAX_COPY_CARDS} 张。请取消部分卡片后分批操作。
+            </p>
+          )}
           <div className="copy-destination">
             <label>
               目标画布
@@ -493,7 +558,9 @@ export default function TransferCardsDialog({
           <div className="link-title-actions">
             <button
               type="button"
-              disabled={pending || !availableTarget || !nodeIds.length}
+              disabled={
+                pending || !availableTarget || !nodeIds.length || nodeIds.length > MAX_COPY_CARDS
+              }
               onClick={() => void showPreview()}
             >
               预览落位

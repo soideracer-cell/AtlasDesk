@@ -89,7 +89,7 @@ for (const layout of ['keep', 'compact'] as const) {
       const remaining = imported.nodes.find(
         (node) => node.kind === 'file' && node.name === remainingName,
       );
-      if (!remaining) throw new Error('Missing remaining source card');
+      if (remaining?.kind !== 'file') throw new Error('Missing remaining source card');
       await makeZone(sourceId, {
         expectedRevision: imported.revision,
         zoneOps: [{ op: 'upsert', zone: sourceZone }],
@@ -108,10 +108,14 @@ for (const layout of ['keep', 'compact'] as const) {
         await page.getByRole('button', { name: '画布菜单' }).click();
         await page.getByRole('button', { name: '移动到画布', exact: true }).click();
       };
-      await openMove();
+      await page.getByRole('button', { name: '移动分区 源文件区' }).click();
+      const region = page.getByRole('group', { name: '分区设置 源文件区' });
+      await region.screenshot({ path: test.info().outputPath('region.png') });
+      await region.getByRole('button', { name: '移动全区卡片到画布' }).click();
       const dialog = page.getByRole('dialog', { name: '移动到画布' });
-      await dialog.getByRole('checkbox', { name: pdfName }).check();
-      await dialog.getByRole('checkbox', { name: noteName }).check();
+      await expect(dialog.getByRole('checkbox', { name: '全选 源文件区' })).toBeChecked();
+      await dialog.getByRole('checkbox', { name: remainingName }).uncheck();
+      await expect(dialog).toContainText('已选 2 张');
       await dialog.getByLabel('目标分区').selectOption({ label: zone.title });
       await dialog.getByLabel('源分区处理').selectOption(layout);
       await dialog.getByRole('button', { name: '预览落位' }).click();
@@ -174,6 +178,9 @@ for (const layout of ['keep', 'compact'] as const) {
       expect(stage).toBeDefined();
       expect(await readFile(targetPath)).toEqual(stage);
       const movedSource = await parse(sourcePath);
+      expect(await readFile(join(folder.root, 'files', remaining.id, remaining.name), 'utf8')).toBe(
+        'stays on source',
+      );
       expect(movedSource.nodes).toHaveLength(1);
       expect(movedSource.nodes[0]).toMatchObject({
         id: remaining.id,

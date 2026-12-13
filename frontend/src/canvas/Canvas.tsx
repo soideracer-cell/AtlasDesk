@@ -207,11 +207,12 @@ const importSizes = { markdown: MARKDOWN_NODE_SIZE, image: IMAGE_NODE_SIZE, file
 const fileLimitLabels = { markdown: '128 KiB', image: '10 MiB', file: '25 MiB' };
 
 interface CanvasProps {
+  openTransfer?: (mode: 'copy' | 'move', ids: readonly string[]) => void;
   token: string;
   board: BoardState;
   actions: BoardActions;
   navigation: Navigation;
-  boardControls: ReactNode;
+  boardControls: (fromSelection: ((mode: 'copy' | 'move') => void) | null) => ReactNode;
   sessionControls: ReactNode;
 }
 
@@ -231,6 +232,7 @@ function displayedPosition(element: HTMLElement, node: Point): Point {
 }
 
 export function Canvas({
+  openTransfer,
   token,
   board,
   actions,
@@ -363,6 +365,13 @@ export function Canvas({
     () => browser.cards.filter(({ id }) => cardSelection.has(id)),
     [browser.cards, cardSelection],
   );
+  const transferSelection = openTransfer
+    ? (mode: 'copy' | 'move') =>
+        openTransfer(
+          mode,
+          selectedCards.map(({ id }) => id),
+        )
+    : null;
   const selectionLocked = selectedCards.some(({ zoneId }) => zoneId !== null && locked.has(zoneId));
   const translatingSelection = preview?.kind === 'selection' ? preview : undefined;
   const translatingIds = new Set(translatingSelection?.nodeIds);
@@ -2082,6 +2091,26 @@ export function Canvas({
               >
                 {browser.filtered ? '全选分区内匹配卡片' : '全选分区卡片'}
               </button>
+              {openTransfer &&
+                (['copy', 'move'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={
+                      !selectedMembers || reflowBusy || (mode === 'move' && selectedZoneLocked)
+                    }
+                    onClick={() =>
+                      openTransfer(
+                        mode,
+                        board.nodes
+                          .filter((node) => node.zoneId === selectedZone.id)
+                          .map((node) => node.id),
+                      )
+                    }
+                  >
+                    {mode === 'copy' ? '复制' : '移动'}全区卡片到画布
+                  </button>
+                ))}
               <RegionControls
                 key={selectedZone.id}
                 settings={selectedZone.settings}
@@ -2247,6 +2276,7 @@ export function Canvas({
       />
       {selectedCards.length > 0 && !layoutPreviewOpen && !drawingZone && !zoneDraft && (
         <SelectionToolbar
+          openTransfer={transferSelection ?? undefined}
           share={(selection) => shareManager.current?.open(selection)}
           cards={selectedCards}
           locked={locked}
@@ -2452,7 +2482,7 @@ export function Canvas({
   return (
     <>
       <header className="desktop-header workspace-header">
-        {boardControls}
+        {boardControls(transferSelection)}
         <CanvasToolbar
           disabled={!!waiting || mediaBusy || !inCanvas}
           drawingZone={drawingZone}

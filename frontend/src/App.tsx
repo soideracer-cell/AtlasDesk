@@ -543,20 +543,27 @@ function BoardSession({
 }) {
   const { board, connection, actions } = useBoard(token, onExpired, boardId);
   const [showAgentConnection, setShowAgentConnection] = useState(false);
-  const [transferMode, setTransferMode] = useState<'copy' | 'move' | null>(null);
+  const [transfer, setTransfer] = useState<{
+    mode: 'copy' | 'move';
+    ids: readonly string[];
+  } | null>(null);
+  function openTransfer(mode: 'copy' | 'move', ids: readonly string[]) {
+    setTransfer({ mode, ids });
+  }
   const [showTransferUndo, setShowTransferUndo] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [showHealth, setShowHealth] = useState(false);
   const [historyFeedback, setHistoryFeedback] = useState('');
-  const controls = boardControls(
-    board ? () => setShowAgentConnection(true) : null,
-    board && copyTargets.length ? setTransferMode : null,
-    board && copyTargets.length ? () => setShowTransferUndo(true) : null,
-    board ? () => setShowHistory(true) : null,
-    board ? () => setShowTrash(true) : null,
-    board ? () => setShowHealth(true) : null,
-  );
+  const controls = (fromSelection: ((mode: 'copy' | 'move') => void) | null) =>
+    boardControls(
+      board ? () => setShowAgentConnection(true) : null,
+      fromSelection,
+      board && copyTargets.length ? () => setShowTransferUndo(true) : null,
+      board ? () => setShowHistory(true) : null,
+      board ? () => setShowTrash(true) : null,
+      board ? () => setShowHealth(true) : null,
+    );
 
   useEffect(() => {
     if (!board) return;
@@ -615,6 +622,7 @@ function BoardSession({
     <>
       {board ? (
         <Canvas
+          openTransfer={copyTargets.length ? openTransfer : undefined}
           token={token}
           board={board}
           actions={actions}
@@ -624,7 +632,7 @@ function BoardSession({
         />
       ) : (
         <header className="desktop-header workspace-header">
-          {controls}
+          {controls(null)}
           {sessionControls}
         </header>
       )}
@@ -664,15 +672,16 @@ function BoardSession({
       {showHealth && (
         <DataHealthDialog token={token} onExpired={onExpired} close={() => setShowHealth(false)} />
       )}
-      {transferMode && board && (
+      {transfer && board && (
         <Suspense fallback={null}>
           <TransferCardsDialog
-            mode={transferMode}
+            mode={transfer.mode}
+            initialIds={transfer.ids}
             board={board}
             boards={copyTargets}
             token={token}
             onExpired={onExpired}
-            close={() => setTransferMode(null)}
+            close={() => setTransfer(null)}
             openBoard={selectBoard}
           />
         </Suspense>

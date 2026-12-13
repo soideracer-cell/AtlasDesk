@@ -23,6 +23,7 @@ const labels = {
 } satisfies Record<SelectionAction, string>;
 
 export function SelectionToolbar({
+  openTransfer,
   share,
   cards,
   createZone,
@@ -35,6 +36,7 @@ export function SelectionToolbar({
   align,
   tag,
 }: {
+  openTransfer?: (mode: 'copy' | 'move') => void;
   share: (selection: CardSelection) => void;
   cards: readonly CanvasNode[];
   createZone: () => void;
@@ -74,6 +76,20 @@ export function SelectionToolbar({
         >
           共享选区
         </button>
+        {openTransfer && (
+          <>
+            <button type="button" disabled={busy} onClick={() => openTransfer('copy')}>
+              复制到画布
+            </button>
+            <button
+              type="button"
+              disabled={busy || lockedCount > 0}
+              onClick={() => openTransfer('move')}
+            >
+              移动到画布
+            </button>
+          </>
+        )}
         {lockedCount > 0 && (
           <span>其中 {lockedCount} 张已锁定，可编辑标签，调整布局需先解锁。</span>
         )}

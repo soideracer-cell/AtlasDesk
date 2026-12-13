@@ -5,6 +5,8 @@ import { expect } from '@playwright/test';
 import {
   BoardState,
   SELECTION_PATH,
+  ARRANGE_PATH,
+  BOARD_HEADER,
   type LinkNode,
   type Point,
   type Zone,
@@ -330,6 +332,114 @@ test('creates a zone from only the triangle vertices in one undoable operation',
     await page.getByRole('button', { name: '创建分区', exact: true }).click();
     await expect(page.getByText('画布已有更新，请重新确认分区范围。')).toBeVisible();
     expect(await read()).toEqual(current);
+  } finally {
+    await app?.stop();
+    await fixture.dispose();
+  }
+});
+
+test('transfers a mixed marquee selection and adjusts whole zones without truncating', async ({
+  page,
+}, info) => {
+  const fixture = await temporaryBoard(false);
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  try {
+    await Promise.all([mkdir(join(fixture.root, 'notes')), mkdir(join(fixture.root, 'assets'))]);
+    const zones = ['项目', '参考', '素材'].map((title, i) => ({
+      title,
+      id: randomUUID(),
+      x: 40 + i * 340,
+      y: 45,
+      width: 330,
+      height: i === 2 ? 10500 : 350,
+    }));
+    const nodes: LinkNode[] = Array.from({ length: 207 }, (_, i) => ({
+      kind: 'link',
+      id: randomUUID(),
+      title: '资料 ' + (i + 1),
+      url: 'https://example.test/' + i,
+      favicon: null,
+      x: i < 6 ? 70 + i * 105 : 760 + (i % 2) * 120,
+      y: i < 6 ? 150 : 150 + Math.floor((i - 6) / 2) * 100,
+      width: 82,
+      height: 60,
+      zoneId: zones[i < 3 ? 0 : i < 6 ? 1 : 2]!.id,
+    }));
+    const board: BoardState = {
+      schemaVersion: 11,
+      boardId: randomUUID(),
+      revision: 0,
+      zones,
+      nodes,
+    };
+    await writeFile(join(fixture.root, 'board.json'), JSON.stringify(board));
+    app = await startBoard(fixture.root);
+    await page.goto(app.origin);
+    await connect(page, app.token);
+    const picker = page.getByRole('combobox', { name: '画布', exact: true });
+    for (const name of ['归档', '备份']) {
+      await page.getByRole('button', { name: '新建画布' }).click();
+      await page.getByRole('textbox', { name: '画布名称' }).fill(name);
+      await page.getByRole('button', { name: '创建画布', exact: true }).click();
+      await expect(picker.locator('option:checked')).toHaveText(name);
+    }
+    await picker.selectOption(board.boardId);
+    await page.getByRole('button', { name: '框选', exact: true }).click();
+    const bounds = (await page.getByRole('region', { name: '画布' }).boundingBox())!;
+    await page.mouse.move(bounds.x + 55, bounds.y + 128);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 580, bounds.y + 235, { steps: 6 });
+    await page.mouse.up();
+    const bar = page.getByRole('group', { name: '选区工具栏' });
+    await expect(bar).toContainText('已选 5 张');
+    await bar.screenshot({ path: info.outputPath('bar.png') });
+    await bar.getByRole('button', { name: '移动到画布' }).click();
+    const dialog = page.getByRole('dialog', { name: '移动到画布' });
+    const box = (name: string) => dialog.getByRole('checkbox', { name, exact: true });
+    await expect(dialog.locator('.copy-member:has(:checked)')).toHaveText([
+      '资料 1',
+      '资料 2',
+      '资料 3',
+      '资料 4',
+      '资料 5',
+    ]);
+    const preview = dialog.getByRole('button', { name: '预览落位' });
+    const confirm = dialog.getByRole('button', { name: '确认移动' });
+    await preview.click();
+    await expect(confirm).toBeVisible();
+    await dialog.screenshot({ path: info.outputPath('mixed.png') });
+    await dialog.getByLabel('目标画布').selectOption({ index: 1 });
+    await expect(confirm).toHaveCount(0);
+    await preview.click();
+    await expect(confirm).toBeVisible();
+    await box('全选 参考').click();
+    await expect(confirm).toHaveCount(0);
+    await expect(dialog).toContainText('已选 6 张');
+    await box('全选 参考').uncheck();
+    await box('全选 项目').uncheck();
+    await expect(preview).toBeDisabled();
+    await box('全选 素材').check();
+    await expect(dialog.getByRole('alert')).toContainText('201 张，每次最多 200 张');
+    await expect(preview).toBeDisabled();
+    await dialog.getByRole('button', { name: '展开 素材' }).click();
+    await box('资料 7').uncheck();
+    await expect(preview).toBeEnabled();
+    await dialog.getByRole('button', { name: '关闭' }).click();
+    await bar.getByRole('button', { name: '移动到画布' }).click();
+    await expect(dialog).toContainText('已选 5 张');
+    await preview.click();
+    await expect(confirm).toBeVisible();
+    const update = await page.request.post(app.origin + ARRANGE_PATH, {
+      headers: { Authorization: 'Bearer ' + app.token, [BOARD_HEADER]: board.boardId },
+      data: {
+        expectedRevision: 0,
+        moves: [],
+        zoneOps: [{ op: 'upsert', zone: { ...zones[0], title: '项目归集' } }],
+      },
+    });
+    expect(update.ok(), await update.text()).toBe(true);
+    await expect(confirm).toHaveCount(0);
+    await expect(box('全选 项目归集')).toBeChecked();
   } finally {
     await app?.stop();
     await fixture.dispose();

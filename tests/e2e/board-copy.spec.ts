@@ -63,10 +63,22 @@ test('copies PDF and Markdown into a target zone and opens both versions after r
     const sourceBefore = await readFile(join(folder.root, 'board.json'));
     const targetBefore = await readFile(join(targetRoot, 'board.json'));
 
+    await pdfCard.click({ modifiers: ['Control'], position: { x: 8, y: 8 } });
+    const bar = page.getByRole('group', { name: '选区工具栏' });
+    await bar.getByRole('button', { name: '复制到画布' }).click();
+    const single = page.getByRole('dialog', { name: '复制到画布' });
+    await expect(single.getByRole('checkbox', { name: pdfName })).toBeChecked();
+    await expect(single.getByRole('checkbox', { name: noteName })).not.toBeChecked();
+    await single.getByRole('checkbox', { name: noteName }).check();
+    await single.getByRole('button', { name: '关闭' }).click();
     await page.getByRole('button', { name: '画布菜单' }).click();
-    await page.getByRole('button', { name: '复制到画布', exact: true }).click();
+    await page
+      .getByRole('group', { name: '画布操作' })
+      .getByRole('button', { name: '复制到画布', exact: true })
+      .click();
     const dialog = page.getByRole('dialog', { name: '复制到画布' });
-    await dialog.getByRole('checkbox', { name: pdfName }).check();
+    await expect(dialog.getByRole('checkbox', { name: pdfName })).toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: noteName })).not.toBeChecked();
     await dialog.getByRole('checkbox', { name: noteName }).check();
     await dialog.getByLabel('目标分区').selectOption({ label: '文档归档' });
     await dialog.getByRole('button', { name: '预览落位' }).click();

@@ -26,6 +26,10 @@ type Session = AgentAccessResponse['connections'][number];
 export interface AgentAccess {
   grant?: AgentGrant;
   cursorScope?: string;
+  batchShare?: (
+    board: BoardState,
+    id: string,
+  ) => { nodeIds: string[]; initial: number; generation: string };
   selection?: (board: BoardState, selector: true | string) => Record<string, unknown>;
   assertActive(): void;
 }
@@ -47,6 +51,7 @@ export class AgentRegistry {
   private readonly shares = new Map<
     string,
     {
+      generation: string;
       connection: string;
       name: string;
       nodeIds: string[];
@@ -67,7 +72,7 @@ export class AgentRegistry {
       throw new BoardError('REVISION_CONFLICT', 'Board revision has changed', board.revision);
     const nodeIds = this.available(connection, board, input.nodeIds);
     if (!nodeIds.length) throw new BoardError('AGENT_ACCESS_DENIED', 'No authorized selection');
-    this.shares.set(id, { connection, name, nodeIds, end });
+    this.shares.set(id, { generation: randomUUID(), connection, name, nodeIds, end });
     return nodeIds;
   }
 
@@ -198,6 +203,11 @@ export class AgentRegistry {
     const access: AgentAccess = {
       grant,
       cursorScope: grant ? randomBytes(16).toString('hex') : undefined,
+      batchShare: (board, key) => {
+        const nodeIds = this.shareCards(id, key, board);
+        const share = this.shares.get(key)!;
+        return { nodeIds, initial: share.nodeIds.length, generation: share.generation };
+      },
       selection: (board, selector) => this.readSelection(id, board, selector),
       assertActive: () => {
         if (

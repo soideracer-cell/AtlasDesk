@@ -206,6 +206,8 @@ pnpm start --data-dir $atlasData --import-root $atlasInbox
 验证连接和查看规模用 `revision({"overview":true})`，只拿写入版本用 `revision({})`。需要分区 ID、标题和数量时用 `revision({"zones":true})`。避免用无参 `snapshot` 做连接检查，它会读取整个画布和便签摘要。
 
 - 找卡片用 `search({"query":"关键词","compact":true})`，浏览用 `list({"compact":true})`。默认每页 10 个 ID 和名称，同时返回总数及版本。只统计时传 `countOnly:true`，无需逐页遍历。需要更多字段时显式指定 `fields`。
+- 单卡沿用 `get({"nodeId":"…"})`。批读用 `get({"nodeIds":["…","…"]})`（1～100 个，按首次出现去重）或 `get({"shareId":"…"})`（按共享返回顺序）。三种选择只传一种。共享编号未知时先用 `revision({"selection":"list"})`，同名按编号区分。显式 ID 含不可见卡片时整批拒绝。共享只返回当前可用卡片，数量减少时同时返回原数 `initial` 和现数 `total`。
+- 批读默认单份 JSON 摘要。`compact:false` 取单卡同等详情，`body:true` 需正文权限，仅追加便签正文。附件只给元数据。每页最多 20 项，单项上限 32 KiB，整页上限 64 KiB。长便签每段最多 3,000 个 Unicode 码点，同一 ID 按 `offset` 拼接至 `more:false`。保留原参数，将 `nextCursor` 作为 `cursor` 续读至空。版本变化需重新读取，停止共享、换连接或撤权后不能复用旧游标。
 - 读长便签用 `read_markdown({"nodeId":"…","limit":1000})`，需要继续时传回 `cursor`。只在需要完整内容时用 `get` 加 `body:true`。
 - 整理单区用 `batch_arrange` 的 `layout:"grid"` 和 `zoneId`，无需先读成员。需要全板归属才用 `snapshot({"compact":true})`。只看局部坐标可给 `list` 传 `zoneId`、`compact:true` 和 `fields:["id","x","y","width","height"]`。
 - `get`、`list_import_files`、`import_items`、`update_node` 也支持 `compact:true`。收件目录默认每页 20 项，导入按原顺序返回 `nodeIds` 并保留文件处理结果，改名省略卡片详情。写入复用返回的版本。

@@ -5,7 +5,9 @@ export const MAX_BOARD_BYTES = 8 * 1024 * 1024;
 export const MAX_NODES = 2_000;
 export const MAX_ZONES = 128;
 export const MAX_BOX_SIZE = 20_000;
-export const Id = z.uuidv4().regex(/^[0-9a-f-]{36}$/);
+export const Id = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 export const Revision = z.int().nonnegative();
 export const Axis = z.number().min(-MAX_AXIS).max(MAX_AXIS);
 const Size = z.number().positive().max(MAX_BOX_SIZE);

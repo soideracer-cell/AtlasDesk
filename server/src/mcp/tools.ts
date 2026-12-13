@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   TagNames,
   BoardMoveRequest,
@@ -132,6 +133,7 @@ export function createBoardMcp(
     defaultStore?: BoardStore;
   } = {},
 ) {
+  const batchKey = randomBytes(32);
   const { access, library } = options;
   const grant = access?.grant;
   const mcp = new McpServer(
@@ -228,17 +230,16 @@ export function createBoardMcp(
     'get',
     {
       description:
-        'One card including description and geometry. compact:true sends one JSON copy. body:true adds the full note.',
+        'Choose nodeId (details; compact:true saves tokens), nodeIds or shareId (batch summaries; compact:false details). body:true adds Markdown. Repeat with cursor=nextCursor.',
       inputSchema: GetInput,
       annotations: readOnly,
     },
-    (args) => result(() => agentGet(store, args), args.compact),
+    (args) => result(() => agentGet(store, args, batchKey), !args.nodeId || args.compact),
   );
   registerTool(
     'delete_node',
     {
-      description:
-        'Move one card and its managed file to the recycle bin at the expected revision.',
+      description: 'Recycle card and managed file.',
       inputSchema: nodeWrite,
       annotations: { destructiveHint: true, openWorldHint: false },
     },
@@ -319,8 +320,7 @@ export function createBoardMcp(
   registerTool(
     'read_markdown',
     {
-      description:
-        'Read a note. Prefer limit:1000 characters and pass nextCursor as cursor. Omitting both returns the entire note.',
+      description: 'Full note by default. Prefer limit:1000 characters, cursor=nextCursor.',
       inputSchema: grant ? ScopedMarkdownInput : MarkdownInput,
       annotations: readOnly,
     },
@@ -333,8 +333,7 @@ export function createBoardMcp(
   registerTool(
     'read_image',
     {
-      description:
-        'View a resized image card on this board for content-based grouping. Returns a JPEG preview and the original filename.',
+      description: 'JPEG preview and original filename.',
       inputSchema: nodeInput,
       annotations: readOnly,
     },
@@ -401,7 +400,7 @@ export function createBoardMcp(
     'find_free_space',
     {
       description:
-        'Find a vacant rectangle near a preferred top-left point (default origin). Does not reserve it. For a new zone call create_zone directly.',
+        'Vacancy near top-left (default origin), not reserved. New zones: use create_zone directly.',
       inputSchema: SpaceInput,
       annotations: readOnly,
     },
@@ -410,8 +409,7 @@ export function createBoardMcp(
   registerTool(
     'create_zone',
     {
-      description:
-        'Create a zone with automatic collision avoidance. Returns zone and revision. No prior layout read needed.',
+      description: 'Auto-place without collisions or prior layout read. Returns zone and revision.',
       inputSchema: CreateInput,
       annotations: { destructiveHint: false, openWorldHint: false },
     },

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { extname } from 'node:path';
 import {
   MAX_MARKDOWN_BYTES,
@@ -18,7 +18,13 @@ import {
 import { z } from 'zod';
 import { searchableNames } from '../storage/board-search.js';
 import { BoardError, type BoardStore } from '../storage/board-store.js';
-import { activeGrant, agentContext, visibleBoard } from './access-context.js';
+import {
+  denyAgent,
+  requireContent,
+  activeGrant,
+  agentContext,
+  visibleBoard,
+} from './access-context.js';
 
 export const Cursor = z.string().regex(/^\d{1,16}\.\d{1,7}\.[0-9a-f]{24}$/);
 const pageFields = {
@@ -119,7 +125,10 @@ export const SnapshotInput = z.strictObject({
   fields: Fields,
 });
 export const GetInput = z.strictObject({
-  nodeId: Id,
+  nodeId: Id.optional(),
+  nodeIds: z.array(Id).min(1).max(100).optional(),
+  shareId: Id.optional(),
+  cursor: z.string().max(80).optional(),
   body: z.boolean().optional(),
   compact: z.boolean().optional(),
 });
@@ -424,9 +433,9 @@ export async function agentSnapshot(store: BoardStore, args: SnapshotOptions) {
   };
 }
 
-export async function agentGet(
+async function singleGet(
   store: BoardStore,
-  { nodeId, body = false }: z.infer<typeof GetInput>,
+  { nodeId, body = false }: { nodeId: string; body?: boolean },
 ) {
   const details = await store.readNodeDetails(nodeId, body);
   const { node } = details;
@@ -518,5 +527,105 @@ export function agentList(board: BoardState, args: PageInput, query?: string) {
           },
     ),
     nextCursor,
+  };
+}
+
+const batchPageBytes = 64 * 1024;
+const batchItemBytes = 32 * 1024;
+const noteChunk = 3000;
+
+export async function agentGet(store: BoardStore, args: z.infer<typeof GetInput>, key: Buffer) {
+  const { nodeId, nodeIds, shareId, cursor, body = false, compact = true } = args;
+  if ([nodeId, nodeIds, shareId].filter(Boolean).length !== 1 || (nodeId && cursor !== undefined))
+    throw new BoardError(
+      'VALIDATION_ERROR',
+      'Choose nodeId, nodeIds or shareId. Cursor requires batch.',
+    );
+  if (nodeId) return singleGet(store, { nodeId, body });
+  if (body) requireContent();
+  const board = store.read();
+  const visible = visibleBoard(board);
+  const resolveShare = () =>
+    shareId ? (agentContext.getStore()?.batchShare?.(board, shareId) ?? denyAgent()) : undefined;
+  const share = resolveShare();
+  const ids = [...new Set(share?.nodeIds ?? nodeIds)];
+  const nodes = new Map(visible.nodes.map((n) => [n.id, n]));
+  if (ids.some((id) => !nodes.has(id))) denyAgent();
+
+  const scope = JSON.stringify([
+    board.boardId,
+    board.revision,
+    shareId,
+    share?.generation,
+    ids,
+    body,
+    compact,
+  ]);
+  const token = (index: number, offset: number) => {
+    const position = index + '.' + offset;
+    return (
+      position +
+      '.' +
+      createHmac('sha256', key).update(scope).update(position).digest('hex').slice(0, 32)
+    );
+  };
+  let index = 0,
+    offset = 0;
+  if (cursor !== undefined) {
+    const parts = cursor.split('.');
+    index = Number(parts[0]);
+    offset = Number(parts[1]);
+    if (cursor !== token(index, offset))
+      throw new BoardError('VALIDATION_ERROR', 'Batch changed or invalid cursor. Restart reading.');
+  }
+  const items: Record<string, unknown>[] = [];
+  // Reserve space for the envelope and cursor, counting escaped MCP text.
+  let remaining = batchPageBytes - 512;
+  while (index < ids.length && items.length < 20) {
+    const id = ids[index]!;
+    const node = nodes.get(id)!;
+    const details: Record<string, unknown> = await singleGet(store, {
+      nodeId: id,
+      body: body && node.kind === 'markdown',
+    });
+    const item: Record<string, unknown> = compact
+      ? {
+          id,
+          kind: node.kind,
+          zoneId: node.zoneId,
+          ...(node.kind === 'link'
+            ? { title: node.title, url: node.url }
+            : { name: details.name, ext: details.ext, bytes: details.bytes }),
+        }
+      : details;
+    let more = false;
+    if (typeof details.markdown === 'string') {
+      const chars = Array.from(details.markdown);
+      item.markdown = chars.slice(offset, offset + noteChunk).join('');
+      more = offset + noteChunk < chars.length;
+      if (offset || more) Object.assign(item, { offset, more });
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(JSON.stringify(item))) + 1;
+    if (bytes > batchItemBytes)
+      throw new BoardError('VALIDATION_ERROR', 'Batch item too large. Use single get.');
+    if (bytes > remaining) break;
+    remaining -= bytes;
+    items.push(item);
+    if (more) {
+      offset += noteChunk;
+      break;
+    }
+    index++;
+    offset = 0;
+  }
+  if (store.read().revision !== board.revision)
+    throw new BoardError('REVISION_CONFLICT', 'Board changed. Restart reading.');
+  if (resolveShare()?.generation !== share?.generation) denyAgent();
+  return {
+    revision: board.revision,
+    total: ids.length,
+    ...(share && share.initial !== ids.length && { initial: share.initial }),
+    items,
+    nextCursor: index < ids.length ? token(index, offset) : null,
   };
 }

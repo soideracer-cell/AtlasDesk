@@ -794,16 +794,23 @@ test('window selection is private to one live STDIO connection', async ({
     await page.getByRole('button', { name: '清空选区' }).click();
     const multiple = await read(a);
     expect(multiple.data).toMatchObject({ shares: [{ count: 15 }, { count: 14 }] });
+    const sharedId = (multiple.data!.shares as { id: string }[])[0]!.id;
+    expect(await tool(a, 'get', { shareId: sharedId })).toMatchObject({
+      data: { total: 15, nextCursor: null },
+    });
     expect(multiple.data).not.toHaveProperty('nodeIds');
     await page.getByRole('button', { name: /共享管理/ }).click();
     await page.getByRole('button', { name: '全部停止' }).click();
     await missing(a);
     await select(page, true);
     await share(page, '甲连接', 15);
+    const beforeSwitch = await tool(a, 'revision', { selection: 'list' });
+    const oldId = (beforeSwitch.data!.shares as { id: string }[])[0]!.id;
     await page.getByRole('button', { name: '新建画布' }).click({ timeout: 3000 });
     await page.getByRole('textbox', { name: '画布名称' }).fill('换板');
     await page.getByRole('button', { name: '创建画布', exact: true }).click();
     await missing(a);
+    expect(await tool(a, 'get', { shareId: oldId })).toHaveProperty('error');
     await page.getByRole('combobox', { name: '画布', exact: true }).selectOption({ index: 0 });
     await select(page, true);
     await share(page, '甲连接', 15);
@@ -1046,6 +1053,14 @@ test('five then three shared notes stay live while editing and selecting', async
       string,
     ];
     await measure(first);
+    const batch = await tool(a, 'get', { shareId: first, body: true });
+    expect(batch.data).toMatchObject({
+      total: 5,
+      nextCursor: null,
+      items: ids.slice(0, 5).map((id) => ({ id })),
+    });
+    expect((batch.data!.items as unknown[])[0]).toMatchObject({ markdown: '用户最新正文' });
+    expect(await tool(b, 'get', { shareId: first })).toHaveProperty('error');
     expect(await read(first)).toEqual({ data: { revision: 10, nodeIds: ids.slice(0, 5) } });
     expect(await read(second)).toEqual({ data: { revision: 10, nodeIds: ids.slice(5) } });
     for (const i of [0, 5]) {
@@ -1085,6 +1100,7 @@ test('five then three shared notes stay live while editing and selecting', async
     await expect(dialog).toContainText('可用 2 张（原 3 张）');
     await button('全部停止').click();
     await expect.poll(() => read(second)).toHaveProperty('error');
+    expect(await tool(a, 'get', { shareId: second })).toHaveProperty('error');
   } finally {
     await Promise.allSettled(peers.map((p) => p.close()));
     await app.stop();

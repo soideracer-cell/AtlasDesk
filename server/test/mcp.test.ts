@@ -1496,3 +1496,23 @@ it('refreshes imported links automatically and keeps Agent-provided titles in th
     await worker.close();
   }
 });
+
+it('binds batch continuations to the connection and board version', async () => {
+  const markdown = '中🧪'.repeat(1800);
+  expect((await save(markdown)).statusCode).toBe(200);
+  const args = { nodeIds: [demoNodeId], body: true };
+  const first = await singleJson(client, 'get', args);
+  expect(first).toMatchObject({
+    total: 1,
+    items: [{ offset: 0, more: true }],
+    nextCursor: expect.any(String),
+  });
+  const next = { ...args, cursor: first.nextCursor };
+  const second = await singleJson(client, 'get', next);
+  expect(second).toMatchObject({ items: [{ offset: 3000, more: false }], nextCursor: null });
+  const other = await testClient();
+  expect((await other.callTool({ name: 'get', arguments: next })).isError).toBe(true);
+  await store.updateMarkdown(demoNodeId, { expectedRevision: 1, markdown: '新版' });
+  expect((await client.callTool({ name: 'get', arguments: next })).isError).toBe(true);
+  expect(await singleJson(client, 'get', args)).toMatchObject({ items: [{ markdown: '新版' }] });
+});

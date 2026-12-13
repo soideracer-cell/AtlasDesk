@@ -1,4 +1,9 @@
-param([string]$OutputDirectory, [switch]$Portable, [string]$WebViewSdkPackage)
+param(
+    [string]$OutputDirectory,
+    [switch]$Portable,
+    [string]$WebViewSdkPackage,
+    [switch]$OfflineDependencies
+)
 
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -14,10 +19,21 @@ if ((Get-AuthenticodeSignature -LiteralPath $node).Status -ne 'Valid') {
     throw 'The Node.js binary must have a valid Windows signature for redistribution.'
 }
 $version = (Get-Content -LiteralPath (Join-Path $project 'package.json') -Raw | ConvertFrom-Json).version
+if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?$') { throw 'Invalid package version.' }
+foreach ($component in @('server','shared','frontend')) {
+    $componentVersion = (Get-Content -LiteralPath (Join-Path $project "$component/package.json") -Raw | ConvertFrom-Json).version
+    if ($componentVersion -cne $version) { throw "Package version mismatch: $component" }
+}
+$commit = git -C $project rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Cannot record a source commit.' }
+git -C $project diff --quiet HEAD --
+if ($LASTEXITCODE -ne 0) { throw 'Commit tracked changes before building a candidate.' }
 $name = "AtlasDesk-$version-windows-x64"
 if ($Portable) { $name += '-portable' }
 $zip = Join-Path $output "$name.zip"
-if (Test-Path -LiteralPath $zip) { throw "Archive already exists: $zip" }
+if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$zip.sha256")) {
+    throw "Archive or checksum already exists: $zip"
+}
 
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("atlasdesk-package-" + [Guid]::NewGuid())
 $work = Join-Path $stage 'workspace'
@@ -35,7 +51,9 @@ try {
         New-Item -ItemType Directory -Path $installComponent | Out-Null
         Copy-Item -LiteralPath (Join-Path $project "$component/package.json") -Destination $installComponent
     }
-    pnpm --dir $work --config.node-linker=hoisted --config.package-import-method=copy --filter '@atlasdesk/server...' install --prod --frozen-lockfile
+    $install = @('install','--prod','--frozen-lockfile')
+    if ($OfflineDependencies) { $install += '--offline' }
+    pnpm --dir $work --config.node-linker=hoisted --config.package-import-method=copy --filter '@atlasdesk/server...' @install
     if ($LASTEXITCODE -ne 0) { throw 'Production dependency install failed.' }
 
     $serverModules = Join-Path $work 'server/node_modules'
@@ -49,7 +67,23 @@ try {
     if (Get-ChildItem -LiteralPath $dependencies -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1) {
         throw 'The portable archive requires physical production dependencies.'
     }
-    Copy-Item -LiteralPath $dependencies -Destination (Join-Path $app 'node_modules') -Recurse
+    $packagedModules = Join-Path $app 'node_modules'
+    Copy-Item -LiteralPath $dependencies -Destination $packagedModules -Recurse
+    # Hoisted pnpm installs generate launch shims and metadata for the build
+    # workspace. The packaged launchers resolve modules directly with Node.
+    $stagedRoot = (Resolve-Path -LiteralPath $packagedModules).Path
+    $installArtifacts = Get-ChildItem -LiteralPath $stagedRoot -Recurse -Force | Where-Object {
+        ((Split-Path -Leaf (Split-Path -Parent $_.FullName)) -eq 'node_modules') -and
+        (($_.PSIsContainer -and $_.Name -eq '.bin') -or
+         (!$_.PSIsContainer -and ($_.Name -eq '.modules.yaml' -or $_.Name -match '^\.pnpm-workspace-state-v\d+\.json$')))
+    }
+    foreach ($entry in $installArtifacts) {
+        $resolved = (Resolve-Path -LiteralPath $entry.FullName).Path
+        if (!$resolved.StartsWith("$stagedRoot\", [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Refusing to clean outside packaged dependencies.'
+        }
+        Remove-Item -LiteralPath $resolved -Recurse:$entry.PSIsContainer -Force
+    }
     foreach ($component in @('server','shared','frontend')) {
         $destination = if ($component -eq 'shared') {
             Join-Path $app 'node_modules/@atlasdesk/shared'
@@ -71,19 +105,45 @@ try {
         -Destination (Join-Path $app 'MARKDOWN-THEME-LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows/README.txt') -Destination $app
     $releaseNotes = Join-Path $project "docs/RELEASE_v$version.md"
-    if (Test-Path -LiteralPath $releaseNotes -PathType Leaf) {
-        Copy-Item -LiteralPath $releaseNotes -Destination $app
-    }
+    if (!(Test-Path -LiteralPath $releaseNotes -PathType Leaf)) { throw 'Versioned package notes are missing.' }
+    Copy-Item -LiteralPath $releaseNotes -Destination $app
     & (Join-Path $PSScriptRoot 'windows/build-launcher.ps1') -AppDirectory $app -ScratchDirectory $stage -WebViewSdkPackage $WebViewSdkPackage
     if ($Portable) {
         New-Item -ItemType File -Path (Join-Path $app 'portable.flag') | Out-Null
     }
 
+    [ordered]@{ version = $version; sourceCommit = $commit; node = $nodeVersion; portable = $Portable.IsPresent } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $app 'BUILD-INFO.json') -Encoding utf8
+    & (Join-Path $runtime 'node.exe') (Join-Path $PSScriptRoot 'windows/check-runtime.mjs') $app
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled runtime cannot resolve the packaged production dependencies.' }
+    git -C $project diff --quiet HEAD --
+    if ($LASTEXITCODE -ne 0 -or (git -C $project rev-parse HEAD) -ne $commit) {
+        throw 'The source changed during packaging.'
+    }
+
     $stagedZip = Join-Path $stage "$name.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($app, $stagedZip, [IO.Compression.CompressionLevel]::Optimal, $false)
-    Copy-Item -LiteralPath $stagedZip -Destination $zip
-    (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() + "  $name.zip" |
-        Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
+    $audit = & (Join-Path $PSScriptRoot 'windows/verify-archive.ps1') -Archive $stagedZip -StageDirectory $app -Portable:$Portable -BuildRoots @($project,$stage,$output)
+    $partial = Join-Path $output (".atlasdesk-publish-" + [Guid]::NewGuid().ToString('N'))
+    $published = $false
+    try {
+        Copy-Item -LiteralPath $stagedZip -Destination $partial
+        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $audit.SHA256) {
+            throw 'The audited ZIP changed while copying to the output directory.'
+        }
+        "$($audit.SHA256)  $name.zip" | Set-Content -LiteralPath "$partial.sha256" -Encoding ascii
+        [IO.File]::Move($partial, $zip)
+        $published = $true
+        [IO.File]::Move("$partial.sha256", "$zip.sha256")
+    } catch {
+        if ($published) { Remove-Item -LiteralPath $zip -Force }
+        throw
+    } finally {
+        foreach ($file in @($partial, "$partial.sha256")) {
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+        }
+    }
+    Write-Host "Audited $($audit.Files) ZIP files; SHA-256 $($audit.SHA256)."
     Write-Output $zip
 }
 finally {

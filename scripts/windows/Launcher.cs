@@ -154,7 +154,12 @@ internal static class Launcher
             if (!ForegroundVisible(window))
             {
                 if (IsIconic(window)) ShowWindowAsync(window, 9); // SW_RESTORE
-                SetForegroundWindow(window);
+                else if (!IsWindowVisible(window)) ShowWindowAsync(window, 5); // SW_SHOW
+                var showTime = Stopwatch.StartNew();
+                while ((!IsWindowVisible(window) || IsIconic(window)) && showTime.ElapsedMilliseconds < 450)
+                    System.Threading.Thread.Sleep(50);
+                if (FindExplorerWindow(shell, folder, file) != window) return false;
+                if (!ForegroundVisible(window)) SetForegroundWindow(window);
             }
             System.Threading.Thread.Sleep(250);
             return ForegroundVisible(window) && FindExplorerWindow(shell, folder, file) == window;

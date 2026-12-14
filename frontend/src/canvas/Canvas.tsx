@@ -297,6 +297,8 @@ export function Canvas({
   const [selectionBox, setSelectionBox] = useState<Rect | null>(null);
   const [selecting, setSelecting] = useState(false);
   const shareManager = useRef<React.ComponentRef<typeof ShareSelection>>(null);
+  const organizeTrigger = useRef<HTMLButtonElement>(null);
+  const [shareTriggerHost, setShareTriggerHost] = useState<HTMLDivElement | null>(null);
   const [cardSelection, setCardSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
   const [zoneSelection, setZoneSelection] = useState<{
@@ -2323,6 +2325,8 @@ export function Canvas({
       )}
       <ShareSelection
         ref={shareManager}
+        triggerHost={shareTriggerHost}
+        onManageClose={() => organizeTrigger.current?.focus()}
         key={board.boardId}
         token={token}
         boardId={board.boardId}
@@ -2553,6 +2557,8 @@ export function Canvas({
       <header className="desktop-header workspace-header">
         {boardControls(transferSelection)}
         <CanvasToolbar
+          shareControlHost={setShareTriggerHost}
+          organizeTrigger={organizeTrigger}
           disabled={!!waiting || mediaBusy || !inCanvas}
           drawingZone={drawingZone}
           selecting={selecting}

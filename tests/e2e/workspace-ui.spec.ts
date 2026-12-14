@@ -7,6 +7,29 @@ import { fixturePng } from '../fixtures/raster-fixture.js';
 import { temporaryBoard } from '../fixtures/temporary-board.js';
 import { connect, startBoard, test } from './board-fixture.js';
 
+test('opens share management from the organize menu on empty boards at normal and narrow widths', async ({
+  page,
+  fixtureBoard,
+}) => {
+  const { app } = fixtureBoard;
+  await page.goto(app.origin);
+  await connect(page, app.token);
+  const toolbar = page.getByRole('group', { name: '画布工具栏' });
+  const organize = toolbar.getByRole('button', { name: '整理', exact: true });
+  const trigger = toolbar.getByRole('button', { name: '共享管理', exact: true });
+  const dialog = page.getByRole('dialog', { name: '共享管理' });
+  for (const width of [1100, 480]) {
+    await page.setViewportSize({ width, height: 760 });
+    await organize.click();
+    await expect(trigger).toBeInViewport();
+    await trigger.click();
+    await expect(dialog.getByText('没有有效共享。')).toBeVisible();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(organize).toBeFocused();
+  }
+});
+
 test('keeps card contents readable up close and zone names readable in the overview', async ({
   page,
 }, testInfo) => {

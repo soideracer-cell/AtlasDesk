@@ -1,9 +1,11 @@
 import { MAX_LINK_TITLE_LENGTH, parseCardUrl } from '@atlasdesk/shared';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import { usePopupDismissal } from '../workspace/use-popup-dismissal.js';
 
 export function CanvasToolbar({
   children,
+  shareControlHost,
+  organizeTrigger,
   disabled,
   drawingZone,
   selecting,
@@ -20,6 +22,8 @@ export function CanvasToolbar({
   retryIcons,
 }: {
   children: ReactNode;
+  shareControlHost: (host: HTMLDivElement | null) => void;
+  organizeTrigger: Ref<HTMLButtonElement>;
   disabled: boolean;
   drawingZone: boolean;
   selecting: boolean;
@@ -170,6 +174,7 @@ export function CanvasToolbar({
       <div className="workspace-action" ref={menu === 'organize' ? anchor : undefined}>
         <button
           type="button"
+          ref={organizeTrigger}
           aria-expanded={menu === 'organize'}
           onClick={() => setMenu(menu === 'organize' ? null : 'organize')}
         >
@@ -220,6 +225,11 @@ export function CanvasToolbar({
               网格对齐
               {snap && <span aria-hidden="true">✓</span>}
             </button>
+            <div
+              className="workspace-share-command"
+              ref={shareControlHost}
+              onClickCapture={() => setMenu(null)}
+            />
           </div>
         )}
       </div>

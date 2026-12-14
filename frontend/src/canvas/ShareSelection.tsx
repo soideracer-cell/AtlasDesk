@@ -9,6 +9,7 @@ import {
   type CardSelection,
 } from '@atlasdesk/shared';
 import { useImperativeHandle, type Ref, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { localHeaders } from '../api/local-headers.js';
 import { beginWrite } from '../desktop-close.js';
 
@@ -21,11 +22,15 @@ export function ShareSelection({
   token,
   boardId,
   ref,
+  triggerHost,
+  onManageClose,
   locate,
   openAuthorization,
 }: {
   token: string;
   boardId: string;
+  triggerHost: HTMLDivElement | null;
+  onManageClose: () => void;
   ref: Ref<{ open: (selection: CardSelection) => void }>;
   locate: (ids: string[], sourceBoard?: string) => void;
   openAuthorization: (boardId: string) => void;
@@ -368,25 +373,26 @@ export function ShareSelection({
   const total = persistent.reduce((n, board) => n + board.shares.length, shares.length);
   return (
     <>
-      <button
-        className="share-manager"
-        type="button"
-        onClick={() => {
-          setProblem('');
-          manage.current?.showModal();
-          void refreshShares();
-        }}
-      >
-        共享管理{total ? ' · ' + total + ' 份' : ''}
-        {latest !== undefined && (
-          <>
-            <br />
-            <small>
-              已共享 {latest} 张{total > 1 ? '（最近）' : ''}
-            </small>
-          </>
+      {triggerHost &&
+        createPortal(
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => {
+              setProblem('');
+              manage.current?.showModal();
+              void refreshShares();
+            }}
+          >
+            共享管理{total ? ' · ' + total + ' 组' : ''}
+            {latest !== undefined && (
+              <small>
+                已共享 {latest} 张{total > 1 ? '（最近一组）' : ''}
+              </small>
+            )}
+          </button>,
+          triggerHost,
         )}
-      </button>
       {problem && (
         <button className="canvas-message" onClick={() => setProblem('')}>
           {problem} ×
@@ -431,7 +437,12 @@ export function ShareSelection({
           取消
         </button>
       </dialog>
-      <dialog className="selection-dialog share-dialog" ref={manage} aria-label="共享管理">
+      <dialog
+        className="selection-dialog share-dialog"
+        ref={manage}
+        onClose={onManageClose}
+        aria-label="共享管理"
+      >
         <h3>共享管理</h3>
         <p>停止共享后，Agent 仍可按原授权访问卡片。要取消访问，请撤销授权。</p>
         {listing && <p role="status">正在核对共享…</p>}

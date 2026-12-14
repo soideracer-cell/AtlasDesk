@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, type APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import {
   AGENT_ACCESS_PATH,
   ARRANGE_PATH,
@@ -75,6 +75,17 @@ async function grantClient(root: string, token: string) {
     command: process.execPath,
     args: [fileURLToPath(launcher), '--data-dir', root, '--grant-token', token],
   });
+}
+
+function organizeActions(page: Page) {
+  return page
+    .getByRole('group', { name: '画布工具栏' })
+    .getByRole('button', { name: '整理', exact: true });
+}
+
+async function openShareManagement(page: Page) {
+  await organizeActions(page).click();
+  await page.getByRole('button', { name: /共享管理/ }).click();
 }
 
 test('attachment copies require a separate opt-in for each grant', async ({
@@ -1017,7 +1028,9 @@ test('shared notes survive cancelled draft, confirmed summary and undo', async (
         .getByRole('dialog', { name: '共享选区' })
         .getByRole('button', { name: /通勤总结/ })
         .click();
+      await organizeActions(page).click();
       await expect(page.getByText('已共享 15 张', { exact: false })).toBeVisible();
+      await organizeActions(page).click();
       const { data } = await tool(client, 'revision', { selection: true });
       expect(data).toEqual({ revision: 15, nodeIds: sources.map((s) => s.id) });
       const lines = [];
@@ -1029,7 +1042,7 @@ test('shared notes survive cancelled draft, confirmed summary and undo', async (
       return { expectedRevision: data!.revision, markdown: '# 通勤总结\n\n' + lines.join('\n') };
     }
     const first = await draft();
-    await page.getByRole('button', { name: /共享管理/ }).click();
+    await openShareManagement(page);
     await page.getByRole('button', { name: '停止共享' }).click();
     await page
       .getByRole('dialog', { name: '共享管理' })
@@ -1137,7 +1150,9 @@ test('five then three shared notes stay live while editing and selecting', async
       if (count === 5) await dialog.screenshot({ path: 'test-results/share.png' });
       await dialog.getByLabel('共享名称').fill('资料');
       await dialog.getByRole('button', { name: /甲组/ }).click();
+      await organizeActions(page).click();
       await expect(manager).toContainText('已共享 ' + count + ' 张');
+      await organizeActions(page).click();
       await button('清空选区').click();
       if ((await toggle.getAttribute('aria-pressed')) === 'true') await toggle.click();
       await page.mouse.click(canvas.x + 1200, canvas.y + 770);
@@ -1168,7 +1183,9 @@ test('five then three shared notes stay live while editing and selecting', async
     await expect
       .poll(() => read(true))
       .toEqual({ data: { revision: 10, nodeIds: ids.slice(0, 5) } });
+    await organizeActions(page).click();
     await manager.screenshot({ path: 'test-results/manager-button.png' });
+    await organizeActions(page).click();
     await share(430, 3);
     await measure(true);
     await measure('list');
@@ -1206,7 +1223,7 @@ test('five then three shared notes stay live while editing and selecting', async
     expect(await tool(b, 'revision', { selection: 'list' })).toMatchObject({
       data: { shares: [] },
     });
-    await manager.click();
+    await openShareManagement(page);
     const dialog = page.getByRole('dialog', { name: '共享管理' });
     await dialog.getByLabel('共享名称').first().fill('已审阅');
     await button('保存名称').first().click();
@@ -1216,7 +1233,7 @@ test('five then three shared notes stay live while editing and selecting', async
     await dialog.screenshot({ path: 'test-results/manage.png' });
     await button('定位到来源板').first().click();
     await expect(page.getByRole('group', { name: '选区工具栏' })).toContainText('已选 5 张');
-    await manager.click();
+    await openShareManagement(page);
     await button('停止共享').first().click();
     await expect.poll(() => read(first)).toHaveProperty('error');
     expect(await read(second)).toEqual({ data: { revision: 10, nodeIds: ids.slice(5) } });
@@ -1419,7 +1436,7 @@ test('offline grants survive short STDIO sessions, board switches and a cold res
     await page.reload();
     await connect(page, app.token);
     await expect(picker).toHaveValue(home);
-    await page.getByRole('button', { name: /共享管理/ }).click();
+    await openShareManagement(page);
     const manager = page.getByRole('dialog', { name: '共享管理' });
     const sourceGroup = manager.getByRole('region', { name: '资料画布' });
     await expect(sourceGroup.getByRole('textbox', { name: '共享名称' })).toHaveCount(2);
@@ -1464,7 +1481,7 @@ test('offline grants survive short STDIO sessions, board switches and a cold res
     await connect(restoredPage, app.token);
     const restoredPicker = restoredPage.getByRole('combobox', { name: '画布', exact: true });
     await expect(restoredPicker).toHaveValue(home);
-    await restoredPage.getByRole('button', { name: /共享管理/ }).click();
+    await openShareManagement(restoredPage);
     const restoredGroup = restoredPage
       .getByRole('dialog', { name: '共享管理' })
       .getByRole('region', { name: '资料画布' });

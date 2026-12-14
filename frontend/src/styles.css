@@ -224,7 +224,12 @@
   padding: 4px 8px;
 }
 
-.workspace-menu > button {
+.workspace-share-command {
+  display: contents;
+}
+
+.workspace-menu > button,
+.workspace-share-command > button {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1314,15 +1319,6 @@ a.web-card-title:hover {
   background: #64d6cf26;
 }
 
-.share-manager {
-  position: absolute;
-  right: 1rem;
-  bottom: 4.5rem;
-  z-index: 6;
-  background: var(--surface);
-  box-shadow: var(--panel-shadow);
-  line-height: 1.5;
-}
 .selection-dialog.share-dialog {
   padding: 1.1rem 1.25rem;
   max-height: 85vh;

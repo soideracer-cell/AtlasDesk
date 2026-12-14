@@ -26,15 +26,21 @@ internal static class DesktopEntry
             problem = RunWindow();
             if (problem == null) return 0;
         }
-        catch (Exception)
+        catch (Exception error)
         {
             // Keep backup/proxy/file commands usable even if the WebView DLLs
             // are absent. Do not log exception text containing launch tickets.
-            problem = "Windows 桌面窗口无法初始化。请检查 Microsoft Edge WebView2 Runtime。";
+            problem = Diagnostic("无法加载桌面组件。请确认下载的是 Windows x64 便携包，并完整解压到可写目录。", "桌面宿主", error);
         }
 
-        return MessageBox(IntPtr.Zero, problem + "\n\n是否用系统浏览器打开画布？",
+        return MessageBox(IntPtr.Zero, problem + "\n\n是否用系统默认浏览器打开同一画布？浏览器模式下，关闭 AtlasDesk 控制台才会停止服务。",
             "AtlasDesk", 0x124) == 6 ? Browser() : 1;
+    }
+
+    internal static string Diagnostic(string hint, string stage, Exception error)
+    {
+        // No raw exception text, file paths, tickets or environment variables.
+        return hint + "\n诊断：" + stage + " / 0x" + error.GetBaseException().HResult.ToString("X8");
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

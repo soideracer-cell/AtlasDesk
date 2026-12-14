@@ -116,6 +116,7 @@ internal sealed class DesktopWindow : Form
 
     private async void LoadBoard(object sender, EventArgs args)
     {
+        string stage = "WebView2 环境";
         try
         {
             // Default to Evergreen. An explicit developer-supplied Fixed Version
@@ -125,7 +126,10 @@ internal sealed class DesktopWindow : Form
             {
                 fixedRuntime = Path.GetFullPath(fixedRuntime);
                 if (!File.Exists(Path.Combine(fixedRuntime, "msedgewebview2.exe")))
-                    throw new FileNotFoundException();
+                {
+                    FailStartup("指定的 WebView2 Fixed Runtime 目录中没有 msedgewebview2.exe。请检查解压目录或取消覆盖。");
+                    return;
+                }
             }
             CoreWebView2Environment environment = null;
             string sidecar = null;
@@ -144,8 +148,10 @@ internal sealed class DesktopWindow : Form
             if (environment == null)
                 environment = await CoreWebView2Environment.CreateAsync(sidecar, profile);
             if (closing || IsDisposed) return;
+            stage = "WebView2 控件";
             await view.EnsureCoreWebView2Async(environment);
             if (closing || IsDisposed) return;
+            stage = "本地服务";
             Directory.CreateDirectory(data);
             Directory.CreateDirectory(import);
 
@@ -174,17 +180,30 @@ internal sealed class DesktopWindow : Form
                 return;
             }
             origin = new Uri(ticket.GetLeftPart(UriPartial.Authority) + "/");
+            stage = "桌面页面";
             ConfigureWebView(environment);
             navigationStarted = true;
             view.CoreWebView2.Navigate(ticket.AbsoluteUri);
         }
-        catch (Exception)
+        catch (WebView2RuntimeNotFoundException error)
         {
-            if (closing || IsDisposed) return;
-            failure = "无法打开 AtlasDesk 桌面窗口。请检查 WebView2 Evergreen Runtime 是否可用。";
-            allowClose = true;
-            Close();
+            FailStartup("没有找到可用的 Microsoft Edge WebView2 Runtime。即使 Windows 显示已安装，运行时文件也可能缺失。请通过微软官方安装程序安装或修复 x64 Evergreen Runtime。", stage, error);
         }
+        catch (Exception error)
+        {
+            string hint = stage.StartsWith("WebView2", StringComparison.Ordinal)
+                ? "无法初始化桌面窗口。请确认运行时正常，当前用户可写入 WebView2 配置目录，且便携包完整解压。"
+                : "桌面启动未完成。请确认便携包完整解压、本地数据目录可写，再重试。";
+            FailStartup(hint, stage, error);
+        }
+    }
+
+    private void FailStartup(string hint, string stage = null, Exception error = null)
+    {
+        if (closing || IsDisposed) return;
+        failure = error == null ? hint : DesktopEntry.Diagnostic(hint, stage, error);
+        allowClose = true;
+        Close();
     }
 
     private Process StartOwnedServer()

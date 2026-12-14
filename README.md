@@ -8,7 +8,9 @@ AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支
 
 [下载最新 Windows 便携包](https://github.com/soideracer-cell/AtlasDesk/releases/latest)
 
-将 Windows x64 便携 ZIP 完整解压到可写目录，双击 `AtlasDesk.exe`。有可用的 WebView2 Evergreen 时直接打开独立窗口，不弹出控制台；关闭窗口会关闭这次启动的本机服务。运行时不可用时可选择浏览器，或在终端运行 `AtlasDesk.exe --browser`，浏览器模式仍通过控制台退出。内置 Node.js 和生产依赖，不包含 Chromium 运行时。
+将 Windows x64 便携 ZIP 完整解压到可写目录，双击 `AtlasDesk.exe`。有可用的 WebView2 Evergreen 时直接打开独立窗口，不弹出控制台；关闭窗口会关闭这次启动的本机服务。若出现桌面启动提示，选「是」可用系统默认浏览器打开同一画布，也可从终端运行 `./AtlasDesk.exe --browser`。关闭浏览器标签页不会停止服务；请在本次打开的 AtlasDesk 控制台按 Ctrl+C 停止服务。内置 Node.js 和生产依赖，不包含 Chromium 运行时。
+
+如果诊断显示 `WebView2 环境 / 0x80070002` 且提示找不到运行时，Windows 即使显示已安装，也可能缺失运行时文件。请通过[微软官方 WebView2 下载页](https://developer.microsoft.com/microsoft-edge/webview2/#download)安装或修复 x64 Evergreen Runtime，也可暂用浏览器模式。若提示配置目录或宿主组件出错，请检查完整解压和当前用户的写入权限；报错阶段和错误码可用于排查，无需提供白板资料。
 
 带 `portable.flag` 的应用首次启动时，会在应用目录旁创建 `AtlasDesk-Data/`。`Board/` 存放画布及附件，`Inbox/` 用于待导入文件。换电脑时，退出 AtlasDesk，再将应用目录和 `AtlasDesk-Data/` 一起复制。若使用 Agent，在新电脑打开画布后点击「连接 Agent」，获取当前路径的 MCP 配置。标准 Windows 包使用 `%LOCALAPPDATA%\AtlasDesk\Board` 和 `%LOCALAPPDATA%\AtlasDesk\Inbox`。
 
@@ -20,7 +22,7 @@ AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支
 
 ## 托管文件
 
-从资源管理器拖入画布会将原件移入便携数据目录。按浏览器提示授予移动权限。AtlasDesk 确认托管文件保存后才移走原件，失败时会提示原件状态。拖放移动需要 Chrome 或 Edge 支持本地文件访问。通过工具栏选择文件或粘贴剪贴板内容时，AtlasDesk 会建立一份托管文件。
+从资源管理器拖入画布会将原件移入便携数据目录。按浏览器提示授予移动权限。AtlasDesk 确认托管文件保存后才移走原件，失败时会提示原件状态。拖放移动依赖 Chromium 的本地文件访问支持。工具栏选择文件或粘贴时会建立托管副本，不移动来源。拖动已有网页卡片的标题或空白处会移动卡片，单击标题仍打开链接；从外部拖入网址仍可新建网页卡片。
 
 文件卡片的「打开」「文件夹」「改名」和「删除」都针对同一份托管文件。编辑器直接保存这份文件。旧便签在画布打开时迁入 `files/`。其他旧文件卡片在首次使用托管文件操作时迁入。从画布界面导入 PDF 时不使用普通附件的 25 MiB 上限，首页缩略图按需读取。
 

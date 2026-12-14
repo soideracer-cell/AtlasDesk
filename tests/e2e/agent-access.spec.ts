@@ -221,11 +221,15 @@ test('authorized Markdown creation survives restart and undoes separately from r
       expect(JSON.stringify(reply)).not.toContain('中文总结');
     }
     const edit = await client({ role: 'edit', content: true });
-    for (const override of [{ zoneId: null, x: -500 }, { zoneId: randomUUID() }, { x: 600 }]) {
+    for (const override of [{ zoneId: null, x: -500 }, { zoneId: randomUUID() }]) {
       expect(await tool(edit, 'create_markdown', { ...args, ...override })).toMatchObject({
         error: { code: 'AGENT_ACCESS_DENIED' },
       });
     }
+    expect(await tool(edit, 'create_markdown', { ...args, x: 600 })).toMatchObject({
+      error: { code: 'ZONE_NO_SPACE', message: expect.stringContaining('content area') },
+    });
+    expect(await tool(edit, 'revision')).toMatchObject({ data: { revision: 1 } });
     const created = await edit.client.callTool({ name: 'create_markdown', arguments: args });
     expect(created.content).toEqual([
       { type: 'text', text: JSON.stringify({ revision: 2, nodeId: args.id }) },
@@ -319,6 +323,72 @@ test('authorized Markdown creation survives restart and undoes separately from r
     await Promise.allSettled(peers.map((peer) => peer.close()));
     await app?.stop();
     await folder.dispose();
+  }
+});
+
+test('automatic placement does not grow into an unauthorized adjacent zone', async ({
+  request,
+}) => {
+  const fixture = await temporaryBoard(false);
+  let app: Awaited<ReturnType<typeof startBoard>> | undefined;
+  let agent: Peer | undefined;
+  try {
+    app = await startBoard(fixture.root, { init: true });
+    const { origin, token } = app;
+    const headers = { Authorization: `Bearer ${token}` };
+    const zone = { id: randomUUID(), title: 'Summary', x: 0, y: 0, width: 400, height: 180 };
+    const hidden = { ...zone, id: randomUUID(), title: 'Private neighbor', y: 240 };
+    const note = randomUUID();
+    const upsert = (value: typeof zone) => ({ op: 'upsert', zone: value });
+    const post = async (path: string, data: object) => {
+      const response = await request.post(origin + path, { headers, data });
+      expect(response.ok(), await response.text()).toBe(true);
+    };
+    await post(ARRANGE_PATH, {
+      expectedRevision: 0,
+      zoneOps: [upsert(zone), upsert(hidden)],
+      moves: [],
+    });
+    await post(CREATE_MARKDOWN_PATH, {
+      expectedRevision: 1,
+      id: note,
+      name: 'summary.md',
+      x: 500,
+      y: 40,
+      markdown: '# Summary',
+    });
+    const grant = await issue(request, origin, headers, {
+      role: 'edit',
+      content: true,
+      zoneIds: [zone.id],
+      unassigned: true,
+    });
+    agent = await grantClient(fixture.root, grant.token);
+    const before = await readFile(join(fixture.root, 'board.json'), 'utf8');
+    const move = { moves: [{ nodeId: note, placeInZone: zone.id }] };
+    const rejected = await tool(agent, 'batch_arrange', { ...move, expectedRevision: 2 });
+    expect(rejected).toMatchObject({ error: { code: 'ZONE_NO_SPACE' } });
+    expect(JSON.stringify(rejected)).not.toContain(hidden.id);
+    expect(JSON.stringify(rejected)).not.toContain(hidden.title);
+    expect(await readFile(join(fixture.root, 'board.json'), 'utf8')).toBe(before);
+    await post(ARRANGE_PATH, {
+      expectedRevision: 2,
+      zoneOps: [upsert({ ...hidden, y: 284 })],
+      moves: [],
+    });
+    expect(await tool(agent, 'batch_arrange', { ...move, expectedRevision: 3 })).toMatchObject({
+      data: { revision: 4, changed: true },
+    });
+    const after = JSON.parse(await readFile(join(fixture.root, 'board.json'), 'utf8'));
+    expect(after.zones).toContainEqual({ ...zone, height: 284 });
+    expect(after.zones).toContainEqual({ ...hidden, y: 284 });
+    expect(after.nodes).toContainEqual(
+      expect.objectContaining({ id: note, zoneId: zone.id, x: 16, y: 48 }),
+    );
+  } finally {
+    await agent?.close();
+    await app?.stop();
+    await fixture.dispose();
   }
 });
 

@@ -825,6 +825,38 @@ it('appends cards, grows and colors zones, and compacts a grid in a single commi
   expect((await callMcp(client, 'revision')).data).toEqual({ revision: 4 });
 });
 
+it('rejects grid growth that increases an overlap but preserves room for existing intentional overlaps', async () => {
+  const small = { ...zone, width: 400, height: 180 };
+  const below = { ...anotherZone, x: zone.x, y: 370 };
+  const side = { ...anotherZone, id: randomUUID(), x: 460, y: 150, height: 80 };
+  const upsert = (value: typeof zone) => ({ op: 'upsert' as const, zone: value });
+  expect(
+    (
+      await arrange({
+        expectedRevision: 0,
+        zoneOps: [upsert(small), upsert(below), upsert(side)],
+        moves: [{ nodeId: demoNodeId, x: 160, y: 180, zoneId: zone.id }],
+      })
+    ).data,
+  ).toMatchObject({ revision: 1 });
+  const before = store.read();
+  const grid = { layout: 'grid', zoneId: zone.id };
+  expect(await callMcp(client, 'batch_arrange', { expectedRevision: 1, ...grid })).toMatchObject({
+    error: { code: 'ZONE_NO_SPACE' },
+  });
+  expect(store.read()).toEqual(before);
+  const clear = { ...below, y: 404 };
+  expect(
+    await callMcp(client, 'batch_arrange', {
+      expectedRevision: 1,
+      ...grid,
+      zoneOps: [upsert(clear)],
+    }),
+  ).toMatchObject({ data: { revision: 2, changed: true } });
+  expect(store.read().zones).toEqual([{ ...small, height: 284 }, clear, side]);
+  expect(store.read().nodes[0]).toMatchObject({ x: 116, y: 168, zoneId: zone.id });
+});
+
 it('only retries a stale import with explicit permission and moves each source once', async () => {
   await writeFile(join(imports.root, 'incoming.txt'), 'payload');
   const stale = { expectedRevision: 0, items: [{ kind: 'file', path: 'incoming.txt' }] };

@@ -100,6 +100,7 @@ import {
   type UpdateMarkdownRequest,
   type IncrementalMarkdownRequest,
   type TrashActionRequest,
+  type Zone,
   type ZoneGroupRequest,
   type RegionSettings,
   type RegionSettingsRequest,
@@ -223,6 +224,39 @@ export class BoardError extends Error {
     options?: ErrorOptions,
   ) {
     super(message, options);
+  }
+}
+
+type ArrangementPlan = ReturnType<typeof applyArrangement> & {
+  beforeAutomaticGrowth?: readonly Zone[];
+};
+
+function overlapArea(a: Rect, b: Rect) {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > 0 && height > 0 ? width * height : 0;
+}
+
+function assertAutomaticGrowthFits(before: readonly Zone[], candidate: BoardState) {
+  const baselines = new Map(before.map((zone) => [zone.id, zone]));
+  for (const zone of candidate.zones) {
+    const baseline = baselines.get(zone.id);
+    if (!baseline || (zone.width <= baseline.width && zone.height <= baseline.height)) continue;
+    // Check the merged board, including hidden objects, without identifying any blocker.
+    if (
+      candidate.zones.some(
+        (other) =>
+          other.id !== zone.id &&
+          overlapArea(zone, other) > overlapArea(baseline, baselines.get(other.id) ?? other),
+      ) ||
+      candidate.nodes.some(
+        (card) => card.zoneId !== zone.id && overlapArea(zone, card) > overlapArea(baseline, card),
+      )
+    )
+      throw new BoardError(
+        'ZONE_NO_SPACE',
+        'Automatic zone expansion cannot fit. Choose a different placement or resize the zone yourself.',
+      );
   }
 }
 
@@ -1593,7 +1627,7 @@ export class BoardStore {
 
   arrangeAtRevision(
     expectedRevision: number,
-    plan: (board: BoardState, locked: ReadonlySet<string>) => ReturnType<typeof applyArrangement>,
+    plan: (board: BoardState, locked: ReadonlySet<string>) => ArrangementPlan,
     source: HistorySource = 'ui',
   ): Promise<MutationResult> {
     return this.mutate(
@@ -1602,7 +1636,10 @@ export class BoardStore {
         const view = visibleBoard(board);
         const result = plan(view, lockedZoneIds(board));
         if ('code' in result) throw new BoardError(result.code, result.message);
-        return { candidate: mergeAgentLayout(board, view, result.candidate), fields: {} };
+        const candidate = mergeAgentLayout(board, view, result.candidate);
+        if (result.beforeAutomaticGrowth)
+          assertAutomaticGrowthFits(result.beforeAutomaticGrowth, candidate);
+        return { candidate, fields: {} };
       },
       layoutPatch,
       source,
@@ -1858,8 +1895,13 @@ export class BoardStore {
             if (board.boardId !== grant.boardId) denyAgent();
             const zone = board.zones.find(({ id }) => id === request.zoneId);
             const card = { x: request.x, y: request.y, ...MARKDOWN_NODE_SIZE };
-            if (request.zoneId && (!zone || !fitsZoneContent(zone, card))) denyAgent();
+            if (request.zoneId && !zone) denyAgent();
             if (zone && lockedZoneIds(board).has(zone.id)) rejectLockedRegion();
+            if (zone && !fitsZoneContent(zone, card))
+              throw new BoardError(
+                'ZONE_NO_SPACE',
+                'The 320×220 note does not fit in the target zone content area. Choose a different position or resize the zone.',
+              );
             if (board.zones.some((other) => other !== zone && intersects(other, card))) denyAgent();
             if (!this.history.available)
               throw new BoardError('STORAGE_UNAVAILABLE', 'Operation history is unavailable');

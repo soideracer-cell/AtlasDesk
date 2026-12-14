@@ -69,7 +69,7 @@ export function planAgentArrangement(
   board: BoardState,
   args: AgentArrange,
   locked: ReadonlySet<string>,
-): ReturnType<typeof applyArrangement> {
+): ReturnType<typeof applyArrangement> & { beforeAutomaticGrowth?: readonly Zone[] } {
   const { expectedRevision, zoneOps, moves, zoneId: gridZone } = args;
   const placements = moves.filter((move) => 'placeInZone' in move);
   const explicit = moves.filter((move) => 'x' in move);
@@ -149,5 +149,7 @@ export function planAgentArrangement(
   const finalMoves = [...nodes.values()]
     .filter((node) => node !== originalNodes.get(node.id))
     .map(({ id: nodeId, x, y, zoneId }) => ({ nodeId, x, y, zoneId }));
-  return applyArrangement(board, { expectedRevision, zoneOps: changes, moves: finalMoves });
+  const result = applyArrangement(board, { expectedRevision, zoneOps: changes, moves: finalMoves });
+  // Compare only automatic growth, not the explicit geometry supplied in zoneOps.
+  return 'code' in result ? result : { ...result, beforeAutomaticGrowth: staged.candidate.zones };
 }

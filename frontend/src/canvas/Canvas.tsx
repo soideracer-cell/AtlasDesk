@@ -142,6 +142,8 @@ type Gesture =
       anchor: Point;
       start: Point;
       item: Exclude<DragIntent, { kind: 'resize-zone' }>;
+      link?: HTMLAnchorElement;
+      linkDragged?: boolean;
       origin: Point;
       snapping?: { bounds: Rect; neighbors: readonly Rect[] };
       revision: number;
@@ -840,7 +842,10 @@ export function Canvas({
     };
   }, [paint, remember]);
 
+  const suppressLinkClick = useRef<HTMLAnchorElement | undefined>(undefined);
+
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.isPrimary) suppressLinkClick.current = undefined;
     if (!event.isPrimary || (event.button !== 0 && event.button !== 1) || gesture.current) return;
     const element = event.target instanceof Element ? event.target : null;
     if (located && !element?.closest('[data-node-id], [data-zone-region]')) setLocated(null);
@@ -882,8 +887,20 @@ export function Canvas({
     }
     const zoneHandle = element?.closest<HTMLElement>('[data-zone-handle]');
     const groupHandle = element?.closest<HTMLElement>('[data-zone-group-handle]');
-    if (event.button === 0 && element?.closest('button, a') && !zoneHandle && !groupHandle) return;
-    event.currentTarget.focus({ preventScroll: true });
+    const link =
+      event.button === 0
+        ? (element?.closest<HTMLAnchorElement>('a.web-card-title[href]') ?? undefined)
+        : undefined;
+    // Other controls retain their native interaction. Modified link clicks still open as links.
+    if (
+      event.button === 0 &&
+      element?.closest('button, a') &&
+      !zoneHandle &&
+      !groupHandle &&
+      (!link || event.ctrlKey || event.metaKey || event.shiftKey)
+    )
+      return;
+    (link ?? event.currentTarget).focus({ preventScroll: true });
     const target = element?.closest<HTMLElement>('[data-node-id]');
     const node =
       event.button === 0 ? board.nodes.find(({ id }) => id === target?.dataset.nodeId) : null;
@@ -921,7 +938,8 @@ export function Canvas({
       setConfirmZoneRemoval(false);
     }
     const original = node ?? zone ?? group?.bounds;
-    const capture = (node ? target : group ? groupHandle : zoneHandle) ?? event.currentTarget;
+    const capture =
+      (node ? (link ?? target) : group ? groupHandle : zoneHandle) ?? event.currentTarget;
     if (original) {
       if (waiting || mediaRunning.current) return;
       const alreadySelected = node && cardSelection.has(node.id) && browser.ids.has(node.id);
@@ -938,7 +956,7 @@ export function Canvas({
         group?.group.zoneIds.some((id) => locked.has(id))
       )
         return;
-      const position = node ? displayedPosition(capture, node) : original;
+      const position = node ? displayedPosition(target!, node) : original;
       const item = dragSelection
         ? {
             kind: 'selection' as const,
@@ -973,6 +991,7 @@ export function Canvas({
       gesture.current = {
         kind: 'drag',
         snapping,
+        link,
         pointerId: event.pointerId,
         item,
         origin,
@@ -1026,6 +1045,10 @@ export function Canvas({
         snap: snap && !event.altKey,
       };
     } else {
+      if (active.link && !active.linkDragged) {
+        if (Math.hypot(point.x - active.start.x, point.y - active.start.y) <= 2) return;
+        active.linkDragged = true;
+      }
       const raw = dragPosition(point, workingCamera.current, active.anchor);
       let position = snap && !event.altKey ? snapToGrid(raw) : raw;
       let guides: Guide[] = [];
@@ -1094,6 +1117,7 @@ export function Canvas({
     const active = gesture.current;
     if (active?.pointerId !== event.pointerId) return;
     updatePointer(event, active);
+    if (active.kind === 'drag' && active.linkDragged) suppressLinkClick.current = active.link;
     const move = dragPoint.current;
     const box = draftBox.current;
     clearGesture();
@@ -1650,6 +1674,19 @@ export function Canvas({
         role="region"
         tabIndex={0}
         ref={viewport}
+        onClickCapture={(event) => {
+          const link = suppressLinkClick.current;
+          suppressLinkClick.current = undefined;
+          if (
+            link &&
+            event.detail > 0 &&
+            event.target instanceof Node &&
+            link.contains(event.target)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
         onClick={(event) => {
           if (event.button === 0) recordWebsiteOpen(event.target);
         }}

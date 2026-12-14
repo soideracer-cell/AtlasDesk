@@ -280,6 +280,7 @@ export const MediaCard = memo(function MediaCard({
           <a
             className="web-card-title"
             href={url}
+            draggable={false}
             target="_blank"
             rel="noopener noreferrer"
             title={node.originalUrl ? `${title}\n原始网址：${node.originalUrl}` : title}

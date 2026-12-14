@@ -508,6 +508,12 @@ export function Canvas({
     });
   }
 
+  const { revealFile: requestRevealFile } = actions;
+  const revealFile = useCallback(
+    async (id: string) => setMediaMessage(await requestRevealFile(id)),
+    [requestRevealFile, setMediaMessage],
+  );
+
   const runMedia = useCallback(
     async (job: () => Promise<ReactNode>) => {
       if (waiting || editor || gesture.current || mediaRunning.current) return;
@@ -1896,7 +1902,7 @@ export function Canvas({
                   editMarkdown={editMarkdown}
                   loadAsset={actions.loadAsset}
                   loadAttachmentPreview={actions.loadAttachmentPreview}
-                  revealFile={actions.revealFile}
+                  revealFile={revealFile}
                   deleteMedia={deleteMedia}
                   refreshLink={refreshLink}
                   editLinkTitle={setLinkTitleTarget}
@@ -2683,7 +2689,7 @@ const NodeCard = memo(function NodeCard({
   editMarkdown: (node: MarkdownNode) => void;
   loadAsset: BoardActions['loadAsset'];
   loadAttachmentPreview: BoardActions['loadAttachmentPreview'];
-  revealFile: BoardActions['revealFile'];
+  revealFile: (id: string) => Promise<void>;
   deleteMedia: (id: string, kind: RemovableMedia) => void;
   refreshLink: (id: string) => void;
   editLinkTitle: (node: LinkNode) => void;

@@ -16,7 +16,7 @@ export const MarkdownCard = memo(function MarkdownCard({
   load: BoardActions['loadMarkdownPreview'];
   loadBody?: BoardActions['loadMarkdown'];
   edit: (node: MarkdownNode) => void;
-  reveal: BoardActions['revealFile'];
+  reveal: (id: string) => Promise<void>;
   rename: (node: MarkdownNode) => void;
   remove: (id: string) => void;
 }) {

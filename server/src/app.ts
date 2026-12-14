@@ -14,6 +14,7 @@ import { RasterError, RasterSlots } from './media/raster.js';
 import { schedulePreviews } from './media/preview-queue.js';
 import { boardRoutes } from './routes/board.js';
 import { registerUiSession } from './routes/ui-session.js';
+import type { ExplorerReveal } from './windows/desktop.js';
 import { BoardError, type BoardStore } from './storage/board-store.js';
 import type { BoardLibrary } from './storage/board-library.js';
 import type { AgentRegistry } from './mcp/agent-registry.js';
@@ -71,7 +72,7 @@ interface AppOptions {
   agentRegistry?: AgentRegistry;
   inspectData?: () => Promise<DataHealthReport>;
   library?: BoardLibrary;
-  revealFile?: (path: string) => Promise<void>;
+  revealFile?: (path: string) => Promise<ExplorerReveal | void>;
   openAttachment?: (path: string, format: ExternalAttachmentFormat) => Promise<void>;
   desktopKey?: string;
   autoPreview?: boolean;

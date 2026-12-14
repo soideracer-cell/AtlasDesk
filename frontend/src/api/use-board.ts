@@ -112,7 +112,7 @@ export interface BoardActions extends NoteActions {
   loadAsset: (id: string, signal: AbortSignal) => Promise<Blob>;
   loadAttachmentPreview: (id: string, assetId: string, signal: AbortSignal) => Promise<Blob | null>;
   loadMarkdownPreview: (id: string, signal: AbortSignal) => Promise<MarkdownCardPreview>;
-  revealFile: (id: string) => Promise<void>;
+  revealFile: (id: string) => Promise<string>;
   openManagedFile: (id: string) => Promise<void>;
   renameManagedFile: (id: string, request: RenameManagedFileRequest) => Promise<SaveResult>;
   importManagedFile: (meta: AttachmentMeta, file: File) => Promise<SaveResult>;
@@ -376,13 +376,31 @@ export function useBoard(token: string, onExpired: () => void, selectedBoardId: 
 
   const revealFile = useCallback(
     async (id: string) => {
-      const response = await fetch(`${NODES_PATH}/${id}/reveal-file`, {
-        method: 'POST',
-        headers: localHeaders(token, selectedBoardId),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (response.status === 401) onExpired();
-      if (!response.ok) throw new Error('Could not reveal local attachment');
+      try {
+        const response = await fetch(`${NODES_PATH}/${id}/reveal-file`, {
+          method: 'POST',
+          headers: localHeaders(token, selectedBoardId),
+          signal: AbortSignal.timeout(8500),
+        });
+        if (response.status === 204) return '';
+        if (response.status === 401) {
+          onExpired();
+          return '连接已失效，请重新连接画布。';
+        }
+        if (response.status === 404) return '找不到原文件，文件可能已移走或删除。';
+        if (response.ok) {
+          const { action, foreground } = await response.json();
+          if (action === 'folder')
+            return foreground
+              ? '文件路径太长，已打开所在文件夹，未选中文件。'
+              : '文件路径太长，已请求打开所在文件夹。未看到窗口时，请查看任务栏。';
+          if (action === 'file' && foreground === false)
+            return '已请求定位文件。未看到资源管理器窗口时，请查看任务栏。';
+        }
+        return '未能打开资源管理器，请重试。';
+      } catch {
+        return '未收到文件定位结果，请重试。';
+      }
     },
     [token, onExpired, selectedBoardId],
   );

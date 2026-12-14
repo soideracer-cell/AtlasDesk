@@ -442,3 +442,9 @@ AtlasDesk 是本地优先、由用户和 Agent 共同使用的可视化资料工
 - 本机持久位置（用户目录下）：`Documents/ChatGPT/AtlasDesk 候选包/v1.0.0-rc.1/a909a16/`。使用 `AtlasDesk-1.0.0-rc.1-windows-x64-portable.zip` 和同目录的 `.sha256`；`validation/` 中保留原生窗口截图、退出和重开证据、回退、包体、迁移证据及复测脚本。不要从该产物覆盖在用程序。
 - `pwsh -File scripts/windows/test-package-privacy.ps1` 跑闸门回归；`pwsh -File scripts/windows/verify-archive.ps1 -Archive <ZIP> -Portable` 独立复核原包。
 - `scripts/windows/test-desktop.ps1` 用新解压的同一原包和独立 Fixed Runtime（如需）复测桌面；浏览器回退和包内 Node/PDF 验证脚本在 `validation/replay/`。最终整版验收从本表记录的源码和产物核对，不以本次定向验证替代。
+
+## v1.0.0 发布后：文件夹定位补修
+
+- 正式版合成夹具复现完整路径 259 字符可定位、260 字符起在 Windows 启动器报路径过长；外部移走原件时原界面也无提示。
+- 用户在独立诊断版用单份原文件副本真实点击复现窗口闪现；定位接口成功、文件被选中、窗口仍存在，没有观察到 Explorer 进程崩溃。窗口为何短暂消失尚未完全定位。
+- 用户确认的范围：对经路径核对的 Explorer 窗口做有限的前台尝试，无法确认前台时提示任务栏；长路径退到所在文件夹并提示未选中文件；缺失或失败明确提示。未改存储、旧原件、MCP、版本号或正式安装。 隔离构建、lint、类型检查通过；19 项 Markdown/媒体集成和 1 项 Chrome 按钮测试通过。Windows 实测短路径精准选中、275 字符路径打开正确父目录；系统未授权前置时如实返回后台提示。

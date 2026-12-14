@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { temporaryBoard } from '../../tests/fixtures/temporary-board.js';
 import { buildApp } from '../src/app.js';
 import { BoardStore } from '../src/storage/board-store.js';
+import type { ExplorerReveal } from '../src/windows/desktop.js';
 
 const id = '123e4567-e89b-42d3-a456-426614174041';
 const nodesUrl = '/api/v1/nodes';
@@ -20,7 +21,9 @@ const initial = {
 
 let folder: Awaited<ReturnType<typeof temporaryBoard>>;
 let app: Awaited<ReturnType<typeof buildApp>>;
-const reveal = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
+const reveal = vi
+  .fn<(path: string) => Promise<ExplorerReveal | void>>()
+  .mockResolvedValue(undefined);
 
 async function openApp(init = false) {
   const store = await BoardStore.open(folder.root, { init });
@@ -88,6 +91,33 @@ it('locates the same Markdown file on each click and protects the endpoint', asy
   expect(
     (await app.inject({ method: 'POST', url: `${nodesUrl}/${id}/export`, headers })).statusCode,
   ).toBe(404);
+});
+
+it('reports Explorer outcomes and missing originals without passing an unsafe fallback', async () => {
+  const created = await createNote();
+  const { node } = created.json();
+  const path = join(directory(), node.name);
+  const open = () =>
+    app.inject({ method: 'POST', url: nodesUrl + '/' + id + '/reveal-file', headers });
+  reveal.mockResolvedValueOnce({ action: 'file', foreground: true });
+  expect((await open()).statusCode).toBe(204);
+  for (const result of [
+    { action: 'file', foreground: false },
+    { action: 'folder', foreground: true },
+    { action: 'folder', foreground: false },
+  ] as const) {
+    reveal.mockResolvedValueOnce(result);
+    const response = await open();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual(result);
+  }
+  expect(reveal.mock.calls).toEqual(Array.from({ length: 4 }, () => [path]));
+  await rename(path, path + '.outside-move');
+  const missing = await open();
+  expect(missing.statusCode).toBe(404);
+  expect(missing.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
+  expect(reveal).toHaveBeenCalledTimes(4);
+  expect(await readFile(path + '.outside-move')).toEqual(Buffer.from(initial.markdown));
 });
 
 it('refuses to reveal a managed directory redirected outside the board', async () => {

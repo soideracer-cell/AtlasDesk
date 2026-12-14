@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -81,17 +81,26 @@ export async function openSystemTarget(target: string) {
   }
 }
 
-export async function revealWindowsFile(path: string) {
+export type ExplorerReveal = { action: 'file' | 'folder'; foreground: boolean };
+
+export async function revealWindowsFile(path: string): Promise<ExplorerReveal> {
   if (process.platform !== 'win32') throw new Error('File Explorer is unavailable');
-  const options = { windowsHide: true, timeout: 5000 };
-  if (bundled) await run(launcher, ['--reveal-file', path], options);
-  else {
-    // Explorer may return 1 after handing this selection to a running shell.
-    await run(join(windows, 'explorer.exe'), [`/select,${path}`], options).catch(
-      (error: unknown) => {
-        if (!(error && typeof error === 'object' && 'code' in error && error.code === 1))
-          throw error;
-      },
+  const options = { windowsHide: true, timeout: 5500 };
+  // The bundled .NET launcher cannot normalize a full path at MAX_PATH or above.
+  const action = path.length >= 260 ? 'folder' : 'file';
+  const target = action === 'folder' ? dirname(path) : path;
+  if (bundled) {
+    const { stdout } = await run(
+      launcher,
+      [action === 'folder' ? '--reveal-directory' : '--reveal-file', target],
+      options,
     );
+    return { action, foreground: stdout.trim() === 'foreground' };
   }
+  // Explorer may return 1 after handing this selection to a running shell.
+  const arg = action === 'folder' ? target : '/select,' + target;
+  await run(join(windows, 'explorer.exe'), [arg], options).catch((error: unknown) => {
+    if (!(error && typeof error === 'object' && 'code' in error && error.code === 1)) throw error;
+  });
+  return { action, foreground: false };
 }

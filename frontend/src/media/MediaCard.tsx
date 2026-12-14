@@ -80,7 +80,7 @@ function FileCard({
 }: {
   node: FileNode;
   loadPreview: BoardActions['loadAttachmentPreview'];
-  reveal: BoardActions['revealFile'];
+  reveal: (id: string) => Promise<void>;
   editFileName: (node: FileNode | ImageNode) => void;
   openAttachment: (id: string) => void;
   remove: (id: string, kind: 'link' | 'file') => void;
@@ -185,7 +185,7 @@ export const MediaCard = memo(function MediaCard({
   node: ImageNode | LinkNode | FileNode;
   load: BoardActions['loadAsset'];
   loadPreview: BoardActions['loadAttachmentPreview'];
-  reveal: BoardActions['revealFile'];
+  reveal: (id: string) => Promise<void>;
   remove: (id: string, kind: 'link' | 'file' | 'image') => void;
   refresh: (id: string) => void;
   editLinkTitle: (node: LinkNode) => void;

@@ -101,7 +101,8 @@ import { summarizeMarkdownCard } from '../media/markdown-summary.js';
 import type { BoardLibrary } from '../storage/board-library.js';
 import type { AgentRegistry } from '../mcp/agent-registry.js';
 import { readFileUpload } from './file-upload.js';
-import { openSystemTarget, openWindowsDocument } from '../windows/desktop.js';
+import { openSystemTarget, openWindowsDocument, type ExplorerReveal } from '../windows/desktop.js';
+import { hasCode } from '../storage/paths.js';
 
 function nodeId(params: unknown) {
   const parsed = NodeParams.safeParse(params);
@@ -135,7 +136,7 @@ export function boardRoutes(
     agentRegistry?: AgentRegistry;
     inspectData?: () => Promise<DataHealthReport>;
     importDirectory?: import('../storage/import-directory.js').ImportDirectory;
-    revealFile?: (path: string) => Promise<void>;
+    revealFile?: (path: string) => Promise<ExplorerReveal | void>;
     openAttachment?: (path: string, format: ExternalAttachmentFormat) => Promise<void>;
     hasSession: (request: FastifyRequest) => boolean;
     library?: BoardLibrary;
@@ -1046,12 +1047,17 @@ export function boardRoutes(
       { onRequest: requireToken },
       async (request, reply) => {
         const { store: selected } = await selectBoard(request);
-        const path = await selected.managedPath(nodeId(request.params));
-        await revealFile(path).catch((error: unknown) => {
+        const path = await selected.managedPath(nodeId(request.params)).catch((error: unknown) => {
+          if (hasCode(error, 'ENOENT', 'ENOTDIR'))
+            throw new BoardError('NOT_FOUND', 'The original file can no longer be found');
+          throw error;
+        });
+        const result = await revealFile(path).catch((error: unknown) => {
           throw new BoardError('STORAGE_UNAVAILABLE', 'Could not open File Explorer', undefined, {
             cause: error,
           });
         });
+        if (result && (result.action === 'folder' || !result.foreground)) return reply.send(result);
         return reply.code(204).send();
       },
     );

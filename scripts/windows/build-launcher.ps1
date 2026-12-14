@@ -49,10 +49,10 @@ $desktopManifest.assembly.assemblyIdentity.version = $numeric
 $desktopManifest.Save($manifest)
 $cli = Join-Path $AppDirectory 'AtlasDesk.Cli.exe'
 
-& $compiler /nologo /target:exe /platform:x64 /main:Launcher "/out:$cli" "/win32icon:$icon" $launcher $assemblyInfo
+& $compiler /nologo /target:exe /platform:x64 /main:Launcher /r:Microsoft.CSharp.dll "/out:$cli" "/win32icon:$icon" $launcher $assemblyInfo
 if ($LASTEXITCODE -ne 0) { throw 'Windows command-line launcher compilation failed.' }
 $desktopArgs = @('/nologo', '/target:winexe', '/platform:x64', '/main:DesktopEntry', "/out:$desktop", "/win32icon:$icon", "/win32manifest:$manifest",
-    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$core", "/r:$forms",
+    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:Microsoft.CSharp.dll', "/r:$core", "/r:$forms",
     $launcher, $assemblyInfo, (Join-Path $PSScriptRoot 'DesktopEntry.cs'), (Join-Path $PSScriptRoot 'DesktopWindow.cs'))
 & $compiler @desktopArgs
 if ($LASTEXITCODE -ne 0) { throw 'Windows desktop launcher compilation failed.' }

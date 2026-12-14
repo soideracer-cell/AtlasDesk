@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 
 internal static class Launcher
@@ -28,7 +29,11 @@ internal static class Launcher
                 return 0;
             }
             if (args[0] == "--reveal-file") {
-                RevealFile(args[1]);
+                Console.WriteLine(RevealFile(args[1]) ? "foreground" : "background");
+                return 0;
+            }
+            if (args[0] == "--reveal-directory") {
+                Console.WriteLine(RevealDirectory(args[1]) ? "foreground" : "background");
                 return 0;
             }
             if (args[0] == "--open-file") {
@@ -57,7 +62,15 @@ internal static class Launcher
     [DllImport("shell32.dll")]
     private static extern int SHOpenFolderAndSelectItems(IntPtr folder, uint count, IntPtr children, uint flags);
 
-    private static void RevealFile(string path)
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+
+    private static bool RevealFile(string path)
     {
         string fullPath = Path.GetFullPath(path);
         if (!File.Exists(fullPath)) throw new FileNotFoundException("AtlasDesk attachment is unavailable.");
@@ -69,6 +82,85 @@ internal static class Launcher
         } finally {
             Marshal.FreeCoTaskMem(item);
         }
+        return TryForegroundExplorer(Path.GetDirectoryName(fullPath), fullPath);
+    }
+
+    private static bool RevealDirectory(string path)
+    {
+        string folder = Path.GetFullPath(path);
+        if (!Directory.Exists(folder)) throw new DirectoryNotFoundException("AtlasDesk attachment folder is unavailable.");
+        Process.Start(new ProcessStartInfo { FileName = folder, Verb = "open", UseShellExecute = true });
+        return TryForegroundExplorer(folder, null);
+    }
+
+    private static IntPtr FindExplorerWindow(dynamic shell, string folder, string file)
+    {
+        // A selection request being accepted does not mean the Explorer window is in front.
+        dynamic windows = shell.Windows();
+        for (int i = 0; i < (int)windows.Count; i++)
+        {
+            try
+            {
+                dynamic tab = windows.Item(i);
+                if (tab == null) continue;
+                var window = new IntPtr((long)Convert.ToInt64(tab.HWND));
+                var name = new StringBuilder(64);
+                GetClassName(window, name, name.Capacity);
+                if (name.ToString() != "CabinetWClass" && name.ToString() != "ExploreWClass") continue;
+
+                dynamic view = tab.Document;
+                string path = (string)view.Folder.Self.Path;
+                if (String.IsNullOrEmpty(path) || !String.Equals(path.TrimEnd('\\'), folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (file == null) return window;
+                dynamic selection = view.SelectedItems();
+                for (int index = 0; index < (int)selection.Count; index++)
+                    if (String.Equals((string)selection.Item(index).Path, file, StringComparison.OrdinalIgnoreCase))
+                        return window;
+            }
+            catch (COMException) { /* A tab can close while Explorer is being enumerated. */ }
+            catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { /* Not a file-system view. */ }
+        }
+        return IntPtr.Zero;
+    }
+
+    private static bool ForegroundVisible(IntPtr window)
+    {
+        return window != IntPtr.Zero && IsWindowVisible(window) && !IsIconic(window) &&
+            window == GetForegroundWindow();
+    }
+
+    private static bool TryForegroundExplorer(string folder, string file)
+    {
+        try
+        {
+            var type = Type.GetTypeFromProgID("Shell.Application");
+            if (type == null) return false;
+            dynamic shell = Activator.CreateInstance(type);
+            var time = Stopwatch.StartNew();
+            IntPtr window;
+            do
+            {
+                window = FindExplorerWindow(shell, folder, file);
+                if (window != IntPtr.Zero) break;
+                System.Threading.Thread.Sleep(65);
+            } while (time.ElapsedMilliseconds < 1400);
+            if (window == IntPtr.Zero) return false;
+
+            // Explorer may hand off to an existing tab. Give the hand-off time to settle,
+            // then ask Windows to activate only the Explorer window we can still identify.
+            System.Threading.Thread.Sleep(300);
+            if (FindExplorerWindow(shell, folder, file) != window) return false;
+            if (!ForegroundVisible(window))
+            {
+                if (IsIconic(window)) ShowWindowAsync(window, 9); // SW_RESTORE
+                SetForegroundWindow(window);
+            }
+            System.Threading.Thread.Sleep(250);
+            return ForegroundVisible(window) && FindExplorerWindow(shell, folder, file) == window;
+        }
+        // Observing or activating Explorer must not undo a successful Shell request.
+        catch (Exception) { return false; }
     }
 
     private static int Run()

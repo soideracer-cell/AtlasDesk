@@ -19,7 +19,7 @@ import {
   writeImmutableFile,
 } from './atomic-write.js';
 import { BoardError, BoardStore } from './board-store.js';
-import type { AgentRegistry } from '../mcp/agent-registry.js';
+import { AgentRegistry } from '../mcp/agent-registry.js';
 import { checkedDirectory, checkedFile, hasCode } from './paths.js';
 
 const directoryName = 'boards';
@@ -180,6 +180,33 @@ export class BoardLibrary {
     });
     this.opened.set(id, opening);
     return opening;
+  }
+
+  // Inspect only the small, private authorization journal on cold boards.
+  // Unshared boards never get a store or MCP socket just for listing shares.
+  async sharedBoards(boards: readonly BoardSummary[]) {
+    const opened: { summary: BoardSummary; board: OpenBoard }[] = [];
+    let incomplete = false;
+    for (const summary of boards) {
+      if (summary.id === this.initialId) continue;
+      try {
+        const active = this.opened.get(summary.id);
+        if (!active) {
+          const root = await this.additionalRoot(summary.id);
+          if (!(await AgentRegistry.open(root, summary.id)).hasPersistentShares) continue;
+        }
+        const board = await this.open(summary.id);
+        if (board.agentRegistry?.hasPersistentShares) opened.push({ summary, board });
+      } catch {
+        incomplete = true;
+      }
+    }
+    return { opened, incomplete };
+  }
+
+  async restoreSharedEndpoints() {
+    const { boards } = await this.list();
+    return !(await this.sharedBoards(boards)).incomplete;
   }
 
   async close() {

@@ -22,12 +22,14 @@ export function AgentConnection({
   token,
   boardId,
   boardTitle,
+  initialAccess = false,
   onExpired,
   close,
 }: {
   token: string;
   boardId: string;
   boardTitle: string;
+  initialAccess?: boolean;
   onExpired: () => void;
   close: () => void;
 }) {
@@ -39,7 +41,7 @@ export function AgentConnection({
   const [client, setClient] = useState<AgentClient>('generic');
   const [toolSet, setToolSet] = useState<AgentToolSet>('full');
   const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [showAccess, setShowAccess] = useState(false);
+  const [showAccess, setShowAccess] = useState(initialAccess);
   const [feedback, setFeedback] = useState('');
 
   useEffect(() => {

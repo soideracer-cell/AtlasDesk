@@ -345,12 +345,19 @@ export function AgentAccessPanel({
             </>
           )}
           <h3>有效授权</h3>
+          <p>离线不等于未授权。停止共享不取消按原授权访问；撤销授权会使该授权的所有共享失效。</p>
           {!status.grants.length && <p>当前没有单独授权。</p>}
           <ul className="operation-history-list">
             {status.grants.map((grant) => (
               <li key={grant.id}>
                 <div>
                   <strong>{grant.label}</strong>
+                  <p>
+                    授权 {grant.id.slice(0, 8)} ·{' '}
+                    {status.connections.some(({ grantId }) => grantId === grant.id)
+                      ? '在线'
+                      : '离线'}
+                  </p>
                   <p>
                     {roles[grant.role]} ·{' '}
                     {grant.expiresAt

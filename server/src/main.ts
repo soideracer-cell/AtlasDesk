@@ -243,6 +243,10 @@ async function main() {
       }
     }
   };
+  // Published descriptors for previously shared boards make existing STDIO
+  // configurations work at startup, even while the UI stays on the default board.
+  const sharedEndpointsReady = await library.restoreSharedEndpoints().catch(() => false);
+  if (!sharedEndpointsReady) console.error('Some shared boards could not be opened at startup.');
   const address = await app.listen({ host: LOOPBACK_HOST, port }).catch(async (error: unknown) => {
     await stop();
     throw error;

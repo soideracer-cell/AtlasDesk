@@ -157,10 +157,17 @@ export function createBoardMcp(
             agentContext.run(access, async () => {
               access.assertActive();
               if (!allowed) denyAgent();
+              const shareId =
+                name === 'get' || name === 'prepare_files'
+                  ? (args[0] as { shareId?: string } | undefined)?.shareId
+                  : undefined;
+              const generation = shareId && access.shareGeneration?.(shareId);
               // The SDK validates the schema before dispatching either callback shape.
               const reply = await (Reflect.apply(callback, undefined, args) as
                 CallToolResult | Promise<CallToolResult>);
               access.assertActive();
+              if (shareId && generation !== access.shareGeneration?.(shareId) && !reply.isError)
+                denyAgent();
               return reply;
             }),
           )) as typeof callback)

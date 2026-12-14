@@ -182,9 +182,11 @@ AtlasDesk-Portable/
 
 ### 选区共享
 
-以 `/api/v1/agent-access/selection` 为前缀，UI 携带本地令牌和画布头。首次共享以 `POST /:windowId` 建立随机窗口 ID 的 NDJSON 流，窗口内多份共用一条流。以 `POST /:connection/:id` 提交 `CardSelection`、windowId、name，检查版本并仅保留授权内 ID，返回 id 和 nodeIds。流向来源窗口更新可用 ID，停止时 nodeIds 为 null。关闭流释放本窗口全部共享。旧请求不带 windowId 时仍以每次响应流绑定一份，保留 X-Shared-Count。相同连接和共享路径 PUT 改名、DELETE 停止。连接关闭、授权过期或撤销后失效。数据仅在内存。
+单独授权的共享由来源画布、授权 ID、服务端生成的完整共享 UUID 确定；以可选字段写入本板私有 `agent-access.json`，与授权撤销共用原子写入及串行队列。旧文件无此字段时为空。共享持久记录只有授权 ID、共享 ID、名称及有序卡片 ID（其长度即初始数）；令牌仍只保存摘要，不保存正文或副本路径，不进入备份或选区导出。写前核对画布版本、授权和容量，落盘后回执；替换后目录同步不确定时冻结本次运行的授权日志，重启再校验加载。
 
-MCP `revision({selection:true})` 优先于 overview 和 zones。零份拒绝，单份返回文本 JSON `{revision,nodeIds}`，数量变化时附 available、initial。多份或 `selection:"list"` 只给 shares（id、name、count）及选择提示，按 `selection:"<id>"` 指定一份。每次按当前连接、画布、授权和卡片归属过滤，已删或越权对象不返回。失效不回退全板，正文和文件工具独立鉴权，写入仍须核对 expectedRevision。
+本机 UI 凭据保护 `/api/v1/agent-access/selection/grants`。GET 仅按板返回摘要，不传整板卡片；POST 按来源画布头及 grant ID 创建；单份编号支持取可定位 ID、改名或删除。批量停止只作用于指定画布。冷启动和管理查询只探查小型授权日志，按需打开拥有有效共享的附加板端点，沿用原 STDIO 描述文件和锁；打不开的板不赋予权限。无授权 ID 的旧版共享继续使用连接和窗口的内存 NDJSON 流，关闭流或断连即结束。保留旧 HTTP 流及 X-Shared-Count 兼容。
+
+MCP `revision({selection:true})` 优先于 overview 和 zones。零份拒绝，单份返回文本 JSON `{revision,nodeIds}`，数量变化时附 available、initial。多份或 `selection:"list"` 只给 shares（id、name、count）及选择提示，按 `selection:"<id>"` 指定一份。每次从当前连接的授权解析该板共享，按最新卡片归属过滤，已删、移板或越区对象不返回。失效不回退全板，正文和附件各自独立鉴权，写入仍须核对 expectedRevision。共享编号跨进程有效，游标仍绑定当前连接及相关版本；断连、停止或越权后，继续读取应按有效共享重新开始。共享停止不撤权；停止、撤权及到期会使对应的附件租约失效，临时文件仍按连接生命周期清理。
 
 ### MCP 成本设计约束
 

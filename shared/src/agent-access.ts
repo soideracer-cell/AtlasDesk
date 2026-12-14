@@ -5,6 +5,22 @@ export const AGENT_ACCESS_PATH = '/api/v1/agent-access';
 export const ShareSelectionParams = z.strictObject({ connection: Id, id: Id });
 export const SHARE_SELECTION_PATH = AGENT_ACCESS_PATH + '/selection';
 export const ShareName = z.strictObject({ name: z.string().trim().min(1).max(60) });
+export const PERSISTENT_SHARES_PATH = SHARE_SELECTION_PATH + '/grants';
+export const PersistentShare = ShareName.extend({
+  id: Id,
+  grantId: Id,
+  label: z.string(),
+  expiresAt: z.iso.datetime().nullable(),
+  online: z.boolean(),
+  initial: z.int().nonnegative(),
+  available: z.int().nonnegative(),
+});
+export type PersistentShare = z.infer<typeof PersistentShare>;
+export const PersistentSharesResponse = z.strictObject({
+  incomplete: z.boolean(),
+  boards: z.array(z.strictObject({ id: Id, title: z.string(), shares: z.array(PersistentShare) })),
+});
+export type PersistentSharesResponse = z.infer<typeof PersistentSharesResponse>;
 export const ShareWindow = z.strictObject({ id: Id });
 export const ShareUpdate = z.strictObject({ id: Id, nodeIds: z.array(Id).nullable() });
 export const AgentRole = z.enum(['read', 'organize', 'edit', 'manage']);

@@ -2289,7 +2289,12 @@ export function Canvas({
         key={board.boardId}
         token={token}
         boardId={board.boardId}
-        locate={(ids) => {
+        openAuthorization={(source) => navigation.manageAuthorization?.(source)}
+        locate={(ids, source) => {
+          if (source && source !== board.boardId) {
+            if (ids[0]) navigation.selectBoard(source, ids[0]);
+            return;
+          }
           const selected = new Set(ids);
           const cards = board.nodes.filter((node) => selected.has(node.id));
           if (!cards.length) return;

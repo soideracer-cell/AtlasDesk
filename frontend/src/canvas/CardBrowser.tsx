@@ -15,6 +15,7 @@ export interface Navigation {
   initialCard?: string;
   selectBoard: (id: string, card?: string) => void;
   openTrash: () => void;
+  manageAuthorization?: (boardId: string) => void;
 }
 interface Controls {
   browser: BrowserState;

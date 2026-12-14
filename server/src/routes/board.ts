@@ -14,6 +14,7 @@ import {
   AGENT_ACCESS_PATH,
   SHARE_SELECTION_PATH,
   ShareSelectionParams,
+  PERSISTENT_SHARES_PATH,
   ShareName,
   ShareWindow,
   DATA_HEALTH_PATH,
@@ -94,7 +95,7 @@ import { inspectMaterials } from '../storage/material-health.js';
 import type { LinkPreview } from '../media/link-preview.js';
 import { diagnosticsFor } from '../mcp/diagnostics.js';
 import { normalizeRaster, rasterMime, type RasterSlots } from '../media/raster.js';
-import { BoardError, type BoardStore } from '../storage/board-store.js';
+import { BoardError, BoardStore } from '../storage/board-store.js';
 import { AttachmentPreviews } from '../media/attachment-previews.js';
 import { summarizeMarkdownCard } from '../media/markdown-summary.js';
 import type { BoardLibrary } from '../storage/board-library.js';
@@ -391,6 +392,61 @@ export function boardRoutes(
         fileImportAvailable: agentSetup?.fileImportEnabled ?? false,
       };
     }
+
+    // Persistent shares are owned by the grant, not the browser feed or STDIO connection.
+    app.get(PERSISTENT_SHARES_PATH, { onRequest: requireToken }, async () => {
+      const current = store.read();
+      const list = await library?.list();
+      const boards = list?.boards ?? [{ id: current.boardId, title: '默认画布' }];
+      const other = await library?.sharedBoards(boards);
+      const defaultBoard = boards.find(({ id }) => id === current.boardId);
+      const groups = (other?.opened ?? []).flatMap(({ summary, board }) => {
+        const shares = board.agentRegistry?.persistentShares(board.store.read()) ?? [];
+        return shares.length ? [{ ...summary, shares }] : [];
+      });
+      const shares = agentRegistry.persistentShares(store.read());
+      if (defaultBoard && shares.length) groups.unshift({ ...defaultBoard, shares });
+      return { boards: groups, incomplete: other?.incomplete ?? false };
+    });
+    app.post(PERSISTENT_SHARES_PATH, { onRequest: requireToken }, async (request) => {
+      const input = CardSelection.extend({ grantId: Id, name: ShareName.shape.name }).safeParse(
+        request.body,
+      );
+      if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid persistent share');
+      const { store: source, registry } = await agentBoard(request);
+      const { grantId, name, ...selection } = input.data;
+      return BoardStore.withStableBoards([source], () =>
+        registry.createPersistentShare(grantId, source.read(), selection, name),
+      );
+    });
+    app.delete(PERSISTENT_SHARES_PATH, { onRequest: requireToken }, async (request, reply) => {
+      const { registry } = await agentBoard(request);
+      await registry.stopPersistentShares();
+      return reply.code(204).send();
+    });
+    const persistentPath = PERSISTENT_SHARES_PATH + '/:id';
+    function shareId(params: unknown) {
+      const parsed = ShareWindow.safeParse(params);
+      if (!parsed.success) throw new BoardError('VALIDATION_ERROR', 'Invalid share ID');
+      return parsed.data.id;
+    }
+    app.get(persistentPath, { onRequest: requireToken }, async (request) => {
+      const { registry, store: source } = await agentBoard(request);
+      const id = shareId(request.params);
+      return { id, nodeIds: registry.persistentCards(id, source.read()) };
+    });
+    app.put(persistentPath, { onRequest: requireToken }, async (request, reply) => {
+      const { registry } = await agentBoard(request);
+      const input = ShareName.safeParse(request.body);
+      if (!input.success) throw new BoardError('VALIDATION_ERROR', 'Invalid share name');
+      await registry.renamePersistentShare(shareId(request.params), input.data.name);
+      return reply.code(204).send();
+    });
+    app.delete(persistentPath, { onRequest: requireToken }, async (request, reply) => {
+      const { registry } = await agentBoard(request);
+      await registry.stopPersistentShare(shareId(request.params));
+      return reply.code(204).send();
+    });
 
     // Multiplex shares so an HTTP/1 browser retains sockets for canvas edits.
     type WindowStream = {

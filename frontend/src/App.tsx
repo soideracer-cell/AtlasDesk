@@ -177,8 +177,10 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
   }, [token, onExpired, attempt]);
 
   const [initialCard, targetCard] = useState<string>();
-  function select(id: string, card?: string) {
+  const [initialAccess, targetAccess] = useState(false);
+  function select(id: string, card?: string, manageAccess = false) {
     targetCard(card);
+    targetAccess(manageAccess);
     setSelectedId(id);
     setBoardMenu('closed');
     try {
@@ -319,6 +321,7 @@ function Session({ token, onExpired, onDisconnect }: SessionProps) {
       copyTargets={library.boards.filter(({ id }) => id !== active.id)}
       selectBoard={select}
       initialCard={initialCard}
+      initialAccess={initialAccess}
       boardControls={(
         openAgent,
         openTransferCards,
@@ -537,6 +540,7 @@ function BoardSession({
   copyTargets,
   selectBoard,
   initialCard,
+  initialAccess,
   boardControls,
 }: SessionProps & {
   boardId: string;
@@ -544,7 +548,8 @@ function BoardSession({
   boards: readonly BoardSummary[];
   copyTargets: readonly BoardSummary[];
   initialCard?: string;
-  selectBoard: (id: string, card?: string) => void;
+  initialAccess: boolean;
+  selectBoard: (id: string, card?: string, manageAccess?: boolean) => void;
   boardControls: (
     openAgent: (() => void) | null,
     openTransferCards: ((mode: 'copy' | 'move') => void) | null,
@@ -555,7 +560,13 @@ function BoardSession({
   ) => ReactNode;
 }) {
   const { board, connection, actions } = useBoard(token, onExpired, boardId);
-  const [showAgentConnection, setShowAgentConnection] = useState(false);
+  const [showAgentConnection, setShowAgentConnection] = useState<'connect' | 'manage' | null>(
+    initialAccess ? 'manage' : null,
+  );
+  const manageAuthorization = (target: string) => {
+    if (target === boardId) setShowAgentConnection('manage');
+    else selectBoard(target, undefined, true);
+  };
   const [transfer, setTransfer] = useState<{
     mode: 'copy' | 'move';
     ids: readonly string[];
@@ -571,7 +582,7 @@ function BoardSession({
   const [historyFeedback, setHistoryFeedback] = useState('');
   const controls = (fromSelection: ((mode: 'copy' | 'move') => void) | null) =>
     boardControls(
-      board ? () => setShowAgentConnection(true) : null,
+      board ? () => setShowAgentConnection('connect') : null,
       fromSelection,
       board && copyTargets.length ? () => setShowTransferUndo(true) : null,
       board ? () => setShowHistory(true) : null,
@@ -640,7 +651,13 @@ function BoardSession({
           token={token}
           board={board}
           actions={actions}
-          navigation={{ boards, selectBoard, initialCard, openTrash: () => setShowTrash(true) }}
+          navigation={{
+            boards,
+            selectBoard,
+            initialCard,
+            openTrash: () => setShowTrash(true),
+            manageAuthorization,
+          }}
           boardControls={controls}
           sessionControls={sessionControls}
         />
@@ -656,7 +673,8 @@ function BoardSession({
           boardId={boardId}
           boardTitle={boardTitle}
           onExpired={onExpired}
-          close={() => setShowAgentConnection(false)}
+          initialAccess={showAgentConnection === 'manage'}
+          close={() => setShowAgentConnection(null)}
         />
       )}
       {showHistory && board && (

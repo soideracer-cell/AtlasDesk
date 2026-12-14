@@ -17,6 +17,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { diagnosticsFor } from '../src/mcp/diagnostics.js';
 import { captureInventory } from '../src/storage/backup-files.js';
 import { AttachmentCopies } from '../src/mcp/attachment-copies.js';
+import { launchMcp } from './mcp-client.js';
 import { id } from './tokens/fixture.js';
 import { withSharedCards } from './tokens/shared-cards.js';
 
@@ -173,14 +174,24 @@ describe('authorized local attachment copies via STDIO', () => {
   it('cleans the correct request when a share stops, on expiry, and on disconnect', async () => {
     await withSharedCards(
       false,
-      async ({ a, registry, store, connection, shareId }) => {
-        const expectedRevision = store.read().revision;
+      async ({ a, registry, store, grantId }) => {
+        const board = store.read();
+        const expectedRevision = board.revision;
+        const { id: shareId } = await registry.createPersistentShare(
+          grantId,
+          board,
+          {
+            expectedRevision,
+            nodeIds: [id(10)],
+          },
+          '持久附件',
+        );
         const copy = (items: CopyItem[]) => items.find(({ status }) => status === 'ready')!.path;
         const shared = copy((await prepare(a.client, { expectedRevision, shareId })).items);
         const direct = copy(
           (await prepare(a.client, { expectedRevision, nodeIds: [id(10)] })).items,
         );
-        registry.stopShare(connection, shareId);
+        await registry.stopPersistentShare(shareId);
         expect((await tool(a.client, 'prepare_files', { expectedRevision, shareId })).isError).toBe(
           true,
         );
@@ -230,64 +241,80 @@ describe('authorized local attachment copies via STDIO', () => {
   }, 25_000);
 });
 
-it('rejects a grant revoked during copying without returning a path', async () => {
-  await withSharedCards(
-    false,
-    async ({ a, registry, grantId, store, root }) => {
-      const resolveOriginal = store.attachmentSource.bind(store);
-      let reached!: () => void;
-      const started = new Promise<void>((resolve) => {
-        reached = resolve;
-      });
-      let release!: () => void;
-      const continuing = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const spy = vi.spyOn(store, 'attachmentSource').mockImplementation(async (...args) => {
-        const original = await resolveOriginal(...args);
-        if (!original) return;
-        const inspect = original.inspect;
-        let calls = 0;
-        return {
-          ...original,
-          async inspect() {
-            if (++calls === 2) {
-              reached();
-              await continuing;
-            }
-            return inspect();
+it.each(['stop', 'revoke'])(
+  'rejects persistent copy if its access changes during copying (%s)',
+  async (action) => {
+    await withSharedCards(
+      false,
+      async ({ a, registry, grantId, store, root }) => {
+        const board = store.read();
+        const { id: shareId } = await registry.createPersistentShare(
+          grantId,
+          board,
+          {
+            expectedRevision: board.revision,
+            nodeIds: [id(10)],
           },
-        };
-      });
-      try {
-        const pending = tool(a.client, 'prepare_files', {
-          expectedRevision: store.read().revision,
-          nodeIds: [id(10)],
-        });
-        await started;
-        await registry.revoke(grantId);
-        release();
-        const response = await pending;
-        expect(response.isError).toBe(true);
-        expect(response.data).toMatchObject({ code: 'AGENT_ACCESS_DENIED' });
-        expect(JSON.stringify(response.data)).not.toContain('.csv');
-        const runtime = join(
-          await realpath(tmpdir()),
-          'atlasdesk-agent-' +
-            createHash('sha256')
-              .update(await realpath(root))
-              .digest('hex')
-              .slice(0, 24),
+          '中途失效',
         );
-        expect(await readdir(runtime)).toEqual([]);
-      } finally {
-        release();
-        spy.mockRestore();
-      }
-    },
-    { attachments: [{ name: 'private.csv', bytes: csv }] },
-  );
-}, 15_000);
+        const resolveOriginal = store.attachmentSource.bind(store);
+        let reached!: () => void;
+        const started = new Promise<void>((resolve) => {
+          reached = resolve;
+        });
+        let release!: () => void;
+        const continuing = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const spy = vi.spyOn(store, 'attachmentSource').mockImplementation(async (...args) => {
+          const original = await resolveOriginal(...args);
+          if (!original) return;
+          const inspect = original.inspect;
+          let calls = 0;
+          return {
+            ...original,
+            async inspect() {
+              if (++calls === 2) {
+                reached();
+                await continuing;
+              }
+              return inspect();
+            },
+          };
+        });
+        try {
+          const pending = tool(a.client, 'prepare_files', {
+            expectedRevision: store.read().revision,
+            shareId,
+          });
+          await started;
+          if (action === 'stop') await registry.stopPersistentShare(shareId);
+          else await registry.revoke(grantId);
+          release();
+          const response = await pending;
+          expect(response.isError).toBe(true);
+          expect(response.data).toMatchObject({ code: 'AGENT_ACCESS_DENIED' });
+          expect(JSON.stringify(response.data)).not.toContain('.csv');
+          const runtime = join(
+            await realpath(tmpdir()),
+            'atlasdesk-agent-' +
+              createHash('sha256')
+                .update(await realpath(root))
+                .digest('hex')
+                .slice(0, 24),
+          );
+          expect(await readdir(runtime)).toEqual([]);
+          expect(await readFile(await store.managedPath(id(10)))).toEqual(csv);
+        } finally {
+          release();
+          spy.mockRestore();
+        }
+      },
+      { attachments: [{ name: 'private.csv', bytes: csv }] },
+    );
+  },
+  15_000,
+);
 
 it('never hands off a partial body after a disk-full error or a source edited mid-copy', async () => {
   await withSharedCards(
@@ -439,3 +466,59 @@ it('does not delete a different file saved at the copy path during cleanup', asy
     { attachments: [{ name: 'own-copy.csv', bytes: csv }] },
   );
 }, 15000);
+
+it('reuses a durable share on a new STDIO connection without keeping the previous attachment path', async () => {
+  await withSharedCards(
+    false,
+    async ({ registry, store, root }) => {
+      const board = store.read();
+      const { grant, token } = await registry.issue({
+        label: '短连接附件',
+        role: 'read',
+        content: false,
+        attachments: true,
+        zoneIds: null,
+        unassigned: true,
+        files: false,
+        targets: [],
+        minutes: null,
+      });
+      const { id: shareId } = await registry.createPersistentShare(
+        grant.id,
+        board,
+        { expectedRevision: board.revision, nodeIds: [id(10)] },
+        '同一份附件',
+      );
+      let previous: string | undefined;
+      for (let i = 0; i < 2; i++) {
+        const peer = await launchMcp({
+          command: process.execPath,
+          args: ['server/dist/mcp/main.js', '--data-dir', root, '--grant-token', token],
+        });
+        let copy!: string;
+        try {
+          const { items } = await prepare(peer.client, {
+            expectedRevision: board.revision,
+            shareId,
+          });
+          expect(items).toHaveLength(1);
+          expect(items[0]!.status).toBe('ready');
+          copy = items[0]!.path;
+          expect(copy).not.toBe(previous);
+          expect(
+            createHash('sha256')
+              .update(await readFile(copy))
+              .digest('hex'),
+          ).toBe(createHash('sha256').update(csv).digest('hex'));
+        } finally {
+          await peer.close();
+        }
+        await expectGone(copy);
+        previous = copy;
+      }
+      expect(registry.persistentCards(shareId, board)).toEqual([id(10)]);
+      expect(await readFile(await store.managedPath(id(10)))).toEqual(csv);
+    },
+    { attachments: [{ name: 'article.csv', bytes: csv }] },
+  );
+}, 25_000);

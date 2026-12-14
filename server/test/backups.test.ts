@@ -379,9 +379,15 @@ it.each([false, true])(
         targets: [],
         minutes: null,
       });
+      const share = await registry.createPersistentShare(
+        grant.id,
+        before,
+        { expectedRevision: before.revision, nodeIds: [id] },
+        '不得进入备份',
+      );
       const session = registry.openConnection('scoped', grant);
       const result = await agentContext.run(session.access, () =>
-        copies.prepare(store, { expectedRevision: before.revision, nodeIds: [id] }),
+        copies.prepare(store, { expectedRevision: before.revision, shareId: share.id }),
       );
       const item = result.items[0];
       if (!item || !('path' in item) || !item.path) throw new Error('Missing attachment copy');
@@ -401,6 +407,7 @@ it.each([false, true])(
       const root = join(repo.root, point.id);
       const manifest = await readFile(join(root, 'manifest.json'), 'utf8');
       expect(manifest).not.toContain('agent-access.json');
+      expect(manifest).not.toContain(share.id);
       expect(manifest).not.toContain('atlasdesk-agent-');
       expect(manifest).not.toContain(createHash('sha256').update(temporary).digest('hex'));
       expect(await readFile(item.path, 'utf8')).toBe(temporary);

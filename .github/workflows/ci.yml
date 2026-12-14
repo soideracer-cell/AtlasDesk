@@ -25,8 +25,9 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      # Integration tests launch server/dist/main.js and server/dist/mcp/main.js.
       - run: pnpm build
+      - run: pnpm check
       - name: Run offline MCP token benchmarks
         run: pnpm test:tokens
       - name: Upload MCP token reports

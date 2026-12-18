@@ -1,6 +1,6 @@
 # AtlasDesk
 
-**[v1.0.1 Windows x64 便携版](https://github.com/soideracer-cell/AtlasDesk/releases/tag/v1.0.1)** · [更新说明](docs/RELEASE_v1.0.1.md) · [v1.0 功能、升级与回退说明](docs/RELEASE_v1.0.0.md)
+**[v1.0.2 Windows x64 便携版](https://github.com/soideracer-cell/AtlasDesk/releases/tag/v1.0.2)** · [更新说明](docs/RELEASE_v1.0.2.md) · [v1.0 功能、升级与回退说明](docs/RELEASE_v1.0.0.md)
 
 AtlasDesk 是一个本地优先、面向 AI Agent 的无限画布项目。它支持画布平移缩放、Markdown 便签、本地图片和离线链接卡片。Agent 可通过本机 MCP 批量导入便签、图片、网页和附件，再按内容分组整理。
 

@@ -1,9 +1,12 @@
 import { MAX_LINK_TITLE_LENGTH, parseCardUrl } from '@atlasdesk/shared';
 import { useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
+import type { CanvasMode } from './interaction-mode.js';
 import { usePopupDismissal } from '../workspace/use-popup-dismissal.js';
 
 export function CanvasToolbar({
   children,
+  mode,
+  changeMode,
   shareControlHost,
   organizeTrigger,
   disabled,
@@ -22,6 +25,8 @@ export function CanvasToolbar({
   retryIcons,
 }: {
   children: ReactNode;
+  mode: CanvasMode;
+  changeMode: (mode: CanvasMode) => void;
   shareControlHost: (host: HTMLDivElement | null) => void;
   organizeTrigger: Ref<HTMLButtonElement>;
   disabled: boolean;
@@ -63,6 +68,36 @@ export function CanvasToolbar({
   return (
     <div className="workspace-toolbar" role="group" aria-label="画布工具栏">
       {children}
+      <div className="canvas-mode-switch" role="group" aria-label="画布交互模式">
+        <button
+          type="button"
+          title="编辑模式 (V)"
+          aria-label="编辑模式"
+          aria-keyshortcuts="V"
+          aria-pressed={mode === 'edit'}
+          onClick={() => changeMode('edit')}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+            <path d="M5 3l15 10-7 1-3 7L5 3z" strokeLinejoin="round" strokeWidth="1.7" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          title="浏览模式 (H)，按住空格临时平移"
+          aria-label="浏览模式"
+          aria-keyshortcuts="H"
+          aria-pressed={mode === 'browse'}
+          onClick={() => changeMode('browse')}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+            <path
+              d="M8 13V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v5c0 5-2 8-6 8-3 0-5-1-7-4l-3-4a1.5 1.5 0 0 1 2-2l2 1z"
+              strokeLinejoin="round"
+              strokeWidth="1.6"
+            />
+          </svg>
+        </button>
+      </div>
       <button
         type="button"
         aria-pressed={selecting}
@@ -204,7 +239,8 @@ export function CanvasToolbar({
             </button>
             <button
               type="button"
-              disabled={disabled}
+              disabled={disabled || mode === 'browse'}
+              title={mode === 'browse' ? '新建分区需切到编辑模式 (V)' : undefined}
               aria-pressed={drawingZone}
               onClick={() => {
                 setMenu(null);

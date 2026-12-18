@@ -25,6 +25,7 @@ export function ZoneGroupFrames({
   selectedId,
   summaries,
   locked,
+  canMove,
   select,
   focus,
   move,
@@ -34,6 +35,7 @@ export function ZoneGroupFrames({
   selectedId?: string;
   summaries: ReturnType<typeof regionSummaries>['groups'];
   locked: ReadonlySet<string>;
+  canMove: boolean;
   select: (id: string) => void;
   focus: (id: string) => void;
   move: (group: ZoneGroup, delta: Point) => void;
@@ -61,12 +63,12 @@ export function ZoneGroupFrames({
           className="zone-handle"
           data-zone-group-handle={group.id}
           title={group.settings?.description ?? group.title}
-          aria-label={`移动编组 ${group.title}`}
+          aria-label={`${canMove ? '移动编组' : '选择编组'} ${group.title}`}
           onClick={() => select(group.id)}
           onDoubleClick={() => focus(group.id)}
           onKeyDown={(event) => {
             const delta = zoneMoveKeys[event.key];
-            if (!delta || isLocked) return;
+            if (!delta || isLocked || !canMove) return;
             event.preventDefault();
             select(group.id);
             move(group, delta);

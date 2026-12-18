@@ -129,6 +129,40 @@
   flex: 1;
 }
 
+.canvas-mode-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: #152531;
+}
+
+.workspace-toolbar .canvas-mode-switch button {
+  display: grid;
+  width: 1.8rem;
+  min-height: 1.9rem;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 0.34rem;
+  background: transparent;
+  color: #deebf5;
+}
+
+.workspace-toolbar .canvas-mode-switch button[aria-pressed='true'] {
+  border-color: #75b9b5;
+  background: #294b56;
+  color: #c6fff2;
+}
+
+.canvas-mode-switch svg {
+  width: 1rem;
+  height: 1rem;
+}
+
 .workspace-toolbar > button,
 .workspace-action > button,
 .workspace-identity > button {
@@ -875,7 +909,20 @@
     100% 100%;
 }
 
-.canvas-viewport:active {
+.canvas-viewport[data-pan-only='true'] :is(.canvas-node, .zone-handle) {
+  cursor: grab;
+}
+
+.canvas-viewport[data-pan-only='true'] a[href] {
+  cursor: pointer;
+}
+
+.canvas-viewport[data-pan-only='true'][data-box-selecting='true'] {
+  cursor: crosshair;
+}
+
+.desktop .canvas-viewport[data-panning='true'],
+.desktop .canvas-viewport[data-panning='true'] :is(.canvas-node, .zone-handle, a[href]) {
   cursor: grabbing;
 }
 

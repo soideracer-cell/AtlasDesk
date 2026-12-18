@@ -1,4 +1,11 @@
 import {
+  blocksCanvasShortcut,
+  canvasInteractiveTarget,
+  readCanvasMode,
+  rememberCanvasMode,
+  type CanvasMode,
+} from './interaction-mode.js';
+import {
   appendPositionInZone,
   dragPosition,
   compactZone,
@@ -124,7 +131,14 @@ const LocalReflowPreview = lazy(() =>
 );
 
 type Gesture =
-  | { kind: 'pan'; pointerId: number; anchor: Point }
+  | {
+      kind: 'pan';
+      pointerId: number;
+      anchor: Point;
+      start: Point;
+      moved: boolean;
+      protectClick: boolean;
+    }
   | { kind: 'draw-zone'; pointerId: number; anchor: Point; start: Point }
   | { kind: 'select-box'; pointerId: number; anchor: Point; add: boolean }
   | {
@@ -293,6 +307,11 @@ export function Canvas({
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [zoneName, setZoneName] = useState<string | null>(null);
   const [drawingZone, setDrawingZone] = useState(false);
+  const [mode, setMode] = useState(readCanvasMode);
+  const [spacePan, setSpacePan] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const captureOwner = useRef<Element | null>(null);
+  const panOnly = mode === 'browse' || spacePan;
   const [dragBox, setDragBox] = useState<Rect | null>(null);
   const [selectionBox, setSelectionBox] = useState<Rect | null>(null);
   const [selecting, setSelecting] = useState(false);
@@ -851,15 +870,127 @@ export function Canvas({
   }, [paint, remember]);
 
   const suppressLinkClick = useRef<HTMLAnchorElement | undefined>(undefined);
+  const suppressDragClick = useRef(false);
+  const suppressDragDoubleClick = useRef(false);
+
+  function capturePointer(owner: Element, id: number) {
+    captureOwner.current = owner;
+    owner.setPointerCapture(id);
+  }
+
+  function startPan(event: ReactPointerEvent<HTMLDivElement>, point: Point, protectClick = false) {
+    const { offset } = workingCamera.current;
+    gesture.current = {
+      kind: 'pan',
+      pointerId: event.pointerId,
+      anchor: { x: point.x - offset.x, y: point.y - offset.y },
+      start: point,
+      moved: false,
+      protectClick,
+    };
+    // Leave click defaults and target resolution alone until this is actually a drag.
+    if (!protectClick) {
+      capturePointer(event.currentTarget, event.pointerId);
+      event.preventDefault();
+    }
+  }
+
+  function changeMode(next: CanvasMode) {
+    if (gesture.current) clearGesture(true);
+    setSpacePan(false);
+    setSelecting(false);
+    cancelDraw();
+    setMode(next);
+    rememberCanvasMode(next);
+  }
+
+  const handleModeKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!inCanvas || editor || blocksCanvasShortcut(event)) return;
+    const key = event.key.toLowerCase();
+    if (key === 'h' || key === 'v') {
+      event.preventDefault();
+      if (!event.repeat) changeMode(key === 'h' ? 'browse' : 'edit');
+    } else if (event.code === 'Space' || event.key === ' ') {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (gesture.current && gesture.current.kind !== 'pan') clearGesture(true);
+      setSpacePan(true);
+    }
+  });
+  const resetModeGesture = useEffectEvent(() => {
+    setSpacePan(false);
+    if (gesture.current) clearGesture(true);
+  });
+  useEffect(() => {
+    function keydown(event: KeyboardEvent) {
+      handleModeKey(event);
+    }
+    function keyup(event: KeyboardEvent) {
+      if (event.code === 'Space' || event.key === ' ') setSpacePan(false);
+    }
+    function reset() {
+      resetModeGesture();
+    }
+    window.addEventListener('keydown', keydown);
+    window.addEventListener('keyup', keyup);
+    window.addEventListener('blur', reset);
+    window.addEventListener('pagehide', reset);
+    document.addEventListener('visibilitychange', reset);
+    return () => {
+      window.removeEventListener('keydown', keydown);
+      window.removeEventListener('keyup', keyup);
+      window.removeEventListener('blur', reset);
+      window.removeEventListener('pagehide', reset);
+      document.removeEventListener('visibilitychange', reset);
+    };
+  }, []);
+
+  useEffect(() => {
+    const frameId = requestAnimationFrame(() => resetModeGesture());
+    return () => cancelAnimationFrame(frameId);
+  }, [board.boardId, inCanvas]);
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.isPrimary) suppressLinkClick.current = undefined;
+    if (event.isPrimary) {
+      suppressLinkClick.current = undefined;
+      suppressDragClick.current = false;
+    }
     if (!event.isPrimary || (event.button !== 0 && event.button !== 1) || gesture.current) return;
     const element = event.target instanceof Element ? event.target : null;
     if (located && !element?.closest('[data-node-id], [data-zone-region]')) setLocated(null);
     const point = localPoint(event, event.currentTarget);
     const current = workingCamera.current;
     const worldPoint = screenToWorld(point, current);
+    if (event.button === 1) {
+      event.currentTarget.focus({ preventScroll: true });
+      startPan(event, point);
+      return;
+    }
+    const zoneHandle = element?.closest<HTMLElement>('[data-zone-handle]');
+    const groupHandle = element?.closest<HTMLElement>('[data-zone-group-handle]');
+    const link = element?.closest<HTMLAnchorElement>('a.web-card-title[href]') ?? undefined;
+    if (panOnly) {
+      const handle = zoneHandle ?? groupHandle;
+      const control = element?.closest(canvasInteractiveTarget);
+      if (control && control !== handle && control !== link) return;
+      if (link && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
+      const card = element?.closest<HTMLElement>('[data-node-id]');
+      const id = card?.dataset.nodeId;
+      const toggle = event.ctrlKey || event.metaKey;
+      if (!spacePan && id && (toggle || event.shiftKey)) {
+        selectCard(id, toggle, event.shiftKey);
+        event.preventDefault();
+        return;
+      }
+      (link ?? handle ?? event.currentTarget).focus({ preventScroll: true });
+      // Box selection is an explicit, non-mutating tool, even in browse mode.
+      if (!spacePan && selecting && !handle && !link && !card) {
+        startSelectionBox(event, worldPoint, toggle || event.shiftKey);
+        return;
+      }
+      startPan(event, point, true);
+      return;
+    }
     const resizeHandle = element?.closest<HTMLElement>('[data-zone-resize]');
     const resizeEdge = resizeHandle?.dataset.zoneResize as ZoneEdge | undefined;
     if (event.button === 0 && drawingZone) {
@@ -872,7 +1003,7 @@ export function Canvas({
         start: point,
       };
       draftBox.current = drawZone(worldPoint, worldPoint, snap);
-      event.currentTarget.setPointerCapture(event.pointerId);
+      capturePointer(event.currentTarget, event.pointerId);
       event.preventDefault();
       paint();
       return;
@@ -889,16 +1020,10 @@ export function Canvas({
         anchor: worldPoint,
         revision: board.revision,
       };
-      event.currentTarget.setPointerCapture(event.pointerId);
+      capturePointer(event.currentTarget, event.pointerId);
       event.preventDefault();
       return;
     }
-    const zoneHandle = element?.closest<HTMLElement>('[data-zone-handle]');
-    const groupHandle = element?.closest<HTMLElement>('[data-zone-group-handle]');
-    const link =
-      event.button === 0
-        ? (element?.closest<HTMLAnchorElement>('a.web-card-title[href]') ?? undefined)
-        : undefined;
     // Other controls retain their native interaction. Modified link clicks still open as links.
     if (
       event.button === 0 &&
@@ -929,14 +1054,7 @@ export function Canvas({
     }
     if (event.button === 0 && !zone && !group && !node && (selecting || event.shiftKey)) {
       if (waiting || mediaRunning.current) return;
-      gesture.current = {
-        kind: 'select-box',
-        pointerId: event.pointerId,
-        anchor: worldPoint,
-        add: toggle || event.shiftKey,
-      };
-      event.currentTarget.setPointerCapture(event.pointerId);
-      event.preventDefault();
+      startSelectionBox(event, worldPoint, toggle || event.shiftKey);
       return;
     }
     if (event.button === 0 && !zoneDraft) {
@@ -1011,20 +1129,33 @@ export function Canvas({
       paint();
     } else {
       if (event.button === 0 && selectedCards.length) clearSelection();
-      remember(current);
-      gesture.current = {
-        kind: 'pan',
-        pointerId: event.pointerId,
-        anchor: { x: point.x - current.offset.x, y: point.y - current.offset.y },
-      };
+      startPan(event, point);
+      return;
     }
-    capture.setPointerCapture(event.pointerId);
+    capturePointer(capture, event.pointerId);
+    event.preventDefault();
+  }
+
+  function startSelectionBox(
+    event: ReactPointerEvent<HTMLDivElement>,
+    anchor: Point,
+    add: boolean,
+  ) {
+    gesture.current = { kind: 'select-box', pointerId: event.pointerId, anchor, add };
+    capturePointer(event.currentTarget, event.pointerId);
     event.preventDefault();
   }
 
   function updatePointer(event: ReactPointerEvent<HTMLDivElement>, active: Gesture) {
     const point = localPoint(event, event.currentTarget);
     if (active.kind === 'pan') {
+      if (!active.moved) {
+        if (Math.hypot(point.x - active.start.x, point.y - active.start.y) <= 2) return;
+        active.moved = true;
+        remember(workingCamera.current);
+        setPanning(true);
+        if (active.protectClick) capturePointer(event.currentTarget, active.pointerId);
+      }
       workingCamera.current = {
         ...workingCamera.current,
         offset: { x: point.x - active.anchor.x, y: point.y - active.anchor.y },
@@ -1125,6 +1256,8 @@ export function Canvas({
     const active = gesture.current;
     if (active?.pointerId !== event.pointerId) return;
     updatePointer(event, active);
+    if (active.kind === 'pan' && active.moved && active.protectClick)
+      suppressDragClick.current = true;
     if (active.kind === 'drag' && active.linkDragged) suppressLinkClick.current = active.link;
     const move = dragPoint.current;
     const box = draftBox.current;
@@ -1155,8 +1288,16 @@ export function Canvas({
     }
   }
 
-  function clearGesture() {
+  function clearGesture(cancelled = false) {
+    const active = gesture.current;
+    const owner = captureOwner.current;
     gesture.current = null;
+    captureOwner.current = null;
+    if (cancelled && active) {
+      suppressDragClick.current = true;
+      if (owner?.hasPointerCapture(active.pointerId)) owner.releasePointerCapture(active.pointerId);
+    }
+    setPanning(false);
     dragPoint.current = null;
     draftBox.current = null;
     setDrag(null);
@@ -1165,7 +1306,10 @@ export function Canvas({
   }
 
   function onPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
-    if (gesture.current?.pointerId === event.pointerId) clearGesture();
+    if (gesture.current?.pointerId !== event.pointerId) return;
+    if (event.type === 'lostpointercapture' && event.target !== captureOwner.current) return;
+    clearGesture(true);
+    setSpacePan(false);
   }
 
   function jumpCamera(next: Camera) {
@@ -1292,7 +1436,7 @@ export function Canvas({
   function exitFocus() {
     if (!focusView) return;
     const active = gesture.current;
-    if (active) clearGesture();
+    if (active) clearGesture(true);
     workingCamera.current = focusView.previousCamera;
     setFocusView(null);
     setLocated(null);
@@ -1374,7 +1518,7 @@ export function Canvas({
   }
 
   function cancelDraw() {
-    if (gesture.current?.kind === 'draw-zone') clearGesture();
+    if (gesture.current?.kind === 'draw-zone') clearGesture(true);
     setDrawingZone(false);
     setZoneSelection(null);
     setZoneDraft(null);
@@ -1597,6 +1741,7 @@ export function Canvas({
         : selectedZone));
   const resizeOverlay =
     selectedBounds &&
+    !panOnly &&
     !selectedZoneLocked &&
     selectedZoneExpanded &&
     !drawingZone &&
@@ -1677,12 +1822,25 @@ export function Canvas({
         data-snap={snap}
         data-overview={overview}
         data-detail={overview ? 'overview' : camera.zoom < 0.75 ? 'preview' : 'detail'}
-        data-zone-drawing={drawingZone}
+        data-zone-drawing={drawingZone && !spacePan}
+        data-canvas-mode={mode}
+        data-pan-only={panOnly}
+        data-panning={panning}
+        data-box-selecting={selecting && !spacePan}
         aria-label="画布"
         role="region"
         tabIndex={0}
         ref={viewport}
         onClickCapture={(event) => {
+          const suppress = suppressDragClick.current;
+          suppressDragClick.current = false;
+          if (event.detail > 0 && suppress) {
+            suppressDragDoubleClick.current = true;
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          if (event.detail === 1) suppressDragDoubleClick.current = false;
           const link = suppressLinkClick.current;
           suppressLinkClick.current = undefined;
           if (
@@ -1694,6 +1852,12 @@ export function Canvas({
             event.preventDefault();
             event.stopPropagation();
           }
+        }}
+        onDoubleClickCapture={(event) => {
+          if (!suppressDragDoubleClick.current) return;
+          suppressDragDoubleClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
         }}
         onClick={(event) => {
           if (event.button === 0) recordWebsiteOpen(event.target);
@@ -1715,6 +1879,16 @@ export function Canvas({
         onDrop={onDrop}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
+        onPointerLeave={(event) => {
+          const active = gesture.current;
+          if (
+            active?.kind === 'pan' &&
+            !active.moved &&
+            active.protectClick &&
+            active.pointerId === event.pointerId
+          )
+            clearGesture(true);
+        }}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
         onLostPointerCapture={onPointerCancel}
@@ -1722,6 +1896,7 @@ export function Canvas({
           if (
             event.target === event.currentTarget &&
             selectedCards.length > 0 &&
+            !panOnly &&
             !waiting &&
             !mediaRunning.current &&
             !gesture.current &&
@@ -1757,7 +1932,7 @@ export function Canvas({
             gesture.current?.kind === 'resize-zone' ||
             gesture.current?.kind === 'select-box'
           )
-            clearGesture();
+            clearGesture(true);
           else if (selectedCards.length || selecting) {
             clearSelection();
             setSelecting(false);
@@ -1824,13 +1999,14 @@ export function Canvas({
                   className="zone-handle"
                   data-zone-handle={zone.id}
                   title={zone.settings?.description ?? zone.title}
-                  aria-label={`移动分区 ${zone.title}`}
+                  aria-label={`${panOnly ? '选择分区' : '移动分区'} ${zone.title}`}
                   onClick={() => selectZone(zone.id)}
                   onDoubleClick={() => focusRegion('zone', zone.id)}
                   onKeyDown={(event) => {
                     const step = zoneMoveKeys[event.key];
                     if (
                       !step ||
+                      panOnly ||
                       locked.has(zone.id) ||
                       waiting ||
                       mediaRunning.current ||
@@ -1943,6 +2119,7 @@ export function Canvas({
             selectedId={layoutPreviewOpen ? undefined : selectedGroup?.id}
             summaries={summaries.groups}
             locked={locked}
+            canMove={!panOnly}
             select={selectGroup}
             focus={(id) => focusRegion('group', id)}
             move={(group, delta) => {
@@ -2563,12 +2740,19 @@ export function Canvas({
       <header className="desktop-header workspace-header">
         {boardControls(transferSelection)}
         <CanvasToolbar
+          mode={mode}
+          changeMode={(next) => {
+            changeMode(next);
+            viewport.current?.focus({ preventScroll: true });
+          }}
           shareControlHost={setShareTriggerHost}
           organizeTrigger={organizeTrigger}
           disabled={!!waiting || mediaBusy || !inCanvas}
           drawingZone={drawingZone}
           selecting={selecting}
           toggleSelection={() => {
+            if (gesture.current) clearGesture(true);
+            setSpacePan(false);
             cancelDraw();
             setSelecting(!selecting);
           }}
@@ -2587,6 +2771,9 @@ export function Canvas({
           addLink={(url, title) => addLink(url, viewportCenter(), title, insertionZone?.id)}
           newMarkdown={newMarkdown}
           drawZone={() => {
+            if (mode !== 'edit') return;
+            if (gesture.current) clearGesture(true);
+            setSpacePan(false);
             setSelecting(false);
             exitFocus();
             startZoneDraft();

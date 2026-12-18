@@ -353,8 +353,21 @@
 
 @media (min-width: 1001px) and (max-width: 1160px) {
   .workspace-header {
-    column-gap: 0.625rem;
-    padding-inline: 0.875rem;
+    column-gap: 0.5rem;
+    padding-inline: 0.625rem;
+  }
+
+  .workspace-toolbar,
+  .workspace-header .desktop-session {
+    column-gap: 0.25rem;
+  }
+
+  .workspace-header .desktop-session button {
+    padding-inline: 0.35rem;
+  }
+
+  .workspace-connection {
+    margin-inline: 0.1rem;
   }
 
   .workspace-brand {
@@ -365,8 +378,10 @@
     width: 6.5rem;
   }
 
-  .workspace-header .workspace-toolbar button {
-    padding-inline: 0.45rem;
+  .workspace-header .workspace-toolbar > button,
+  .workspace-header .workspace-toolbar .workspace-action > button {
+    gap: 0.3rem;
+    padding-inline: 0.35rem;
   }
 }
 

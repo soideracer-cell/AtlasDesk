@@ -167,6 +167,9 @@ test('keeps card contents readable up close and zone names readable in the overv
     await expect
       .poll(async () => (await page.locator('.workspace-header').boundingBox())?.height)
       .toBeLessThan(80);
+    for (const name of ['编辑模式', '浏览模式']) {
+      await expect(page.getByRole('button', { name, exact: true })).toBeInViewport();
+    }
   } finally {
     await app?.stop();
     await folder.dispose();
